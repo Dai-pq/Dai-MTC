@@ -12,17 +12,18 @@
 - `d968084`–`6001ed1`: GĐ 7 (lõi) — Lưu `translations` & `glossary_terms` (giữ nguyên `chapter_raw`, tự xóa `render_cache`) + nút **Dịch AI** trực tiếp trong `ReaderScreen`
 - `a29e773`–`d9f2310`: Bổ sung UI `DownloadQueueScreen` & `GlossaryScreen` + widget tests, cập nhật `.github/workflows/ci.yml` tự scaffold `android/` & `windows/` và kiểm chứng xanh 100% qua `workflow_dispatch` (run `52341820497`: **47/47 tests**, **Android APK** ✓, **Windows EXE** ✓)
 
+- `docs/REVIEW_AND_NEXT_PLAN.md`: Review toàn bộ GĐ 0–7 — lõi tốt nhưng **chưa có luồng end-to-end** (SourceHttpClient/HtmlRuleParser/Workers chưa được nối với UI); kế hoạch GĐ 8–11 + 15 test case thực tế
+
 ## [Đang làm]
-- Hoàn tất toàn bộ GĐ 0 → GĐ 7 + kiểm chứng đóng gói release APK & EXE (CI xanh 100%)
+- Chờ người dùng chốt 5 câu hỏi ở `docs/REVIEW_AND_NEXT_PLAN.md` Mục 6
 
 ## [Tiếp theo]
-- Gắn tag `v0.1.0` nếu muốn tạo GitHub Release chính thức kèm APK & EXE
-- Tích hợp WebView xác minh Cloudflare thủ công khi gặp HTTP 403/503 (P1)
-- Các hạng mục mở rộng `v0.5`: `VietPhraseEngine` offline, TTS, FTS5 tìm kiếm toàn văn
+- GĐ 8 (P0): 8.1 Rule Schema v1 + validator → 8.2 `SourceService` → 8.3 BookDetail tải TOC → 8.4 Reader fetch chương → 8.5 `SearchScreen` + bind `pending_match` → 8.6 Explore/Ranking refresh → 8.7 rule mẫu ngoài `lib/`
+- GĐ 9: commit `android/`+`windows/` (quyền INTERNET!), `app_settings` + migration v2, sourceLang theo nguồn, toggle Gốc/Dịch, restore vị trí đọc
+- GĐ 10: `QueueExecutor`, foreground service, workmanager + notification, WebView CF
+- GĐ 11: integration_test trên CI, keystore + release theo tag, field test → `docs/FIELD_TEST_REPORT.md`, tag `v0.1.0`
 
 ## Backlog (P1/P2)
-- P1: Bổ sung scaffold `android/` & `windows/` (`flutter create --platforms=android,windows .`) để kích hoạt build release APK & EXE trên GitHub Actions
-- P1: Cài Flutter SDK cục bộ nếu muốn chạy `flutter test` offline không cần chờ CI
-- P2: Cấu hình Android keystore cố định trong GitHub Secrets để APK release cài đè được
-- P2: Tích hợp TTS đọc truyện & FTS5 tìm kiếm toàn văn ngoại tuyến
-- P2: Cắm `VietPhraseEngine` offline vào `TranslationEngine` ở `v0.5`
+- P1: Cài Flutter SDK cục bộ (tùy chọn) để rút ngắn vòng phản hồi
+- P1: `actions/checkout@v4` cảnh báo Node20 → nâng khi có bản mới
+- P2: Sao lưu/khôi phục (không chứa key), FTS5, TTS, VietPhrase offline (v0.5), thống kê token theo ngày, cache ảnh bìa, emulator Android trên CI
