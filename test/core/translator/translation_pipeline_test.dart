@@ -41,10 +41,10 @@ void main() {
     final pipeline = TranslationPipeline(engine: engine, maxCharsPerChunk: 2600);
 
     // Tạo chương dài ~5.800 chữ Hán (mô phỏng chương piaotia.com)
-    final p1 = '韩立' * 700; // 1.400 ký tự
-    final p2 = '修仙' * 700; // 1.400 ký tự
-    final p3 = '灵剑' * 750; // 1.500 ký tự
-    final p4 = '大帝' * 750; // 1.500 ký tự
+    final p1 = '韩立' * 600; // 1.200 ký tự (chunk 1 cùng p2 = 2.400 <= 2.600)
+    final p2 = '修仙' * 600; // 1.200 ký tự
+    final p3 = '灵剑' * 850; // 1.700 ký tự (chunk 2)
+    final p4 = '大帝' * 850; // 1.700 ký tự (chunk 3)
 
     final result = await pipeline.translateChapter(
       TranslationRequest(
