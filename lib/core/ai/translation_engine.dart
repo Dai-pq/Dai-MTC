@@ -1,0 +1,128 @@
+/// Cấu hình preset nhà cung cấp AI (Onboarding mặc định: Gemini #1, DeepSeek #2).
+enum AiProviderKind {
+  gemini,
+  deepseek,
+  openaiCompatible,
+  openRouter,
+  ollama,
+}
+
+class AiProviderPreset {
+  const AiProviderPreset({
+    required this.kind,
+    required this.displayName,
+    required this.defaultBaseUrl,
+    required this.defaultModel,
+    required this.note,
+    required this.supportsBatchDiscount,
+  });
+
+  final AiProviderKind kind;
+  final String displayName;
+  final String defaultBaseUrl;
+  final String defaultModel;
+  final String note;
+  final bool supportsBatchDiscount;
+
+  static const List<AiProviderPreset> onboardingPresets = [
+    AiProviderPreset(
+      kind: AiProviderKind.gemini,
+      displayName: 'Google Gemini (Mặc định)',
+      defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+      defaultModel: 'gemini-2.5-flash',
+      note: 'Dễ lấy API Key miễn phí, hỗ trợ Batch (-50%) & Implicit Cache.',
+      supportsBatchDiscount: true,
+    ),
+    AiProviderPreset(
+      kind: AiProviderKind.deepseek,
+      displayName: 'DeepSeek',
+      defaultBaseUrl: 'https://api.deepseek.com/v1',
+      defaultModel: 'deepseek-chat',
+      note: 'Chi phí thấp, tối ưu cho truyện tiếng Trung, tự động cache ngữ cảnh.',
+      supportsBatchDiscount: false,
+    ),
+    AiProviderPreset(
+      kind: AiProviderKind.openRouter,
+      displayName: 'OpenRouter',
+      defaultBaseUrl: 'https://openrouter.ai/api/v1',
+      defaultModel: 'google/gemini-2.5-flash',
+      note: 'Dùng 1 key cho nhiều model.',
+      supportsBatchDiscount: false,
+    ),
+    AiProviderPreset(
+      kind: AiProviderKind.openaiCompatible,
+      displayName: 'OpenAI / Tương thích OpenAI',
+      defaultBaseUrl: 'https://api.openai.com/v1',
+      defaultModel: 'gpt-4o-mini',
+      note: 'Chuẩn OpenAI API.',
+      supportsBatchDiscount: true,
+    ),
+    AiProviderPreset(
+      kind: AiProviderKind.ollama,
+      displayName: 'Ollama (Chạy cục bộ)',
+      defaultBaseUrl: 'http://127.0.0.1:11434/v1',
+      defaultModel: 'qwen2.5:7b',
+      note: 'Miễn phí, chạy offline trên máy tính cá nhân.',
+      supportsBatchDiscount: false,
+    ),
+  ];
+}
+
+class TranslationTerm {
+  const TranslationTerm({
+    required this.src,
+    required this.vi,
+    required this.type,
+  });
+
+  final String src;
+  final String vi;
+  final String type;
+}
+
+class TranslationRequest {
+  const TranslationRequest({
+    required this.rawTitle,
+    required this.paragraphs,
+    required this.sourceLang,
+    this.genreHint,
+    this.previousSummary,
+    this.glossary = const [],
+  });
+
+  final String rawTitle;
+  final List<String> paragraphs;
+  final String sourceLang;
+  final String? genreHint;
+  final String? previousSummary;
+  final List<TranslationTerm> glossary;
+}
+
+class TranslationResult {
+  const TranslationResult({
+    required this.translatedTitle,
+    required this.paragraphs,
+    required this.newTerms,
+    required this.summary,
+    required this.model,
+    required this.tokensIn,
+    required this.tokensOut,
+  });
+
+  final String translatedTitle;
+  final List<String> paragraphs;
+  final List<TranslationTerm> newTerms;
+  final String summary;
+  final String model;
+  final int tokensIn;
+  final int tokensOut;
+}
+
+/// Interface trừu tượng cho mọi engine dịch thuật (BYOK AI hiện tại và VietPhrase offline ở v0.5).
+abstract class TranslationEngine {
+  String get engineId;
+  bool get requiresApiKey;
+
+  Future<TranslationResult> translate(TranslationRequest request);
+  Stream<String> translateStream(TranslationRequest request);
+}
