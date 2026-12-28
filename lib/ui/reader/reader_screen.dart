@@ -125,13 +125,15 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     try {
       final repo = ref.read(bookRepositoryProvider);
       final glossary = await repo.listGlossaryTerms(widget.bookId);
+      final preset = AiProviderPreset.onboardingPresets.firstWhere(
+        (p) => p.kind == aiConfig.providerKind,
+        orElse: () => AiProviderPreset.onboardingPresets.first,
+      );
       final engine = OpenAiCompatibleEngine(
-        config: AiEngineConfig(
-          providerKind: aiConfig.providerKind,
-          baseUrl: aiConfig.baseUrl,
-          apiKey: aiConfig.apiKey ?? '',
-          model: aiConfig.model,
-        ),
+        preset: preset,
+        apiKey: aiConfig.apiKey,
+        baseUrlOverride: aiConfig.baseUrl,
+        modelOverride: aiConfig.model,
       );
       final pipeline = TranslationPipeline(engine: engine);
       final paragraphs = content.rawText
@@ -143,6 +145,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
         TranslationRequest(
           rawTitle: content.chapter.title,
           paragraphs: paragraphs,
+          sourceLang: 'zh',
           glossary: glossary,
         ),
       );
