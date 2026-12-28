@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../ai/translation_engine.dart';
 import '../importer/novel_fever_shelf_importer.dart';
 import '../replacer/text_replacer.dart';
 import '../replacer/text_replacer_isolate.dart';
@@ -505,5 +506,86 @@ class BookRepository {
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
     return result.renderedText;
+  }
+
+  /// Lưu kết quả dịch AI vào bảng `translations`, cập nhật `glossary_terms` mới phát hiện
+  /// và xóa `render_cache` cũ của chương (tuyệt đối giữ nguyên `chapter_raw`).
+  Future<void> saveTranslation({
+    required String bookId,
+    required String chapterId,
+    required TranslationResult result,
+  }) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    await db.transaction((txn) async {
+      await txn.insert(
+        'translations',
+        {
+          'chapter_id': chapterId,
+          'translated_title': result.translatedTitle,
+          'paragraphs_json': jsonEncode(result.paragraphs),
+          'summary': result.summary,
+          'model': result.model,
+          'prompt_ver': 1,
+          'glossary_ver': 1,
+          'tokens_in': result.tokensIn,
+          'tokens_out': result.tokensOut,
+          'created_at': now,
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+      await txn.update(
+        'chapters',
+        {'content_status': 'translated'},
+        where: 'id = ?',
+        whereArgs: [chapterId],
+      );
+      await txn.delete(
+        'render_cache',
+        where: 'chapter_id = ?',
+        whereArgs: [chapterId],
+      );
+
+      for (final term in result.newTerms) {
+        final src = term.src.trim();
+        final vi = term.vi.trim();
+        if (src.isEmpty || vi.isEmpty) continue;
+        final existing = await txn.query(
+          'glossary_terms',
+          columns: ['id'],
+          where: 'book_id = ? AND src = ?',
+          whereArgs: [bookId, src],
+          limit: 1,
+        );
+        if (existing.isEmpty) {
+          await txn.insert('glossary_terms', {
+            'id': 'gl_${bookId}_${src.hashCode.abs()}',
+            'book_id': bookId,
+            'src': src,
+            'vi': vi,
+            'type': term.type,
+            'locked': 0,
+            'hits': 1,
+          });
+        }
+      }
+    });
+  }
+
+  Future<List<TranslationTerm>> listGlossaryTerms(String bookId) async {
+    final rows = await db.query(
+      'glossary_terms',
+      where: 'book_id = ?',
+      whereArgs: [bookId],
+      orderBy: 'locked DESC, hits DESC',
+    );
+    return rows
+        .map(
+          (r) => TranslationTerm(
+            src: r['src']! as String,
+            vi: r['vi']! as String,
+            type: (r['type'] as String?) ?? 'term',
+          ),
+        )
+        .toList();
   }
 }

@@ -1,8 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
+import '../../core/ai/openai_compatible_engine.dart';
+import '../../core/ai/translation_engine.dart';
 import '../../core/storage/book_repository.dart';
 import '../../core/storage/providers.dart';
+import '../../core/translator/translation_pipeline.dart';
 import '../theme/app_theme.dart';
 
 /// Màn hình Trình Đọc (MVP-1 / GĐ 2):
@@ -30,6 +34,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   ChapterContentRecord? _content;
   String _renderedText = '';
   bool _loading = true;
+  bool _translating = false;
   double _progress = 0.0;
 
   @override
@@ -94,6 +99,72 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
 
   int get _currentIndex =>
       _chapters.indexWhere((c) => c.id == _activeChapterId);
+
+  Future<void> _translateCurrentChapter() async {
+    final content = _content;
+    if (content == null || content.rawText.trim().isEmpty || _translating) {
+      return;
+    }
+
+    final aiConfig = await ref.read(secureAiKeyStoreProvider).loadActiveConfig();
+    if (!aiConfig.hasApiKey && aiConfig.providerKind != AiProviderKind.ollama) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text('Chưa thiết lập API Key AI để dịch chương.'),
+          action: SnackBarAction(
+            label: 'Thiết lập AI',
+            onPressed: () => context.push('/settings/ai-setup'),
+          ),
+        ),
+      );
+      return;
+    }
+
+    setState(() => _translating = true);
+    try {
+      final repo = ref.read(bookRepositoryProvider);
+      final glossary = await repo.listGlossaryTerms(widget.bookId);
+      final engine = OpenAiCompatibleEngine(
+        config: AiEngineConfig(
+          providerKind: aiConfig.providerKind,
+          baseUrl: aiConfig.baseUrl,
+          apiKey: aiConfig.apiKey ?? '',
+          model: aiConfig.model,
+        ),
+      );
+      final pipeline = TranslationPipeline(engine: engine);
+      final paragraphs = content.rawText
+          .split(RegExp(r'\r?\n+'))
+          .where((p) => p.trim().isNotEmpty)
+          .toList();
+
+      final result = await pipeline.translateChapter(
+        TranslationRequest(
+          rawTitle: content.chapter.title,
+          paragraphs: paragraphs,
+          glossary: glossary,
+        ),
+      );
+
+      await repo.saveTranslation(
+        bookId: widget.bookId,
+        chapterId: content.chapter.id,
+        result: result,
+      );
+      await _loadChapter(content.chapter.id);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Dịch AI thất bại: $e')),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _translating = false);
+      }
+    }
+  }
 
   void _goRelativeChapter(int delta) {
     final idx = _currentIndex;
@@ -175,6 +246,21 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                     percentText,
                     style: TextStyle(color: theme.muted, fontSize: 12),
                   ),
+                  if (_translating)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 10),
+                      child: SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                    )
+                  else
+                    IconButton(
+                      tooltip: 'Dịch AI chương này',
+                      icon: Icon(Icons.translate, color: theme.muted, size: 20),
+                      onPressed: _translateCurrentChapter,
+                    ),
                   IconButton(
                     tooltip: 'Cài đặt trình đọc',
                     icon: Icon(Icons.settings, color: theme.muted, size: 20),
