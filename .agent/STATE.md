@@ -1,18 +1,21 @@
 # STATE — Trạng thái dự án Dai-MTC
 
 ## [Đã xong]
-- Khởi tạo Git repo và cấu hình remote `https://github.com/Dai-pq/Dai-MTC.git`
-- Khóa đặc tả `docs/SPEC.md` (ghi nhận 4 quyết định + 6 chốt P0 + Mục 3 Novel Fever)
-- Thiết lập hạ tầng `.agent/` (`RULES.md`, `TOKEN_POLICY.md`, `STATE.md`, `HANDOFF.md`, `EVAL_LOG.md`)
+- `b6160dd`: Khóa `docs/SPEC.md` (4 quyết định + 6 P0 + Mục 3 Novel Fever) và khởi tạo `.agent/`
+- `6bf178a`: GĐ 0 — `LICENSE` (GPL-3.0), `DISCLAIMER.md`, `AGENTS.md`, `.gitignore`, `README.md`, `.github/workflows/ci.yml`
+- `4e4dcc3`, `2d8375d`, `a62548c`: GĐ 1 — `pubspec.yaml`, `analysis_options.yaml` (tương thích Flutter 3.50+), 8 bảng màu trình đọc & 7 font mở SIL OFL 1.1, `TranslationEngine` interface (Gemini #1, DeepSeek #2), SQLite schema v1 (`UNIQUE(book_id, url)`), GoRouter 4 tab, unit tests
+- `c12bc0b`, `67ae967`, `0cf11b0`: GĐ 2 (lõi) — `test/fixtures/` (VN UTF-8, CN GBK/GB2312 chia trang, CN UTF-8), `HtmlRuleParser` (GB18030 + chống Cloudflare dương tính giả), `NovelFeverShelfImporter` (`pending_match`), `TextReplacer` (non-destructive, `whole_word` Unicode tiếng Việt) + 14 unit tests
 
 ## [Đang làm]
-- GĐ 0: Tạo `LICENSE` (GPL-3.0), `DISCLAIMER.md`, `AGENTS.md`, `.gitignore`, `.github/workflows/build-release.yml`
+- Chốt xanh CI 14/14 test sau khi sửa lỗi validate regex độc lập trong `TextReplacer` (dừng theo Token Budget Guard Mức VÀNG)
 
 ## [Tiếp theo]
-- GĐ 1: Khởi tạo khung Flutter (`pubspec.yaml`, Drift schema v1, Riverpod, GoRouter, Theme, `TranslationEngine`)
-- GĐ 2 (MVP-1): `test/fixtures/` (VN + 2 CN), Source Engine (GB18030 + HTML), Novel Fever Shelf Importer (`pending_match`), UI lõi + Unit Tests
+- GĐ 2 (UI MVP-1): Màn hình `Tủ Truyện` (`Lịch sử`/`Đánh dấu`, `pending_match`, menu sách Bottom Sheet, `Sắp xếp tủ truyện`), màn `Nhập nhanh kệ sách Novel Fever`, `Chi Tiết Truyện` (`SliverAppBar`), `Mục Lục`, `Trình Đọc` (`Cuộn dọc` / `Lật trang`, 8 màu, 7 font)
+- GĐ 2 (Network): `SourceHttpClient` dùng `dio` + `mirror_urls[]` fallback + rate limiter theo domain
+- GĐ 3: Chạy `TextReplacer` Preview/Apply trong `Isolate` + `render_cache` + TTS + FTS5
+- GĐ 4: Adapter AI (Gemini mặc định, DeepSeek #2, OpenAI-compatible), Pipeline dịch 3 tầng + Chunking `[1]..[n]` + `<<<META` + Onboarding 3 bước
 
 ## Backlog (P1/P2)
-- P1: Cài Flutter SDK cục bộ hoặc kiểm chứng CI trên GitHub Actions ngay sau khi push GĐ 1
-- P1: Bộ khớp `whole_word` Unicode tiếng Việt trong `Isolate` (GĐ 3)
-- P2: Keystore cố định trong GitHub Secrets để ký APK cập nhật đè
+- P1: Cài Flutter SDK cục bộ nếu muốn chạy `flutter test` offline không cần chờ CI
+- P1: Chạy `TextReplacer` Preview trên `Isolate` với timeout chống ReDoS cho truyện > 1.000 chương
+- P2: Cấu hình Android keystore cố định trong GitHub Secrets để APK release cài đè được

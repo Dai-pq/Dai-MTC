@@ -1,10 +1,10 @@
-# HANDOFF — Bàn giao nhanh giữa các phiên
+# HANDOFF — Bàn giao nhanh phiên mới
 
-- **Trạng thái hiện tại:** Đã khóa `docs/SPEC.md` và tạo hạ tầng `.agent/`. Đang chuẩn bị triển khai GĐ 0.
-- **Lưu ý môi trường:** Máy cục bộ Windows chưa có `flutter`/`dart` trên `PATH`; Git (`2.56`) và `gh` (`Dai-pq`) đã sẵn sàng, có thể dùng GitHub Actions CI để chạy `flutter analyze`, `flutter test`, `flutter build`.
-- **File trọng tâm:**
-  - `docs/SPEC.md`
-  - `.agent/RULES.md`
-  - `.agent/STATE.md`
-  - `.agent/EVAL_LOG.md`
-- **Lệnh chạy tiếp:** Đọc `.agent/RULES.md` và `.agent/STATE.md`, tiếp tục thực hiện mục `[Đang làm]`.
+- **Lý do dừng:** Chạm **Token Budget Guard Mức VÀNG** sau khi hoàn tất trọn vẹn GĐ 0, GĐ 1 và phần lõi + unit tests GĐ 2 (repo xanh, đã push lên `https://github.com/Dai-pq/Dai-MTC.git`).
+- **Môi trường:** Máy cục bộ chưa có Flutter SDK trên `PATH`; CI GitHub Actions (`Dai-pq/Dai-MTC`, Flutter 3.50.4) chạy `flutter analyze` và `flutter test` tự động sau mỗi `git push`.
+- **Task kế tiếp ngay lập tức:**
+  1. Xây dựng `lib/core/parser/source_http_client.dart` (`dio` + `mirror_urls` fallback + `headers_json` + phát hiện Cloudflare 403/503) kèm unit test mock.
+  2. Xây dựng UI MVP-1 cho `Tủ Truyện` (`lib/ui/library/`), màn `Nhập nhanh kệ sách Novel Fever` (`pending_match`), `Chi Tiết Truyện`, và `Trình Đọc` cơ bản.
+- **File cần đọc đầu phiên (tối đa 2 file):** `.agent/RULES.md` và `.agent/STATE.md`.
+- **Prompt 1 dòng để mở phiên mới:**
+  `Đọc .agent/RULES.md, .agent/STATE.md và .agent/HANDOFF.md rồi tiếp tục vòng lặp tự động (Code -> CI Verify -> Eval -> Git push) từ mục [Tiếp theo]: hoàn thiện SourceHttpClient và UI MVP-1 (Tủ Truyện, Nhập nhanh kệ sách Novel Fever, Trình Đọc).`
