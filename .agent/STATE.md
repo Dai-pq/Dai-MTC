@@ -9,15 +9,16 @@
 - `62246e1`–`e46c67d`: GĐ 4 — `TranslationPromptCodec` (`[1]..[n]` + `<<<META`), `OpenAiCompatibleEngine` (Gemini #1, DeepSeek #2, OpenRouter, OpenAI, Ollama), `TranslationPipeline` 3 tầng, `SecureAiKeyStore`, `SettingsScreen` & `AiOnboardingScreen`
 - `8158573`–`8c6535f`: GĐ 5 — `DownloadQueueWorker` (checkpoint SQLite từng chương, `max_chapters` & `max_tokens`, backoff HTTP 429, `onSystemTimeout` Android 15, `WakelockGuard`) & `NewChapterChecker` (chỉ đọc metadata + lọc thông báo tác giả)
 - `4dbd582`–`e1ffa14`: GĐ 6 — `SourceRepoManager` (Remote Source Index JSON, 0 domain hardcode, `explore_cache` TTL 6–24h), `ExploreScreen`, `RankingScreen`, `SourceManagerScreen`
-- `d968084`–`6001ed1`: GĐ 7 (lõi) — Lưu `translations` & `glossary_terms` (giữ nguyên `chapter_raw`, tự xóa `render_cache`) + nút **Dịch AI** trực tiếp trong `ReaderScreen` — **CI xanh 100% (45/45 tests, run `52340477179`)**
+- `d968084`–`6001ed1`: GĐ 7 (lõi) — Lưu `translations` & `glossary_terms` (giữ nguyên `chapter_raw`, tự xóa `render_cache`) + nút **Dịch AI** trực tiếp trong `ReaderScreen`
+- `a29e773`–`d9f2310`: Bổ sung UI `DownloadQueueScreen` & `GlossaryScreen` + widget tests, cập nhật `.github/workflows/ci.yml` tự scaffold `android/` & `windows/` và kiểm chứng xanh 100% qua `workflow_dispatch` (run `52341820497`: **47/47 tests**, **Android APK** ✓, **Windows EXE** ✓)
 
 ## [Đang làm]
-- Hoàn tất toàn bộ GĐ 0 → GĐ 7 lõi (CI xanh 100%, đẩy lên `origin/main`)
+- Hoàn tất toàn bộ GĐ 0 → GĐ 7 + kiểm chứng đóng gói release APK & EXE (CI xanh 100%)
 
 ## [Tiếp theo]
-- Chạy thử `workflow_dispatch` trên GitHub Actions để kiểm chứng đóng gói thực tế **Android APK** (`flutter build apk --release`) và **Windows EXE** (`flutter build windows --release`), bổ sung thư mục `android/` và `windows/` nếu CI cần scaffold nền tảng
-- Bổ sung UI màn quản lý `GlossaryScreen` và màn tiến độ hàng đợi `DownloadQueueScreen` (gắn với `DownloadQueueWorker`)
-- Tích hợp WebView xác minh Cloudflare thủ công khi gặp HTTP 403/503
+- Gắn tag `v0.1.0` nếu muốn tạo GitHub Release chính thức kèm APK & EXE
+- Tích hợp WebView xác minh Cloudflare thủ công khi gặp HTTP 403/503 (P1)
+- Các hạng mục mở rộng `v0.5`: `VietPhraseEngine` offline, TTS, FTS5 tìm kiếm toàn văn
 
 ## Backlog (P1/P2)
 - P1: Bổ sung scaffold `android/` & `windows/` (`flutter create --platforms=android,windows .`) để kích hoạt build release APK & EXE trên GitHub Actions
