@@ -84,6 +84,10 @@ class TextReplacer {
 
   static RegExp? _compileSafe(ReplaceRule rule) {
     try {
+      if (rule.isRegex) {
+        // Validate raw user regex in isolation before wrapping with wholeWord lookarounds
+        RegExp(rule.pattern, caseSensitive: rule.caseSensitive, unicode: true);
+      }
       final core = rule.isRegex ? rule.pattern : RegExp.escape(rule.pattern);
       // Khớp nguyên từ chuẩn Unicode cho tiếng Việt có dấu (P1-2)
       final expr = rule.wholeWord
