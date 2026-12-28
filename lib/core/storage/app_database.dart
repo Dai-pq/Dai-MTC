@@ -1,3 +1,7 @@
+import 'dart:io';
+
+import 'package:path/path.dart' as p;
+import 'package:sqflite/sqflite.dart' as sqflite;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 /// SQLite Schema v1 theo SPEC.md & PLAN_REVIEW.md (đóng các P0-2, P0-3, P0-5).
@@ -7,6 +11,25 @@ class AppDatabase {
   final Database db;
 
   static const int schemaVersion = 1;
+
+  static Future<AppDatabase> openDefault() async {
+    if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+      sqfliteFfiInit();
+      final factory = databaseFactoryFfi;
+      final dir = await factory.getDatabasesPath();
+      return openAtPath(p.join(dir, 'open_novel_ai.db'));
+    }
+    final dir = await sqflite.getDatabasesPath();
+    final db = await sqflite.openDatabase(
+      p.join(dir, 'open_novel_ai.db'),
+      version: schemaVersion,
+      onConfigure: (db) async {
+        await db.execute('PRAGMA foreign_keys = ON;');
+      },
+      onCreate: _onCreate,
+    );
+    return AppDatabase._(db);
+  }
 
   static Future<AppDatabase> openInMemory() async {
     sqfliteFfiInit();

@@ -1,11 +1,20 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'core/storage/app_database.dart';
+import 'core/storage/providers.dart';
 import 'ui/router/app_router.dart';
 import 'ui/theme/app_theme.dart';
 
-void main() {
-  runApp(const ProviderScope(child: OpenNovelAiApp()));
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  final database = await AppDatabase.openDefault();
+  runApp(
+    ProviderScope(
+      overrides: [appDatabaseProvider.overrideWithValue(database)],
+      child: const OpenNovelAiApp(),
+    ),
+  );
 }
 
 class OpenNovelAiApp extends StatelessWidget {

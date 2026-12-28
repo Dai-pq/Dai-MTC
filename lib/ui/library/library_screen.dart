@@ -1,0 +1,261 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+
+import '../../core/storage/book_repository.dart';
+import '../../core/storage/providers.dart';
+
+class LibraryScreen extends ConsumerWidget {
+  const LibraryScreen({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    return DefaultTabController(
+      length: 2,
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('Tủ Truyện'),
+          actions: [
+            IconButton(
+              tooltip: 'Nhập nhanh kệ sách',
+              icon: const Icon(Icons.playlist_add),
+              onPressed: () => context.push('/library/import'),
+            ),
+            IconButton(
+              tooltip: 'Sắp xếp tủ truyện',
+              icon: const Icon(Icons.tune),
+              onPressed: () => context.push('/library/sort'),
+            ),
+          ],
+          bottom: const TabBar(
+            tabs: [
+              Tab(text: 'Lịch sử'),
+              Tab(text: 'Đánh dấu'),
+            ],
+          ),
+        ),
+        body: const TabBarView(
+          children: [
+            _BookListTab(isBookmarkTab: false),
+            _BookListTab(isBookmarkTab: true),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _BookListTab extends ConsumerWidget {
+  const _BookListTab({required this.isBookmarkTab});
+
+  final bool isBookmarkTab;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final booksAsync = ref.watch(
+      isBookmarkTab ? bookmarkedBooksProvider : historyBooksProvider,
+    );
+
+    return booksAsync.when(
+      loading: () => const Center(child: CircularProgressIndicator()),
+      error: (err, _) => Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Text('Lỗi tải tủ truyện: $err'),
+        ),
+      ),
+      data: (books) {
+        if (books.isEmpty) {
+          return Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.menu_book_outlined, size: 56, color: Colors.grey),
+                  const SizedBox(height: 12),
+                  Text(
+                    isBookmarkTab
+                        ? 'Chưa có truyện nào được đánh dấu.'
+                        : 'Lịch sử đọc đang trống.',
+                    style: Theme.of(context).textTheme.titleMedium,
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 16),
+                  FilledButton.icon(
+                    onPressed: () => context.push('/library/import'),
+                    icon: const Icon(Icons.playlist_add),
+                    label: const Text('Nhập nhanh kệ sách Novel Fever'),
+                  ),
+                ],
+              ),
+            ),
+          );
+        }
+
+        return ListView.separated(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          itemCount: books.length,
+          separatorBuilder: (_, __) => const Divider(height: 1),
+          itemBuilder: (context, index) {
+            final book = books[index];
+            return _ShelfBookTile(book: book);
+          },
+        );
+      },
+    );
+  }
+}
+
+class _ShelfBookTile extends ConsumerWidget {
+  const _ShelfBookTile({required this.book});
+
+  final BookRecord book;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final progressLabel = book.totalChapters > 0
+        ? 'Đã đọc ${book.lastReadChapterIdx}/${book.totalChapters} chương'
+        : (book.lastReadChapterIdx > 0
+            ? 'Đã đọc chương ${book.lastReadChapterIdx}'
+            : 'Chưa đọc');
+
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+      leading: Container(
+        width: 48,
+        height: 64,
+        decoration: BoxDecoration(
+          color: Theme.of(context).colorScheme.surface,
+          borderRadius: BorderRadius.circular(6),
+        ),
+        child: const Icon(Icons.book, color: Colors.white54),
+      ),
+      title: Text(
+        book.title,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(fontWeight: FontWeight.w600),
+      ),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const SizedBox(height: 4),
+          Text(
+            progressLabel,
+            style: TextStyle(color: Colors.grey.shade400, fontSize: 13),
+          ),
+          if (book.isPendingMatch) ...[
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: Colors.amber.withValues(alpha: 0.18),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: const Text(
+                    'Chưa ghép nguồn',
+                    style: TextStyle(color: Colors.amber, fontSize: 11),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                InkWell(
+                  onTap: () {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text('Mở tìm kiếm nguồn cho "${book.title}"'),
+                      ),
+                    );
+                    context.go('/explore');
+                  },
+                  child: Text(
+                    'Tìm nguồn',
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.primary,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+      trailing: IconButton(
+        icon: const Icon(Icons.more_vert),
+        onPressed: () => _showBookMenu(context, ref, book),
+      ),
+      onTap: () => context.push('/book/${book.id}'),
+    );
+  }
+
+  Future<void> _showBookMenu(
+    BuildContext context,
+    WidgetRef ref,
+    BookRecord book,
+  ) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      builder: (sheetCtx) {
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                title: Text(
+                  book.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+                subtitle: Text(
+                  book.author.isNotEmpty ? book.author : 'Chưa rõ tác giả',
+                ),
+              ),
+              const Divider(height: 1),
+              ListTile(
+                leading: const Icon(Icons.download_outlined),
+                title: const Text('Tải truyện về máy'),
+                onTap: () {
+                  Navigator.pop(sheetCtx);
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Hàng đợi tải nền sẽ kích hoạt ở GĐ 5.'),
+                    ),
+                  );
+                },
+              ),
+              SwitchListTile(
+                secondary: const Icon(Icons.notifications_outlined),
+                title: const Text('Nhận thông báo chương mới'),
+                value: book.notifyEnabled,
+                onChanged: (val) async {
+                  await ref.read(bookRepositoryProvider).toggleNotify(book.id, val);
+                  ref.invalidate(historyBooksProvider);
+                  ref.invalidate(bookmarkedBooksProvider);
+                  if (sheetCtx.mounted) Navigator.pop(sheetCtx);
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.delete_outline, color: Colors.redAccent),
+                title: const Text(
+                  'Xóa khỏi Tủ Truyện',
+                  style: TextStyle(color: Colors.redAccent),
+                ),
+                onTap: () async {
+                  await ref.read(bookRepositoryProvider).removeFromShelf(book.id);
+                  ref.invalidate(historyBooksProvider);
+                  ref.invalidate(bookmarkedBooksProvider);
+                  if (sheetCtx.mounted) Navigator.pop(sheetCtx);
+                },
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}

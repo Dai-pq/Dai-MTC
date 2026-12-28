@@ -1,6 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import '../library/import_shelf_screen.dart';
+import '../library/library_screen.dart';
+import '../library/shelf_sort_screen.dart';
+
 class AppShell extends StatelessWidget {
   const AppShell({required this.navigationShell, super.key});
 
@@ -41,9 +45,9 @@ class PlaceholderTabScreen extends StatelessWidget {
   }
 }
 
-GoRouter createAppRouter() {
+GoRouter createAppRouter({String initialLocation = '/library'}) {
   return GoRouter(
-    initialLocation: '/library',
+    initialLocation: initialLocation,
     routes: [
       StatefulShellRoute.indexedStack(
         builder: (context, state, navigationShell) =>
@@ -53,8 +57,17 @@ GoRouter createAppRouter() {
             routes: [
               GoRoute(
                 path: '/library',
-                builder: (context, state) =>
-                    const PlaceholderTabScreen(title: 'Tủ Truyện'),
+                builder: (context, state) => const LibraryScreen(),
+                routes: [
+                  GoRoute(
+                    path: 'import',
+                    builder: (context, state) => const ImportShelfScreen(),
+                  ),
+                  GoRoute(
+                    path: 'sort',
+                    builder: (context, state) => const ShelfSortScreen(),
+                  ),
+                ],
               ),
             ],
           ),
@@ -86,6 +99,12 @@ GoRouter createAppRouter() {
             ],
           ),
         ],
+      ),
+      GoRoute(
+        path: '/book/:bookId',
+        builder: (context, state) => PlaceholderTabScreen(
+          title: 'Chi Tiết Truyện (${state.pathParameters['bookId']})',
+        ),
       ),
     ],
   );
