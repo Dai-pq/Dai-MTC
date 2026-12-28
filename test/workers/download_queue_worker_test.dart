@@ -41,7 +41,7 @@ void main() {
         ),
       );
     }
-    await repo.upsertChapters(chapters);
+    await repo.upsertChapters('book_q1', chapters);
     return ids;
   }
 

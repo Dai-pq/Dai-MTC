@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:sqflite_common/sqlite_api.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 /// Interface trừu tượng giữ màn hình / CPU thức khi treo máy (Windows wakelock / Android FGS).
 abstract interface class WakelockGuard {
