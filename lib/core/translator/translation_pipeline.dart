@@ -52,7 +52,7 @@ class TranslationPipeline {
     return text
         .replaceAll(RegExp(r'^\[\d+\]\s*'), '')
         .replaceAll(RegExp(r'[ \t]{2,}'), ' ')
-        .replaceAll(RegExp(r'\s+([,.;:!?])'), r'$1')
+        .replaceAllMapped(RegExp(r'\s+([,.;:!?])'), (m) => m.group(1)!)
         .trim();
   }
 
