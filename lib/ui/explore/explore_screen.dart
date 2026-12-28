@@ -36,7 +36,7 @@ class ExploreScreen extends ConsumerWidget {
       ),
     );
     if (context.mounted) {
-      context.push('/book/$bookId');
+      await context.push('/book/$bookId');
     }
   }
 

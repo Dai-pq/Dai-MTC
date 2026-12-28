@@ -38,6 +38,7 @@ class BookRecord {
     this.lastReadChapterIdx = 0,
     this.lastReadAt,
     this.bookmarkedAt,
+    this.lastCheckAt,
   });
 
   final String id;
@@ -60,6 +61,7 @@ class BookRecord {
   final int lastReadChapterIdx;
   final int? lastReadAt;
   final int? bookmarkedAt;
+  final int? lastCheckAt;
 
   bool get isPendingMatch => matchStatus == 'pending_match';
 
@@ -85,6 +87,7 @@ class BookRecord {
       lastReadChapterIdx: (map['last_read_chapter_idx'] as int?) ?? 0,
       lastReadAt: map['last_read_at'] as int?,
       bookmarkedAt: map['bookmarked_at'] as int?,
+      lastCheckAt: map['last_check_at'] as int?,
     );
   }
 
@@ -109,6 +112,7 @@ class BookRecord {
         'last_read_chapter_idx': lastReadChapterIdx,
         'last_read_at': lastReadAt,
         'bookmarked_at': bookmarkedAt,
+        'last_check_at': lastCheckAt,
       };
 }
 

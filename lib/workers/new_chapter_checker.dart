@@ -145,7 +145,7 @@ class NewChapterChecker {
       where: "notify_enabled = 1 AND match_status = 'matched' AND url IS NOT NULL",
       orderBy: 'COALESCE(last_check_at, 0) ASC',
     );
-    final books = rows.map(BookRecord.fromRow).toList();
+    final books = rows.map(BookRecord.fromMap).toList();
     final updates = <NewChapterUpdate>[];
     final errors = <String, String>{};
 
