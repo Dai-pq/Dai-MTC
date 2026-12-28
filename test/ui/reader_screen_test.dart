@@ -7,6 +7,14 @@ import 'package:open_novel_ai/core/storage/providers.dart';
 import 'package:open_novel_ai/ui/router/app_router.dart';
 import 'package:open_novel_ai/ui/theme/app_theme.dart';
 
+Future<void> _settleDb(WidgetTester tester) async {
+  await tester.runAsync(
+    () => Future<void>.delayed(const Duration(milliseconds: 100)),
+  );
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 350));
+}
+
 void main() {
   late AppDatabase appDb;
   late BookRepository repo;
@@ -71,13 +79,13 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await _settleDb(tester);
 
     expect(find.text('Truyện Đọc Thử'), findsWidgets);
     expect(find.text('Đọc ngay'), findsOneWidget);
 
     await tester.tap(find.text('Đọc ngay'));
-    await tester.pumpAndSettle();
+    await _settleDb(tester);
 
     // Non-destructive replacement applied on screen
     expect(
@@ -86,13 +94,15 @@ void main() {
     );
 
     // Verify raw text in SQLite is NOT mutated
-    final rawRows = await appDb.db.query(
-      'chapter_raw',
-      where: 'chapter_id = ?',
-      whereArgs: ['ch_1'],
+    final rawRows = await tester.runAsync(
+      () => appDb.db.query(
+        'chapter_raw',
+        where: 'chapter_id = ?',
+        whereArgs: ['ch_1'],
+      ),
     );
     expect(
-      rawRows.first['raw_text'],
+      rawRows!.first['raw_text'],
       'Ta gặp tên lỗi dịch trên đường tới thành cổ.',
     );
 
