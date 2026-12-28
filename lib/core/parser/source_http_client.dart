@@ -1,0 +1,210 @@
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:dio/dio.dart';
+
+import 'html_rule_parser.dart';
+
+class SourceEndpointConfig {
+  const SourceEndpointConfig({
+    required this.baseUrl,
+    this.mirrorUrls = const [],
+    this.headers = const {},
+    this.charset = 'auto',
+    this.timeoutMs = 15000,
+  });
+
+  final String baseUrl;
+  final List<String> mirrorUrls;
+  final Map<String, String> headers;
+  final String charset;
+  final int timeoutMs;
+}
+
+class SourceFetchResult {
+  const SourceFetchResult({
+    required this.url,
+    required this.statusCode,
+    required this.bytes,
+    required this.html,
+    required this.headers,
+    required this.isCloudflareBlocked,
+    required this.usedMirrorIndex,
+  });
+
+  final Uri url;
+  final int statusCode;
+  final Uint8List bytes;
+  final String html;
+  final Map<String, String> headers;
+  final bool isCloudflareBlocked;
+  final int usedMirrorIndex;
+
+  bool get isOk => statusCode >= 200 && statusCode < 300 && !isCloudflareBlocked;
+  bool get isRateLimited => statusCode == 429;
+}
+
+class SourceFetchException implements Exception {
+  const SourceFetchException(this.message, {this.lastError});
+
+  final String message;
+  final Object? lastError;
+
+  @override
+  String toString() => 'SourceFetchException: $message';
+}
+
+/// HTTP client cho nguồn truyện: hỗ trợ `mirror_urls[]` fallback, `headers_json`,
+/// giải mã GB18030/UTF-8, giới hạn tần suất lịch sự theo domain và phát hiện Cloudflare (403/503).
+class SourceHttpClient {
+  SourceHttpClient({
+    Dio? dio,
+    this.minIntervalPerDomain = const Duration(milliseconds: 1000),
+  }) : _dio = dio ?? Dio();
+
+  final Dio _dio;
+  final Duration minIntervalPerDomain;
+  final Map<String, DateTime> _lastRequestByHost = {};
+
+  static const String defaultUserAgent =
+      'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36';
+
+  /// Tải đường dẫn (tương đối hoặc tuyệt đối) từ nguồn, tự động chuyển sang `mirrorUrls`
+  /// khi gặp lỗi kết nối/timeout hoặc HTTP 502/504.
+  Future<SourceFetchResult> fetch(
+    SourceEndpointConfig config,
+    String pathOrUrl,
+  ) async {
+    final bases = <String>[
+      config.baseUrl,
+      ...config.mirrorUrls.where((m) => m.trim().isNotEmpty),
+    ];
+    final primaryUri = Uri.parse(config.baseUrl);
+    Object? lastError;
+
+    for (var i = 0; i < bases.length; i++) {
+      final targetUri = _resolveForBase(
+        pathOrUrl: pathOrUrl,
+        primaryBase: primaryUri,
+        candidateBase: Uri.parse(bases[i]),
+      );
+
+      await _respectRateLimit(targetUri.host);
+
+      try {
+        final mergedHeaders = <String, dynamic>{
+          'User-Agent': defaultUserAgent,
+          ...config.headers,
+        };
+        final timeout = Duration(milliseconds: config.timeoutMs);
+
+        final response = await _dio.getUri<List<int>>(
+          targetUri,
+          options: Options(
+            responseType: ResponseType.bytes,
+            headers: mergedHeaders,
+            sendTimeout: timeout,
+            receiveTimeout: timeout,
+            validateStatus: (_) => true,
+          ),
+        );
+
+        final statusCode = response.statusCode ?? 0;
+        final rawBytes = Uint8List.fromList(response.data ?? const <int>[]);
+        final flatHeaders = <String, String>{};
+        response.headers.forEach((name, values) {
+          flatHeaders[name.toLowerCase()] = values.join(', ');
+        });
+
+        final decoded = HtmlRuleParser.decodeHtmlBytes(
+          rawBytes,
+          configuredCharset: config.charset,
+          contentTypeHeader: flatHeaders['content-type'],
+        );
+
+        final snippet = decoded.length > 2048 ? decoded.substring(0, 2048) : decoded;
+        final isCf = HtmlRuleParser.isCloudflareChallenge(
+          statusCode: statusCode,
+          headers: flatHeaders,
+          bodySnippet: snippet,
+        );
+
+        // Nếu Cloudflare chặn: trả ngay để UI mở WebView cho người dùng tự xác minh (RULES.md).
+        if (isCf) {
+          return SourceFetchResult(
+            url: targetUri,
+            statusCode: statusCode,
+            bytes: rawBytes,
+            html: decoded,
+            headers: flatHeaders,
+            isCloudflareBlocked: true,
+            usedMirrorIndex: i,
+          );
+        }
+
+        // Nếu lỗi cổng 502/504 và còn mirror dự phòng thì thử mirror tiếp theo.
+        if ((statusCode == 502 || statusCode == 504) && i < bases.length - 1) {
+          lastError = 'HTTP $statusCode tại $targetUri';
+          continue;
+        }
+
+        return SourceFetchResult(
+          url: targetUri,
+          statusCode: statusCode,
+          bytes: rawBytes,
+          html: decoded,
+          headers: flatHeaders,
+          isCloudflareBlocked: false,
+          usedMirrorIndex: i,
+        );
+      } on DioException catch (e) {
+        lastError = e;
+        if (i == bases.length - 1) {
+          throw SourceFetchException(
+            'Không thể tải $pathOrUrl sau ${bases.length} địa chỉ (lỗi: ${e.type.name})',
+            lastError: e,
+          );
+        }
+      }
+    }
+
+    throw SourceFetchException(
+      'Không có địa chỉ nguồn hợp lệ cho $pathOrUrl',
+      lastError: lastError,
+    );
+  }
+
+  Uri _resolveForBase({
+    required String pathOrUrl,
+    required Uri primaryBase,
+    required Uri candidateBase,
+  }) {
+    final parsed = Uri.tryParse(pathOrUrl);
+    if (parsed != null && parsed.hasScheme) {
+      if (parsed.host == primaryBase.host) {
+        return parsed.replace(
+          scheme: candidateBase.scheme,
+          host: candidateBase.host,
+          port: candidateBase.hasPort ? candidateBase.port : null,
+        );
+      }
+      return parsed;
+    }
+    return candidateBase.resolve(pathOrUrl);
+  }
+
+  Future<void> _respectRateLimit(String host) async {
+    if (minIntervalPerDomain <= Duration.zero) return;
+    final key = host.toLowerCase();
+    final prev = _lastRequestByHost[key];
+    final now = DateTime.now();
+    if (prev != null) {
+      final elapsed = now.difference(prev);
+      if (elapsed < minIntervalPerDomain) {
+        await Future<void>.delayed(minIntervalPerDomain - elapsed);
+      }
+    }
+    _lastRequestByHost[key] = DateTime.now();
+  }
+}
