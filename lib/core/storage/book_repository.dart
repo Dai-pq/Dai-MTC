@@ -588,4 +588,196 @@ class BookRepository {
         )
         .toList();
   }
+
+  Future<List<GlossaryTermRecord>> listGlossaryTermRecords({
+    String? bookId,
+  }) async {
+    final rows = bookId == null
+        ? await db.query(
+            'glossary_terms',
+            orderBy: 'locked DESC, hits DESC, src ASC',
+          )
+        : await db.query(
+            'glossary_terms',
+            where: 'book_id = ?',
+            whereArgs: [bookId],
+            orderBy: 'locked DESC, hits DESC, src ASC',
+          );
+    return rows.map(GlossaryTermRecord.fromMap).toList();
+  }
+
+  Future<void> upsertGlossaryTermRecord(GlossaryTermRecord term) async {
+    await db.insert(
+      'glossary_terms',
+      term.toMap(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> toggleGlossaryLock(String termId, bool locked) async {
+    await db.update(
+      'glossary_terms',
+      {'locked': locked ? 1 : 0},
+      where: 'id = ?',
+      whereArgs: [termId],
+    );
+  }
+
+  Future<void> deleteGlossaryTerm(String termId) async {
+    await db.delete('glossary_terms', where: 'id = ?', whereArgs: [termId]);
+  }
+
+  Future<List<QueueSessionOverview>> listQueueSessionOverviews() async {
+    final sessions = await db.query(
+      'queue_sessions',
+      orderBy: 'started_at DESC',
+    );
+    final result = <QueueSessionOverview>[];
+    for (final s in sessions) {
+      final id = s['id']! as String;
+      final counts = await db.rawQuery(
+        'SELECT status, COUNT(*) AS cnt FROM download_queue '
+        'WHERE session_id = ? GROUP BY status',
+        [id],
+      );
+      final map = <String, int>{};
+      for (final row in counts) {
+        map[row['status']! as String] = (row['cnt'] as int?) ?? 0;
+      }
+      result.add(
+        QueueSessionOverview(
+          id: id,
+          maxChapters: (s['max_chapters'] as int?) ?? 100,
+          maxTokens: (s['max_tokens'] as int?) ?? 500000,
+          usedTokens: (s['used_tokens'] as int?) ?? 0,
+          wifiOnly: ((s['wifi_only'] as int?) ?? 1) == 1,
+          chargingOnly: ((s['charging_only'] as int?) ?? 0) == 1,
+          startedAt: (s['started_at'] as int?) ?? 0,
+          pendingCount: map['pending'] ?? 0,
+          runningCount: map['running'] ?? 0,
+          doneCount: map['done'] ?? 0,
+          failedCount: map['failed'] ?? 0,
+          pausedCount: map['paused'] ?? 0,
+        ),
+      );
+    }
+    return result;
+  }
+
+  Future<void> pauseQueueSession(String sessionId) async {
+    await db.update(
+      'download_queue',
+      {
+        'status': 'paused',
+        'updated_at': DateTime.now().millisecondsSinceEpoch,
+      },
+      where: "session_id = ? AND status IN ('pending', 'running')",
+      whereArgs: [sessionId],
+    );
+  }
+
+  Future<void> resumeQueueSession(String sessionId) async {
+    await db.update(
+      'download_queue',
+      {
+        'status': 'pending',
+        'updated_at': DateTime.now().millisecondsSinceEpoch,
+      },
+      where: "session_id = ? AND status IN ('paused', 'failed')",
+      whereArgs: [sessionId],
+    );
+  }
+
+  Future<void> deleteQueueSession(String sessionId) async {
+    await db.transaction((txn) async {
+      await txn.delete(
+        'download_queue',
+        where: 'session_id = ?',
+        whereArgs: [sessionId],
+      );
+      await txn.delete(
+        'queue_sessions',
+        where: 'id = ?',
+        whereArgs: [sessionId],
+      );
+    });
+  }
+}
+
+class GlossaryTermRecord {
+  const GlossaryTermRecord({
+    required this.id,
+    this.bookId,
+    required this.src,
+    required this.vi,
+    this.type = 'term',
+    this.locked = true,
+    this.hits = 0,
+  });
+
+  final String id;
+  final String? bookId;
+  final String src;
+  final String vi;
+  final String type;
+  final bool locked;
+  final int hits;
+
+  factory GlossaryTermRecord.fromMap(Map<String, Object?> map) {
+    return GlossaryTermRecord(
+      id: map['id']! as String,
+      bookId: map['book_id'] as String?,
+      src: map['src']! as String,
+      vi: map['vi']! as String,
+      type: (map['type'] as String?) ?? 'term',
+      locked: ((map['locked'] as int?) ?? 1) == 1,
+      hits: (map['hits'] as int?) ?? 0,
+    );
+  }
+
+  Map<String, Object?> toMap() => {
+        'id': id,
+        'book_id': bookId,
+        'src': src,
+        'vi': vi,
+        'type': type,
+        'locked': locked ? 1 : 0,
+        'hits': hits,
+      };
+}
+
+class QueueSessionOverview {
+  const QueueSessionOverview({
+    required this.id,
+    required this.maxChapters,
+    required this.maxTokens,
+    required this.usedTokens,
+    required this.wifiOnly,
+    required this.chargingOnly,
+    required this.startedAt,
+    required this.pendingCount,
+    required this.runningCount,
+    required this.doneCount,
+    required this.failedCount,
+    required this.pausedCount,
+  });
+
+  final String id;
+  final int maxChapters;
+  final int maxTokens;
+  final int usedTokens;
+  final bool wifiOnly;
+  final bool chargingOnly;
+  final int startedAt;
+  final int pendingCount;
+  final int runningCount;
+  final int doneCount;
+  final int failedCount;
+  final int pausedCount;
+
+  int get totalItems =>
+      pendingCount + runningCount + doneCount + failedCount + pausedCount;
+
+  bool get hasActiveOrPending => pendingCount > 0 || runningCount > 0;
+  bool get hasPausedOrFailed => pausedCount > 0 || failedCount > 0;
 }

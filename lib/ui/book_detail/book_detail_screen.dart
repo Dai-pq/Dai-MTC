@@ -90,6 +90,18 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
               expandedHeight: 228,
               pinned: true,
               title: Text(book.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+              actions: [
+                IconButton(
+                  tooltip: 'Glossary của truyện',
+                  icon: const Icon(Icons.book_outlined),
+                  onPressed: () => context.push('/glossary/${book.id}'),
+                ),
+                IconButton(
+                  tooltip: 'Thay thế chữ lỗi',
+                  icon: const Icon(Icons.find_replace),
+                  onPressed: () => context.push('/replace-rules/${book.id}'),
+                ),
+              ],
               flexibleSpace: FlexibleSpaceBar(
                 background: Container(
                   padding: const EdgeInsets.fromLTRB(16, 72, 16, 54),

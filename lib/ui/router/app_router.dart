@@ -10,6 +10,8 @@ import '../ranking/ranking_screen.dart';
 import '../reader/reader_screen.dart';
 import '../reader/replace_rules_screen.dart';
 import '../settings/ai_onboarding_screen.dart';
+import '../settings/download_queue_screen.dart';
+import '../settings/glossary_screen.dart';
 import '../settings/settings_screen.dart';
 import '../settings/source_manager_screen.dart';
 
@@ -137,6 +139,20 @@ GoRouter createAppRouter({String initialLocation = '/library'}) {
         builder: (context, state) => ReplaceRulesScreen(
           bookId: state.pathParameters['bookId'],
         ),
+      ),
+      GoRoute(
+        path: '/glossary',
+        builder: (context, state) => const GlossaryScreen(),
+      ),
+      GoRoute(
+        path: '/glossary/:bookId',
+        builder: (context, state) => GlossaryScreen(
+          bookId: state.pathParameters['bookId'],
+        ),
+      ),
+      GoRoute(
+        path: '/queue',
+        builder: (context, state) => const DownloadQueueScreen(),
       ),
     ],
   );

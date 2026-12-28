@@ -1,0 +1,210 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/storage/book_repository.dart';
+import '../../core/storage/providers.dart';
+
+/// Màn hình theo dõi tiến độ Hàng đợi treo máy tải & dịch nền (GĐ 5 / P0-5).
+class DownloadQueueScreen extends ConsumerStatefulWidget {
+  const DownloadQueueScreen({super.key});
+
+  @override
+  ConsumerState<DownloadQueueScreen> createState() =>
+      _DownloadQueueScreenState();
+}
+
+class _DownloadQueueScreenState extends ConsumerState<DownloadQueueScreen> {
+  List<QueueSessionOverview> _sessions = const [];
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final sessions =
+        await ref.read(bookRepositoryProvider).listQueueSessionOverviews();
+    if (!mounted) return;
+    setState(() {
+      _sessions = sessions;
+      _loading = false;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Hàng đợi treo máy'),
+        actions: [
+          IconButton(
+            tooltip: 'Làm mới',
+            icon: const Icon(Icons.refresh),
+            onPressed: _load,
+          ),
+        ],
+      ),
+      body: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : _sessions.isEmpty
+              ? const Center(
+                  child: Padding(
+                    padding: EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.cloud_download_outlined, size: 56),
+                        SizedBox(height: 12),
+                        Text(
+                          'Chưa có phiên treo máy nào',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        SizedBox(height: 8),
+                        Text(
+                          'Hàng đợi hỗ trợ lưu checkpoint từng chương, giới hạn ngân sách '
+                          'số chương & token AI, tự retry HTTP 429 và dừng an toàn khi chạm '
+                          'giới hạn onTimeout của Android 15.',
+                          textAlign: TextAlign.center,
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              : ListView.builder(
+                  padding: const EdgeInsets.all(16),
+                  itemCount: _sessions.length,
+                  itemBuilder: (context, index) {
+                    final s = _sessions[index];
+                    final chProgress = s.maxChapters > 0
+                        ? (s.doneCount / s.maxChapters).clamp(0.0, 1.0)
+                        : 0.0;
+                    final tokProgress = s.maxTokens > 0
+                        ? (s.usedTokens / s.maxTokens).clamp(0.0, 1.0)
+                        : 0.0;
+
+                    return Card(
+                      margin: const EdgeInsets.only(bottom: 12),
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    'Phiên ${s.id}',
+                                    style: const TextStyle(
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ),
+                                if (s.wifiOnly)
+                                  const Padding(
+                                    padding: EdgeInsets.only(right: 6),
+                                    child: Icon(Icons.wifi, size: 16),
+                                  ),
+                                if (s.chargingOnly)
+                                  const Icon(Icons.battery_charging_full,
+                                      size: 16),
+                              ],
+                            ),
+                            const SizedBox(height: 10),
+                            Text(
+                              'Chương: ${s.doneCount} / ${s.maxChapters} '
+                              '(Tổng trong hàng: ${s.totalItems})',
+                            ),
+                            const SizedBox(height: 4),
+                            LinearProgressIndicator(value: chProgress),
+                            const SizedBox(height: 10),
+                            Text(
+                              'Ngân sách Token: ${s.usedTokens} / ${s.maxTokens}',
+                            ),
+                            const SizedBox(height: 4),
+                            LinearProgressIndicator(value: tokProgress),
+                            const SizedBox(height: 12),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 6,
+                              children: [
+                                Chip(
+                                  label: Text('Xong: ${s.doneCount}'),
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                                Chip(
+                                  label: Text('Chờ: ${s.pendingCount}'),
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                                if (s.runningCount > 0)
+                                  Chip(
+                                    label: Text('Đang chạy: ${s.runningCount}'),
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                                if (s.pausedCount > 0)
+                                  Chip(
+                                    label: Text('Tạm dừng: ${s.pausedCount}'),
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                                if (s.failedCount > 0)
+                                  Chip(
+                                    label: Text('Lỗi: ${s.failedCount}'),
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 12),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.end,
+                              children: [
+                                if (s.hasActiveOrPending)
+                                  OutlinedButton.icon(
+                                    onPressed: () async {
+                                      await ref
+                                          .read(bookRepositoryProvider)
+                                          .pauseQueueSession(s.id);
+                                      await _load();
+                                    },
+                                    icon: const Icon(Icons.pause, size: 18),
+                                    label: const Text('Tạm dừng'),
+                                  ),
+                                if (s.hasPausedOrFailed) ...[
+                                  const SizedBox(width: 8),
+                                  FilledButton.icon(
+                                    onPressed: () async {
+                                      await ref
+                                          .read(bookRepositoryProvider)
+                                          .resumeQueueSession(s.id);
+                                      await _load();
+                                    },
+                                    icon: const Icon(Icons.play_arrow, size: 18),
+                                    label: const Text('Tiếp tục'),
+                                  ),
+                                ],
+                                const SizedBox(width: 8),
+                                IconButton(
+                                  tooltip: 'Xóa phiên',
+                                  icon: const Icon(Icons.delete_outline),
+                                  onPressed: () async {
+                                    await ref
+                                        .read(bookRepositoryProvider)
+                                        .deleteQueueSession(s.id);
+                                    await _load();
+                                  },
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+    );
+  }
+}

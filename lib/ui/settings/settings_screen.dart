@@ -57,6 +57,26 @@ class SettingsScreen extends ConsumerWidget {
           ),
           const Divider(height: 1),
           ListTile(
+            leading: const Icon(Icons.cloud_download_outlined),
+            title: const Text('Hàng đợi treo máy tải & dịch'),
+            subtitle: const Text(
+              'Theo dõi tiến độ chương, ngân sách token và tạm dừng/tiếp tục',
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => context.push('/queue'),
+          ),
+          const Divider(height: 1),
+          ListTile(
+            leading: const Icon(Icons.book_outlined),
+            title: const Text('Từ điển thuật ngữ AI (Glossary)'),
+            subtitle: const Text(
+              'Xem, thêm và khóa tên nhân vật, địa danh, cảnh giới',
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => context.push('/glossary'),
+          ),
+          const Divider(height: 1),
+          ListTile(
             leading: const Icon(Icons.find_replace),
             title: const Text('Quy tắc thay thế chữ lỗi toàn cục'),
             subtitle: const Text(

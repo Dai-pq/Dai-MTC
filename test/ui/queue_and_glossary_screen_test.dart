@@ -1,0 +1,127 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:open_novel_ai/core/storage/app_database.dart';
+import 'package:open_novel_ai/core/storage/book_repository.dart';
+import 'package:open_novel_ai/core/storage/providers.dart';
+import 'package:open_novel_ai/core/storage/secure_ai_key_store.dart';
+import 'package:open_novel_ai/ui/router/app_router.dart';
+import 'package:open_novel_ai/workers/download_queue_worker.dart';
+
+Future<void> _waitFor(WidgetTester tester, Finder finder) async {
+  for (var i = 0; i < 30; i++) {
+    await tester.pump();
+    if (finder.evaluate().isNotEmpty) return;
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 80)),
+    );
+  }
+}
+
+void main() {
+  late AppDatabase appDb;
+  late BookRepository repo;
+
+  setUp(() async {
+    appDb = await AppDatabase.openInMemory();
+    repo = BookRepository(appDb.db);
+  });
+
+  tearDown(() async {
+    await appDb.close();
+  });
+
+  testWidgets('GlossaryScreen lists terms and toggles lock state in SQLite',
+      (tester) async {
+    await tester.runAsync(() async {
+      await repo.upsertBook(
+        const BookRecord(
+          id: 'b_gl',
+          bookIdentityKey: 'gl|author',
+          title: 'Truyện Glossary',
+        ),
+      );
+      await repo.upsertGlossaryTermRecord(
+        const GlossaryTermRecord(
+          id: 'gl_1',
+          bookId: 'b_gl',
+          src: '林风',
+          vi: 'Lâm Phong',
+          type: 'character',
+          locked: false,
+          hits: 5,
+        ),
+      );
+    });
+
+    final router = createAppRouter(initialLocation: '/glossary/b_gl');
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          appDatabaseProvider.overrideWithValue(appDb),
+          secretStoreProvider.overrideWithValue(InMemorySecretStore()),
+        ],
+        child: MaterialApp.router(routerConfig: router),
+      ),
+    );
+
+    await _waitFor(tester, find.text('林风 → Lâm Phong'));
+    expect(find.text('林风 → Lâm Phong'), findsOneWidget);
+    expect(find.byIcon(Icons.lock_open), findsOneWidget);
+
+    // Chạm nút khóa -> lưu `locked = true` trong SQLite.
+    await tester.tap(find.byIcon(Icons.lock_open));
+    await _waitFor(tester, find.byIcon(Icons.lock));
+    expect(find.byIcon(Icons.lock), findsOneWidget);
+  });
+
+  testWidgets('DownloadQueueScreen shows session progress and pauses pending items',
+      (tester) async {
+    await tester.runAsync(() async {
+      await repo.upsertBook(
+        const BookRecord(
+          id: 'b_q',
+          bookIdentityKey: 'q|author',
+          title: 'Truyện Hàng Đợi',
+        ),
+      );
+      await repo.upsertChapters('b_q', const [
+        ChapterRecord(id: 'c1', bookId: 'b_q', idx: 1, title: 'C1', url: '/1'),
+        ChapterRecord(id: 'c2', bookId: 'b_q', idx: 2, title: 'C2', url: '/2'),
+      ]);
+      final worker = DownloadQueueWorker(
+        db: appDb.db,
+        executor: (_) async => const QueueStepResult(),
+      );
+      await worker.createSession(
+        id: 'qs_ui_1',
+        maxChapters: 50,
+        maxTokens: 200000,
+      );
+      await worker.enqueueChapters(
+        sessionId: 'qs_ui_1',
+        chapterIds: const ['c1', 'c2'],
+      );
+    });
+
+    final router = createAppRouter(initialLocation: '/queue');
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          appDatabaseProvider.overrideWithValue(appDb),
+          secretStoreProvider.overrideWithValue(InMemorySecretStore()),
+        ],
+        child: MaterialApp.router(routerConfig: router),
+      ),
+    );
+
+    await _waitFor(tester, find.text('Phiên qs_ui_1'));
+    expect(find.text('Phiên qs_ui_1'), findsOneWidget);
+    expect(find.text('Chờ: 2'), findsOneWidget);
+
+    await tester.tap(find.text('Tạm dừng'));
+    await _waitFor(tester, find.text('Tạm dừng: 2'));
+    expect(find.text('Tạm dừng: 2'), findsOneWidget);
+    expect(find.text('Tiếp tục'), findsOneWidget);
+  });
+}
