@@ -4,6 +4,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../importer/novel_fever_shelf_importer.dart';
 import '../replacer/text_replacer.dart';
+import '../replacer/text_replacer_isolate.dart';
 
 enum ShelfSortOrder {
   lastReadDesc('Mới đọc gần đây'),
@@ -435,5 +436,70 @@ class BookRepository {
           ),
         )
         .toList();
+  }
+
+  Future<void> upsertReplaceRule(ReplaceRule rule) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    await db.insert(
+      'replace_rules',
+      {
+        'id': rule.id,
+        'scope': rule.scope,
+        'book_id': rule.bookId,
+        'pattern': rule.pattern,
+        'replacement': rule.replacement,
+        'is_regex': rule.isRegex ? 1 : 0,
+        'whole_word': rule.wholeWord ? 1 : 0,
+        'case_sensitive': rule.caseSensitive ? 1 : 0,
+        'priority': rule.priority,
+        'is_enabled': rule.isEnabled ? 1 : 0,
+        'created_at': now,
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> deleteReplaceRule(String ruleId) async {
+    await db.delete('replace_rules', where: 'id = ?', whereArgs: [ruleId]);
+  }
+
+  /// Trả về văn bản đã áp `replace_rules` thông qua `Isolate` + bảng `render_cache`.
+  /// Tuyệt đối không sửa đổi `chapter_raw` hay `translations`.
+  Future<String> getRenderedChapterText({
+    required String chapterId,
+    required String sourceText,
+    String? bookId,
+  }) async {
+    final rules = await listReplaceRules(bookId: bookId);
+    if (rules.isEmpty) return sourceText;
+
+    final version = TextReplacerIsolate.computeRulesVersion(rules);
+    final cached = await db.query(
+      'render_cache',
+      columns: ['rendered_text'],
+      where: 'chapter_id = ? AND rules_version = ?',
+      whereArgs: [chapterId, version],
+      limit: 1,
+    );
+    if (cached.isNotEmpty) {
+      return cached.first['rendered_text']! as String;
+    }
+
+    final result = await TextReplacerIsolate.applyInIsolate(
+      sourceText: sourceText,
+      rules: rules,
+      bookId: bookId,
+    );
+
+    await db.insert(
+      'render_cache',
+      {
+        'chapter_id': chapterId,
+        'rules_version': version,
+        'rendered_text': result.renderedText,
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+    return result.renderedText;
   }
 }
