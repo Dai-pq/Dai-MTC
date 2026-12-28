@@ -251,14 +251,19 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
                 ],
               ),
               // 3. Cấu hình Dịch
-              const Center(
-                child: Padding(
-                  padding: EdgeInsets.all(24),
-                  child: Text(
-                    'Glossary riêng, quy tắc thay thế chữ lỗi và Prompt dịch AI sẽ quản lý tại đây (GĐ 3–4).',
-                    textAlign: TextAlign.center,
+              ListView(
+                padding: const EdgeInsets.all(16),
+                children: [
+                  ListTile(
+                    leading: const Icon(Icons.find_replace),
+                    title: const Text('Quy tắc thay thế chữ lỗi'),
+                    subtitle: const Text(
+                      'Sửa lỗi tên riêng / xưng hô không phá hủy bản gốc (Non-destructive)',
+                    ),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => context.push('/replace-rules/${book.id}'),
                   ),
-                ),
+                ],
               ),
               // 4. Ghi Chú
               const Center(

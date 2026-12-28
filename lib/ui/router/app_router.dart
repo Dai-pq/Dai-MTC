@@ -6,6 +6,7 @@ import '../library/import_shelf_screen.dart';
 import '../library/library_screen.dart';
 import '../library/shelf_sort_screen.dart';
 import '../reader/reader_screen.dart';
+import '../reader/replace_rules_screen.dart';
 
 class AppShell extends StatelessWidget {
   const AppShell({required this.navigationShell, super.key});
@@ -113,6 +114,12 @@ GoRouter createAppRouter({String initialLocation = '/library'}) {
         builder: (context, state) => ReaderScreen(
           bookId: state.pathParameters['bookId']!,
           chapterId: state.pathParameters['chapterId']!,
+        ),
+      ),
+      GoRoute(
+        path: '/replace-rules/:bookId',
+        builder: (context, state) => ReplaceRulesScreen(
+          bookId: state.pathParameters['bookId'],
         ),
       ),
     ],

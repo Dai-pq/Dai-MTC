@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../core/replacer/text_replacer.dart';
 import '../../core/storage/book_repository.dart';
 import '../../core/storage/providers.dart';
 import '../theme/app_theme.dart';
@@ -62,16 +61,14 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     final repo = ref.read(bookRepositoryProvider);
     final chapters = await repo.listChapters(widget.bookId);
     final content = await repo.getChapterContent(chapterId);
-    final rules = await repo.listReplaceRules(bookId: widget.bookId);
 
     var rendered = '';
     if (content != null) {
-      final result = TextReplacer.apply(
+      rendered = await repo.getRenderedChapterText(
+        chapterId: content.chapter.id,
         sourceText: content.displayText,
-        rules: rules,
         bookId: widget.bookId,
       );
-      rendered = result.renderedText;
       await repo.saveReadingProgress(
         bookId: widget.bookId,
         chapterId: content.chapter.id,
