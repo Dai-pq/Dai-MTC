@@ -44,44 +44,46 @@ void main() {
   });
 
   testWidgets('Explore and Ranking render cached metadata without AI or network calls', (tester) async {
-    final manager = SourceRepoManager(db: appDb.db);
-    await manager.importFromJsonString('''
-    {
-      "id": "src_demo",
-      "name": "Nguồn Demo",
-      "base_url": "https://demo.example.invalid",
-      "lang": "vi"
-    }
-    ''');
-    await manager.saveExploreSection(
-      sourceId: 'src_demo',
-      section: 'featured',
-      items: const [
-        ExploreBookItem(
-          sourceId: 'src_demo',
-          url: '/book/demo-1',
-          title: 'Phàm Nhân Tu Tiên',
-          author: 'Vong Ngữ',
-          genre: 'Tiên Hiệp',
-          rating: 4.9,
-          totalChapters: 2400,
-        ),
-      ],
-    );
-    await manager.saveExploreSection(
-      sourceId: 'src_demo',
-      section: 'rank_views',
-      items: const [
-        ExploreBookItem(
-          sourceId: 'src_demo',
-          url: '/book/demo-2',
-          title: 'Quỷ Bí Chi Chủ',
-          author: 'Ái Tiềm Thủy Đích Ô Tặc',
-          genre: 'Huyền Huyễn',
-          rating: 4.9,
-        ),
-      ],
-    );
+    await tester.runAsync(() async {
+      final manager = SourceRepoManager(db: appDb.db);
+      await manager.importFromJsonString('''
+      {
+        "id": "src_demo",
+        "name": "Nguồn Demo",
+        "base_url": "https://demo.example.invalid",
+        "lang": "vi"
+      }
+      ''');
+      await manager.saveExploreSection(
+        sourceId: 'src_demo',
+        section: 'featured',
+        items: const [
+          ExploreBookItem(
+            sourceId: 'src_demo',
+            url: '/book/demo-1',
+            title: 'Phàm Nhân Tu Tiên',
+            author: 'Vong Ngữ',
+            genre: 'Tiên Hiệp',
+            rating: 4.9,
+            totalChapters: 2400,
+          ),
+        ],
+      );
+      await manager.saveExploreSection(
+        sourceId: 'src_demo',
+        section: 'rank_views',
+        items: const [
+          ExploreBookItem(
+            sourceId: 'src_demo',
+            url: '/book/demo-2',
+            title: 'Quỷ Bí Chi Chủ',
+            author: 'Ái Tiềm Thủy Đích Ô Tặc',
+            genre: 'Huyền Huyễn',
+            rating: 4.9,
+          ),
+        ],
+      );
+    });
 
     final router = createAppRouter(initialLocation: '/explore');
     await tester.pumpWidget(
