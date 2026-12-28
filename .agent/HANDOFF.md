@@ -1,8 +1,10 @@
 # HANDOFF — Bàn giao nhanh phiên mới
 
-- **Trạng thái gần nhất:** Hoàn thành trọn vẹn **GĐ 0, GĐ 1, GĐ 2 (MVP-1)** — CI xanh 100% (`70ddd72`, 23/23 unit + widget tests).
-- **Môi trường:** Máy cục bộ chưa có Flutter SDK trên `PATH`; CI GitHub Actions (`Dai-pq/Dai-MTC`, Flutter 3.50.4) chạy `flutter analyze` và `flutter test` tự động sau mỗi `git push`.
-- **Task kế tiếp ngay lập tức:** GĐ 3 (`TextReplacer` Isolate + `render_cache` + UI quản lý `replace_rules`), sau đó GĐ 4 (AI Adapters Gemini #1 / DeepSeek #2 / OpenAI-compatible + 3-tier Translation Pipeline `[1]..[n]` + `<<<META` + Onboarding 3 bước).
+- **Lý do dừng:** Chạm **Token Budget Guard Mức VÀNG** sau khi hoàn tất trọn vẹn **GĐ 2 (MVP-1), GĐ 3 (Isolate Replacer + `render_cache` + UI), và GĐ 4 (AI Engine + 3-Tier Translation Pipeline + SecureKeyStore + Onboarding 3 bước)** — CI xanh 100% (`e46c67d`, 32/32 tests).
+- **Môi trường:** Máy cục bộ chưa có Flutter SDK trên `PATH`; CI GitHub Actions (`Dai-pq/Dai-MTC`, Flutter 3.50.4) tự chạy `flutter analyze` & `flutter test` sau mỗi `git push`.
+- **Task kế tiếp ngay lập tức:**
+  1. GĐ 5: Xây dựng `lib/workers/download_queue_worker.dart` (checkpoint từng chương, ngân sách `max_chapters` & `max_tokens`, xử lý HTTP 429 backoff, hook `onTimeout` Android 15) + `lib/workers/new_chapter_checker.dart` (detail-only hash + lọc thông báo tác giả) + unit tests.
+  2. GĐ 6: Remote Source Index, màn `Khám Phá` (metadata-only, `explore_cache` 6–24h) & `Xếp Hạng`.
 - **File cần đọc đầu phiên:** `.agent/RULES.md` và `.agent/STATE.md`.
 - **Prompt 1 dòng để mở phiên mới:**
-  `Đọc .agent/RULES.md, .agent/STATE.md và .agent/HANDOFF.md rồi tiếp tục vòng lặp tự động (Code -> CI Verify -> Eval -> Git push) từ mục [Đang làm] / [Tiếp theo].`
+  `Đọc .agent/RULES.md, .agent/STATE.md và .agent/HANDOFF.md rồi tiếp tục vòng lặp tự động (Code -> CI Verify -> Eval -> Git push) từ mục [Tiếp theo]: triển khai GĐ 5 (DownloadQueueWorker, NewChapterChecker) và GĐ 6 (Remote Source Index, Khám Phá, Xếp Hạng).`
