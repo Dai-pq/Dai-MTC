@@ -7,12 +7,15 @@ import 'package:open_novel_ai/core/storage/providers.dart';
 import 'package:open_novel_ai/ui/router/app_router.dart';
 import 'package:open_novel_ai/ui/theme/app_theme.dart';
 
-Future<void> _settleDb(WidgetTester tester) async {
-  await tester.runAsync(
-    () => Future<void>.delayed(const Duration(milliseconds: 100)),
-  );
-  await tester.pump();
-  await tester.pump(const Duration(milliseconds: 350));
+Future<void> _waitFor(WidgetTester tester, Finder finder) async {
+  for (var i = 0; i < 30; i++) {
+    if (finder.evaluate().isNotEmpty) return;
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 80)),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+  }
 }
 
 void main() {
@@ -79,14 +82,16 @@ void main() {
         ),
       ),
     );
-    await _settleDb(tester);
+    await _waitFor(tester, find.text('Đọc ngay'));
 
     expect(find.text('Truyện Đọc Thử'), findsWidgets);
     expect(find.text('Đọc ngay'), findsOneWidget);
 
     await tester.tap(find.text('Đọc ngay'));
-    await _settleDb(tester);
-    await _settleDb(tester);
+    await _waitFor(
+      tester,
+      find.text('Ta gặp Lâm Phong trên đường tới thành cổ.'),
+    );
 
     // Non-destructive replacement applied on screen
     expect(

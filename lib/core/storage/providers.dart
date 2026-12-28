@@ -3,6 +3,20 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../ui/theme/app_theme.dart';
 import 'app_database.dart';
 import 'book_repository.dart';
+import 'secure_ai_key_store.dart';
+
+/// Provider kho bí mật `flutter_secure_storage` (override bằng `InMemorySecretStore` trong test).
+final secretStoreProvider = Provider<SecretStore>((ref) {
+  return FlutterSecureSecretStore();
+});
+
+final secureAiKeyStoreProvider = Provider<SecureAiKeyStore>((ref) {
+  return SecureAiKeyStore(ref.watch(secretStoreProvider));
+});
+
+final savedAiConfigProvider = FutureProvider<SavedAiConfig>((ref) async {
+  return ref.watch(secureAiKeyStoreProvider).loadActiveConfig();
+});
 
 /// Provider cơ sở dữ liệu SQLite (cần override tại `main()` hoặc trong test).
 final appDatabaseProvider = Provider<AppDatabase>((ref) {

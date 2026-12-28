@@ -7,6 +7,8 @@ import '../library/library_screen.dart';
 import '../library/shelf_sort_screen.dart';
 import '../reader/reader_screen.dart';
 import '../reader/replace_rules_screen.dart';
+import '../settings/ai_onboarding_screen.dart';
+import '../settings/settings_screen.dart';
 
 class AppShell extends StatelessWidget {
   const AppShell({required this.navigationShell, super.key});
@@ -96,8 +98,13 @@ GoRouter createAppRouter({String initialLocation = '/library'}) {
             routes: [
               GoRoute(
                 path: '/settings',
-                builder: (context, state) =>
-                    const PlaceholderTabScreen(title: 'Cài Đặt & AI'),
+                builder: (context, state) => const SettingsScreen(),
+                routes: [
+                  GoRoute(
+                    path: 'ai-setup',
+                    builder: (context, state) => const AiOnboardingScreen(),
+                  ),
+                ],
               ),
             ],
           ),
@@ -115,6 +122,10 @@ GoRouter createAppRouter({String initialLocation = '/library'}) {
           bookId: state.pathParameters['bookId']!,
           chapterId: state.pathParameters['chapterId']!,
         ),
+      ),
+      GoRoute(
+        path: '/replace-rules',
+        builder: (context, state) => const ReplaceRulesScreen(),
       ),
       GoRoute(
         path: '/replace-rules/:bookId',
