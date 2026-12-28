@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import '../book_detail/book_detail_screen.dart';
 import '../library/import_shelf_screen.dart';
 import '../library/library_screen.dart';
 import '../library/shelf_sort_screen.dart';
+import '../reader/reader_screen.dart';
 
 class AppShell extends StatelessWidget {
   const AppShell({required this.navigationShell, super.key});
@@ -102,8 +104,15 @@ GoRouter createAppRouter({String initialLocation = '/library'}) {
       ),
       GoRoute(
         path: '/book/:bookId',
-        builder: (context, state) => PlaceholderTabScreen(
-          title: 'Chi Tiết Truyện (${state.pathParameters['bookId']})',
+        builder: (context, state) => BookDetailScreen(
+          bookId: state.pathParameters['bookId']!,
+        ),
+      ),
+      GoRoute(
+        path: '/reader/:bookId/:chapterId',
+        builder: (context, state) => ReaderScreen(
+          bookId: state.pathParameters['bookId']!,
+          chapterId: state.pathParameters['chapterId']!,
         ),
       ),
     ],
