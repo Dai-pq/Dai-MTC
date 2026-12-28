@@ -86,6 +86,7 @@ void main() {
 
     await tester.tap(find.text('Đọc ngay'));
     await _settleDb(tester);
+    await _settleDb(tester);
 
     // Non-destructive replacement applied on screen
     expect(

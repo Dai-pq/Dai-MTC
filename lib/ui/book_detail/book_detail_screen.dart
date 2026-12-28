@@ -87,12 +87,12 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
         body: NestedScrollView(
           headerSliverBuilder: (context, innerBoxIsScrolled) => [
             SliverAppBar(
-              expandedHeight: 200,
+              expandedHeight: 228,
               pinned: true,
               title: Text(book.title, maxLines: 1, overflow: TextOverflow.ellipsis),
               flexibleSpace: FlexibleSpaceBar(
                 background: Container(
-                  padding: const EdgeInsets.fromLTRB(16, 84, 16, 48),
+                  padding: const EdgeInsets.fromLTRB(16, 72, 16, 54),
                   decoration: BoxDecoration(
                     gradient: LinearGradient(
                       begin: Alignment.topCenter,
@@ -107,13 +107,13 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Container(
-                        width: 68,
-                        height: 92,
+                        width: 64,
+                        height: 84,
                         decoration: BoxDecoration(
                           color: Colors.white10,
                           borderRadius: BorderRadius.circular(8),
                         ),
-                        child: const Icon(Icons.menu_book, size: 32),
+                        child: const Icon(Icons.menu_book, size: 30),
                       ),
                       const SizedBox(width: 14),
                       Expanded(
