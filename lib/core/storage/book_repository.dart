@@ -1,0 +1,439 @@
+import 'dart:convert';
+
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import '../importer/novel_fever_shelf_importer.dart';
+import '../replacer/text_replacer.dart';
+
+enum ShelfSortOrder {
+  lastReadDesc('Mới đọc gần đây'),
+  bookmarkedDesc('Mới đánh dấu'),
+  titleAsc('Tên truyện A → Z'),
+  totalChaptersDesc('Nhiều chương nhất');
+
+  const ShelfSortOrder(this.label);
+  final String label;
+}
+
+class BookRecord {
+  const BookRecord({
+    required this.id,
+    required this.bookIdentityKey,
+    required this.title,
+    this.sourceId,
+    this.url,
+    this.matchStatus = 'matched',
+    this.author = '',
+    this.coverUrl,
+    this.intro = '',
+    this.genre = '',
+    this.status = 'ongoing',
+    this.rating = 0.0,
+    this.totalChapters = 0,
+    this.latestChapterTitle,
+    this.inHistory = false,
+    this.inBookmark = false,
+    this.notifyEnabled = false,
+    this.lastReadChapterIdx = 0,
+    this.lastReadAt,
+    this.bookmarkedAt,
+  });
+
+  final String id;
+  final String? sourceId;
+  final String? url;
+  final String bookIdentityKey;
+  final String matchStatus; // 'matched' | 'pending_match'
+  final String title;
+  final String author;
+  final String? coverUrl;
+  final String intro;
+  final String genre;
+  final String status;
+  final double rating;
+  final int totalChapters;
+  final String? latestChapterTitle;
+  final bool inHistory;
+  final bool inBookmark;
+  final bool notifyEnabled;
+  final int lastReadChapterIdx;
+  final int? lastReadAt;
+  final int? bookmarkedAt;
+
+  bool get isPendingMatch => matchStatus == 'pending_match';
+
+  factory BookRecord.fromMap(Map<String, Object?> map) {
+    return BookRecord(
+      id: map['id']! as String,
+      sourceId: map['source_id'] as String?,
+      url: map['url'] as String?,
+      bookIdentityKey: map['book_identity_key']! as String,
+      matchStatus: (map['match_status'] as String?) ?? 'matched',
+      title: map['title']! as String,
+      author: (map['author'] as String?) ?? '',
+      coverUrl: map['cover_url'] as String?,
+      intro: (map['intro'] as String?) ?? '',
+      genre: (map['genre'] as String?) ?? '',
+      status: (map['status'] as String?) ?? 'ongoing',
+      rating: ((map['rating'] as num?) ?? 0.0).toDouble(),
+      totalChapters: (map['total_chapters'] as int?) ?? 0,
+      latestChapterTitle: map['latest_chapter_title'] as String?,
+      inHistory: ((map['in_history'] as int?) ?? 0) == 1,
+      inBookmark: ((map['in_bookmark'] as int?) ?? 0) == 1,
+      notifyEnabled: ((map['notify_enabled'] as int?) ?? 0) == 1,
+      lastReadChapterIdx: (map['last_read_chapter_idx'] as int?) ?? 0,
+      lastReadAt: map['last_read_at'] as int?,
+      bookmarkedAt: map['bookmarked_at'] as int?,
+    );
+  }
+
+  Map<String, Object?> toMap() => {
+        'id': id,
+        'source_id': sourceId,
+        'url': url,
+        'book_identity_key': bookIdentityKey,
+        'match_status': matchStatus,
+        'title': title,
+        'author': author,
+        'cover_url': coverUrl,
+        'intro': intro,
+        'genre': genre,
+        'status': status,
+        'rating': rating,
+        'total_chapters': totalChapters,
+        'latest_chapter_title': latestChapterTitle,
+        'in_history': inHistory ? 1 : 0,
+        'in_bookmark': inBookmark ? 1 : 0,
+        'notify_enabled': notifyEnabled ? 1 : 0,
+        'last_read_chapter_idx': lastReadChapterIdx,
+        'last_read_at': lastReadAt,
+        'bookmarked_at': bookmarkedAt,
+      };
+}
+
+class ChapterRecord {
+  const ChapterRecord({
+    required this.id,
+    required this.bookId,
+    required this.idx,
+    required this.title,
+    required this.url,
+    this.publishedAt,
+    this.rawHash,
+    this.contentStatus = 'empty',
+  });
+
+  final String id;
+  final String bookId;
+  final int idx;
+  final String title;
+  final String url;
+  final String? publishedAt;
+  final String? rawHash;
+  final String contentStatus;
+
+  factory ChapterRecord.fromMap(Map<String, Object?> map) {
+    return ChapterRecord(
+      id: map['id']! as String,
+      bookId: map['book_id']! as String,
+      idx: map['idx']! as int,
+      title: map['title']! as String,
+      url: map['url']! as String,
+      publishedAt: map['published_at'] as String?,
+      rawHash: map['raw_hash'] as String?,
+      contentStatus: (map['content_status'] as String?) ?? 'empty',
+    );
+  }
+}
+
+class ChapterContentRecord {
+  const ChapterContentRecord({
+    required this.chapter,
+    required this.rawText,
+    this.translatedTitle,
+    this.translatedParagraphs,
+  });
+
+  final ChapterRecord chapter;
+  final String rawText;
+  final String? translatedTitle;
+  final List<String>? translatedParagraphs;
+
+  String get displayTitle =>
+      (translatedTitle != null && translatedTitle!.isNotEmpty)
+          ? translatedTitle!
+          : chapter.title;
+
+  String get displayText =>
+      (translatedParagraphs != null && translatedParagraphs!.isNotEmpty)
+          ? translatedParagraphs!.join('\n\n')
+          : rawText;
+}
+
+class BookRepository {
+  BookRepository(this.db);
+
+  final Database db;
+
+  String _orderByClause(ShelfSortOrder sort) {
+    switch (sort) {
+      case ShelfSortOrder.lastReadDesc:
+        return 'COALESCE(last_read_at, 0) DESC, title ASC';
+      case ShelfSortOrder.bookmarkedDesc:
+        return 'COALESCE(bookmarked_at, 0) DESC, title ASC';
+      case ShelfSortOrder.titleAsc:
+        return 'title COLLATE NOCASE ASC';
+      case ShelfSortOrder.totalChaptersDesc:
+        return 'total_chapters DESC, title ASC';
+    }
+  }
+
+  Future<List<BookRecord>> listHistoryBooks({
+    ShelfSortOrder sort = ShelfSortOrder.lastReadDesc,
+  }) async {
+    final rows = await db.query(
+      'books',
+      where: 'in_history = 1',
+      orderBy: _orderByClause(sort),
+    );
+    return rows.map(BookRecord.fromMap).toList();
+  }
+
+  Future<List<BookRecord>> listBookmarkedBooks({
+    ShelfSortOrder sort = ShelfSortOrder.bookmarkedDesc,
+  }) async {
+    final rows = await db.query(
+      'books',
+      where: 'in_bookmark = 1',
+      orderBy: _orderByClause(sort),
+    );
+    return rows.map(BookRecord.fromMap).toList();
+  }
+
+  Future<BookRecord?> getBook(String bookId) async {
+    final rows = await db.query(
+      'books',
+      where: 'id = ?',
+      whereArgs: [bookId],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return BookRecord.fromMap(rows.first);
+  }
+
+  Future<void> upsertBook(BookRecord book) async {
+    await db.insert(
+      'books',
+      book.toMap(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> toggleBookmark(String bookId, bool enabled) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    await db.update(
+      'books',
+      {
+        'in_bookmark': enabled ? 1 : 0,
+        'bookmarked_at': enabled ? now : null,
+      },
+      where: 'id = ?',
+      whereArgs: [bookId],
+    );
+  }
+
+  Future<void> toggleNotify(String bookId, bool enabled) async {
+    await db.update(
+      'books',
+      {'notify_enabled': enabled ? 1 : 0},
+      where: 'id = ?',
+      whereArgs: [bookId],
+    );
+  }
+
+  Future<void> removeFromShelf(String bookId) async {
+    await db.update(
+      'books',
+      {'in_history': 0, 'in_bookmark': 0, 'notify_enabled': 0},
+      where: 'id = ?',
+      whereArgs: [bookId],
+    );
+  }
+
+  Future<int> importNovelFeverShelf(String rawText) async {
+    final entries = NovelFeverShelfImporter.parseText(rawText);
+    return NovelFeverShelfImporter.savePendingBooks(db, entries);
+  }
+
+  Future<List<ChapterRecord>> listChapters(String bookId) async {
+    final rows = await db.query(
+      'chapters',
+      where: 'book_id = ?',
+      whereArgs: [bookId],
+      orderBy: 'idx ASC',
+    );
+    return rows.map(ChapterRecord.fromMap).toList();
+  }
+
+  Future<void> upsertChapters(
+    String bookId,
+    List<ChapterRecord> chapters,
+  ) async {
+    final batch = db.batch();
+    for (final ch in chapters) {
+      batch.insert(
+        'chapters',
+        {
+          'id': ch.id,
+          'book_id': bookId,
+          'idx': ch.idx,
+          'title': ch.title,
+          'url': ch.url,
+          'published_at': ch.publishedAt,
+          'raw_hash': ch.rawHash,
+          'content_status': ch.contentStatus,
+        },
+        conflictAlgorithm: ConflictAlgorithm.ignore,
+      );
+    }
+    await batch.commit(noResult: true);
+    await db.update(
+      'books',
+      {'total_chapters': chapters.length},
+      where: 'id = ?',
+      whereArgs: [bookId],
+    );
+  }
+
+  Future<void> saveChapterRaw({
+    required String chapterId,
+    required String rawText,
+    required String rawHash,
+  }) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    await db.insert(
+      'chapter_raw',
+      {
+        'chapter_id': chapterId,
+        'raw_text': rawText,
+        'fetched_at': now,
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+    await db.update(
+      'chapters',
+      {'raw_hash': rawHash, 'content_status': 'raw'},
+      where: 'id = ?',
+      whereArgs: [chapterId],
+    );
+  }
+
+  Future<ChapterContentRecord?> getChapterContent(String chapterId) async {
+    final chRows = await db.query(
+      'chapters',
+      where: 'id = ?',
+      whereArgs: [chapterId],
+      limit: 1,
+    );
+    if (chRows.isEmpty) return null;
+    final chapter = ChapterRecord.fromMap(chRows.first);
+
+    final rawRows = await db.query(
+      'chapter_raw',
+      where: 'chapter_id = ?',
+      whereArgs: [chapterId],
+      limit: 1,
+    );
+    final rawText =
+        rawRows.isNotEmpty ? (rawRows.first['raw_text']! as String) : '';
+
+    final trRows = await db.query(
+      'translations',
+      where: 'chapter_id = ?',
+      whereArgs: [chapterId],
+      limit: 1,
+    );
+    String? translatedTitle;
+    List<String>? translatedParagraphs;
+    if (trRows.isNotEmpty) {
+      translatedTitle = trRows.first['translated_title'] as String?;
+      final jsonStr = trRows.first['paragraphs_json'] as String?;
+      if (jsonStr != null && jsonStr.isNotEmpty) {
+        final decoded = jsonDecode(jsonStr);
+        if (decoded is List) {
+          translatedParagraphs = decoded.map((e) => e.toString()).toList();
+        }
+      }
+    }
+
+    return ChapterContentRecord(
+      chapter: chapter,
+      rawText: rawText,
+      translatedTitle: translatedTitle,
+      translatedParagraphs: translatedParagraphs,
+    );
+  }
+
+  Future<void> saveReadingProgress({
+    required String bookId,
+    required String chapterId,
+    required int chapterIdx,
+    required double scrollPercent,
+    double scrollOffset = 0.0,
+  }) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    await db.insert(
+      'reading_progress',
+      {
+        'book_id': bookId,
+        'chapter_id': chapterId,
+        'scroll_percent': scrollPercent,
+        'scroll_offset': scrollOffset,
+        'updated_at': now,
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+    await db.update(
+      'books',
+      {
+        'in_history': 1,
+        'last_read_chapter_idx': chapterIdx,
+        'last_read_at': now,
+      },
+      where: 'id = ?',
+      whereArgs: [bookId],
+    );
+  }
+
+  Future<List<ReplaceRule>> listReplaceRules({String? bookId}) async {
+    final rows = bookId == null
+        ? await db.query(
+            'replace_rules',
+            where: "scope = 'global' AND is_enabled = 1",
+            orderBy: 'priority ASC',
+          )
+        : await db.query(
+            'replace_rules',
+            where: "(scope = 'global' OR (scope = 'book' AND book_id = ?)) AND is_enabled = 1",
+            whereArgs: [bookId],
+            orderBy: 'priority ASC',
+          );
+
+    return rows
+        .map(
+          (r) => ReplaceRule(
+            id: r['id']! as String,
+            scope: r['scope']! as String,
+            bookId: r['book_id'] as String?,
+            pattern: r['pattern']! as String,
+            replacement: r['replacement']! as String,
+            isRegex: ((r['is_regex'] as int?) ?? 0) == 1,
+            wholeWord: ((r['whole_word'] as int?) ?? 1) == 1,
+            caseSensitive: ((r['case_sensitive'] as int?) ?? 0) == 1,
+            priority: (r['priority'] as int?) ?? 100,
+            isEnabled: ((r['is_enabled'] as int?) ?? 1) == 1,
+          ),
+        )
+        .toList();
+  }
+}
