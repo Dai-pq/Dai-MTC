@@ -2,13 +2,16 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
 import '../book_detail/book_detail_screen.dart';
+import '../explore/explore_screen.dart';
 import '../library/import_shelf_screen.dart';
 import '../library/library_screen.dart';
 import '../library/shelf_sort_screen.dart';
+import '../ranking/ranking_screen.dart';
 import '../reader/reader_screen.dart';
 import '../reader/replace_rules_screen.dart';
 import '../settings/ai_onboarding_screen.dart';
 import '../settings/settings_screen.dart';
+import '../settings/source_manager_screen.dart';
 
 class AppShell extends StatelessWidget {
   const AppShell({required this.navigationShell, super.key});
@@ -80,8 +83,7 @@ GoRouter createAppRouter({String initialLocation = '/library'}) {
             routes: [
               GoRoute(
                 path: '/explore',
-                builder: (context, state) =>
-                    const PlaceholderTabScreen(title: 'Khám Phá'),
+                builder: (context, state) => const ExploreScreen(),
               ),
             ],
           ),
@@ -89,8 +91,7 @@ GoRouter createAppRouter({String initialLocation = '/library'}) {
             routes: [
               GoRoute(
                 path: '/ranking',
-                builder: (context, state) =>
-                    const PlaceholderTabScreen(title: 'Xếp Hạng'),
+                builder: (context, state) => const RankingScreen(),
               ),
             ],
           ),
@@ -103,6 +104,10 @@ GoRouter createAppRouter({String initialLocation = '/library'}) {
                   GoRoute(
                     path: 'ai-setup',
                     builder: (context, state) => const AiOnboardingScreen(),
+                  ),
+                  GoRoute(
+                    path: 'sources',
+                    builder: (context, state) => const SourceManagerScreen(),
                   ),
                 ],
               ),

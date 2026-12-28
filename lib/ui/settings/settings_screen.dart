@@ -47,6 +47,16 @@ class SettingsScreen extends ConsumerWidget {
           ),
           const Divider(height: 1),
           ListTile(
+            leading: const Icon(Icons.extension_outlined),
+            title: const Text('Quản lý kho nguồn truyện (JSON)'),
+            subtitle: const Text(
+              'Thêm Remote Source Index hoặc dán JSON nguồn (không hardcode domain)',
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => context.push('/settings/sources'),
+          ),
+          const Divider(height: 1),
+          ListTile(
             leading: const Icon(Icons.find_replace),
             title: const Text('Quy tắc thay thế chữ lỗi toàn cục'),
             subtitle: const Text(

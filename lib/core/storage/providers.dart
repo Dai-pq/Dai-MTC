@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../ui/theme/app_theme.dart';
+import '../parser/source_repo_manager.dart';
 import 'app_database.dart';
 import 'book_repository.dart';
 import 'secure_ai_key_store.dart';
@@ -27,6 +28,22 @@ final bookRepositoryProvider = Provider<BookRepository>((ref) {
   final database = ref.watch(appDatabaseProvider);
   return BookRepository(database.db);
 });
+
+final sourceRepoManagerProvider = Provider<SourceRepoManager>((ref) {
+  final database = ref.watch(appDatabaseProvider);
+  return SourceRepoManager(db: database.db);
+});
+
+final allSourcesProvider = FutureProvider<List<SourcePluginRecord>>((ref) async {
+  return ref.watch(sourceRepoManagerProvider).listSources();
+});
+
+final enabledSourcesProvider =
+    FutureProvider<List<SourcePluginRecord>>((ref) async {
+  return ref.watch(sourceRepoManagerProvider).listSources(enabledOnly: true);
+});
+
+final selectedExploreSourceIdProvider = StateProvider<String?>((ref) => null);
 
 final shelfSortProvider = StateProvider<ShelfSortOrder>(
   (ref) => ShelfSortOrder.lastReadDesc,
