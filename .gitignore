@@ -24,6 +24,8 @@ migrate_working_dir/
 .pub-cache/
 .pub/
 /build/
+**/build/
+build_artifacts/
 coverage/
 
 # Android
@@ -37,6 +39,7 @@ android/key.properties
 
 # Windows
 windows/flutter/ephemeral/
+**/ephemeral/
 
 # Secrets & local env
 .env

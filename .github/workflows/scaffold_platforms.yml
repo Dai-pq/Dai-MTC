@@ -1,0 +1,25 @@
+name: Scaffold Platforms Helper
+
+on:
+  workflow_dispatch:
+
+jobs:
+  scaffold:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Generate Android and Windows platform directories
+        run: |
+          flutter create --platforms=android,windows --org com.opennovelai --project-name open_novel_ai .
+          rm -rf android/.gradle android/local.properties windows/flutter/ephemeral
+      - uses: actions/upload-artifact@v4
+        with:
+          name: platform-scaffolds
+          path: |
+            android/
+            windows/
+          include-hidden-files: true
