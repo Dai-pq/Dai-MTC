@@ -1,8 +1,11 @@
 # HANDOFF — Bàn giao nhanh phiên mới
 
-- **Trạng thái:** GĐ 0–7 + UI Queue/Glossary xong, CI xanh (run `52341820497`, 47/47, APK ✓, EXE ✓). Đã review toàn bộ: `docs/REVIEW_AND_NEXT_PLAN.md`.
-- **Phát hiện chính:** App chưa dùng được thật — `SourceHttpClient`, `HtmlRuleParser`, `DownloadQueueWorker`, `NewChapterChecker`, `saveExploreSection` chỉ được gọi trong test; chưa có Search; APK release có thể thiếu quyền INTERNET.
-- **Môi trường:** Máy cục bộ không có Flutter → kiểm chứng qua CI (`gh run watch <id> --exit-status`, lỗi: `gh run view <id> --log-failed | Select-Object -Last 30`).
-- **Task kế tiếp:** GĐ 8.1 — `docs/SOURCE_RULE_SCHEMA.md` + `lib/core/source/source_rule.dart` (validator) + test với `test/fixtures/`.
+- **Trạng thái:** Đã hoàn tất trọn vẹn **GĐ 8** (nguồn end-to-end + Search + ghép `pending_match` + Explore/Ranking refresh + `sources/sample-index.json`), **GĐ 9** (commit `android/` & `windows/` kèm quyền `INTERNET`, SQLite migration v2, persisted `ReaderSettings`, Gốc/Dịch, restore `scroll_offset`, `docs/RELEASE_SIGNING.md`), và **GĐ 10.1** (`RealQueueExecutor` + UI queue).
+- **CI chuẩn mới nhất:** Run `52474226961` xanh 100% (Analyze & Unit Tests ✓, Windows EXE ✓, Android APK ✓).
+- **Field test (`docs/FIELD_TEST_REPORT.md`):** Windows EXE TC-01 **PASS**; APK manifest `aapt2` **PASS** (đủ `INTERNET`, `com.opennovelai.open_novel_ai`); `adb install` bị chặn bởi `INSTALL_FAILED_USER_RESTRICTED` (chờ người dùng bật *Install via USB* hoặc bấm xác nhận trên điện thoại).
+- **Ràng buộc bắt buộc:** Chỉ thao tác đúng package `com.opennovelai.open_novel_ai`, không chụp màn hình khi có API key, hỏi trước nếu clear data, không tự tạo/commit keystore, không tự push tag `v0.1.0` trước khi người dùng duyệt.
+- **Task kế tiếp:**
+  1. Nếu người dùng đã bật *Install via USB*: cài `build_artifacts/android/app-release.apk` và chạy TC-01, TC-02, TC-04, TC-05, TC-07 trên thiết bị thật (cập nhật `docs/FIELD_TEST_REPORT.md`).
+  2. Triển khai GĐ 10.2–10.4 (Android Foreground Service + Windows wakelock, WorkManager + Local Notifications cho kiểm tra chương mới, WebView xác minh Cloudflare thủ công).
 - **Prompt 1 dòng:**
-  `Đọc .agent/RULES.md, .agent/STATE.md, .agent/HANDOFF.md và Mục 3–4 của docs/REVIEW_AND_NEXT_PLAN.md rồi tiếp tục vòng lặp tự động từ GĐ 8.1 (Rule Schema v1 → SourceService → TOC/Reader fetch → SearchScreen + bind pending_match → Explore refresh).`
+  `Đọc .agent/RULES.md, .agent/STATE.md, .agent/HANDOFF.md và docs/FIELD_TEST_REPORT.md rồi tiếp tục cài APK chạy smoke test trên com.opennovelai.open_novel_ai (nếu đã bật Install via USB) và triển khai GĐ 10.2–10.4 (FGS/wakelock, WorkManager+notification, WebView Cloudflare).`
