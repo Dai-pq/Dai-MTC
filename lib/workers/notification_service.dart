@@ -162,7 +162,8 @@ void openNovelWorkmanagerDispatcher() {
     if (taskName != kNewChapterTaskName) return true;
     AppDatabase? database;
     try {
-      database = await AppDatabase.openDefault();
+      // Dùng singleInstance: false để đóng kết nối nền KHÔNG làm đóng DB của UI chính.
+      database = await AppDatabase.openDefault(singleInstance: false);
       final runner = NewChapterCheckRunner(
         bookRepo: BookRepository(database.db),
         sourceRepoManager: SourceRepoManager(db: database.db),
@@ -234,6 +235,7 @@ class NewChapterBackgroundScheduler {
         kNewChapterTaskUniqueName,
         kNewChapterTaskName,
         frequency: frequency,
+        initialDelay: const Duration(minutes: 15),
         constraints: Constraints(networkType: NetworkType.connected),
         existingWorkPolicy: ExistingPeriodicWorkPolicy.keep,
       );

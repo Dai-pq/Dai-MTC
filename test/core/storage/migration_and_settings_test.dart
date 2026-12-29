@@ -114,5 +114,25 @@ void main() {
       expect(n2.state.fontFamily, 'Lora');
       expect(n2.state.isPagedMode, isTrue);
     });
+
+    test('closing background singleInstance:false handle does not close primary DB handle', () async {
+      final tmpDir = await Directory.systemTemp.createTemp('opennovel_bg_');
+      addTearDown(() async {
+        if (await tmpDir.exists()) {
+          await tmpDir.delete(recursive: true);
+        }
+      });
+      final dbPath = p.join(tmpDir.path, 'shared.db');
+
+      final mainDb = await AppDatabase.openAtPath(dbPath);
+      addTearDown(mainDb.close);
+      final bgDb = await AppDatabase.openAtPath(dbPath, singleInstance: false);
+      await bgDb.close();
+
+      // Main DB phải vẫn sống và đọc/ghi bình thường sau khi background worker đóng kết nối.
+      final repo = BookRepository(mainDb.db);
+      await repo.setSetting('checker.auto_enabled', '1');
+      expect(await repo.getSetting('checker.auto_enabled'), '1');
+    });
   });
 }

@@ -12,17 +12,21 @@ class AppDatabase {
 
   static const int schemaVersion = 2;
 
-  static Future<AppDatabase> openDefault() async {
+  static Future<AppDatabase> openDefault({bool singleInstance = true}) async {
     if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
       sqfliteFfiInit();
       final factory = databaseFactoryFfi;
       final dir = await factory.getDatabasesPath();
-      return openAtPath(p.join(dir, 'open_novel_ai.db'));
+      return openAtPath(
+        p.join(dir, 'open_novel_ai.db'),
+        singleInstance: singleInstance,
+      );
     }
     final dir = await sqflite.getDatabasesPath();
     final db = await sqflite.openDatabase(
       p.join(dir, 'open_novel_ai.db'),
       version: schemaVersion,
+      singleInstance: singleInstance,
       onConfigure: (db) async {
         await db.execute('PRAGMA foreign_keys = ON;');
       },
@@ -49,13 +53,17 @@ class AppDatabase {
     return AppDatabase._(db);
   }
 
-  static Future<AppDatabase> openAtPath(String path) async {
+  static Future<AppDatabase> openAtPath(
+    String path, {
+    bool singleInstance = true,
+  }) async {
     sqfliteFfiInit();
     final factory = databaseFactoryFfi;
     final db = await factory.openDatabase(
       path,
       options: OpenDatabaseOptions(
         version: schemaVersion,
+        singleInstance: singleInstance,
         onConfigure: (db) async {
           await db.execute('PRAGMA foreign_keys = ON;');
         },
