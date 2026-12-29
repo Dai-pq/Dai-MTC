@@ -175,7 +175,7 @@ class QueueSessionCoordinator {
     );
     final sessionId = 'sess_${DateTime.now().millisecondsSinceEpoch}';
     await worker.createSession(
-      sessionId: sessionId,
+      id: sessionId,
       maxChapters: targets.length,
       maxTokens: maxTokens,
       wifiOnly: wifiOnly,

@@ -47,12 +47,15 @@ class _FakeEngine implements TranslationEngine {
   String get engineId => 'mock-ai';
 
   @override
+  bool get requiresApiKey => true;
+
+  @override
   Future<TranslationResult> translate(TranslationRequest request) async {
-    return TranslationResult(
+    return const TranslationResult(
       translatedTitle: 'Chương 1 Dịch',
-      paragraphs: const ['Đoạn 1 đã dịch.', 'Đoạn 2 đã dịch.'],
+      paragraphs: ['Đoạn 1 đã dịch.', 'Đoạn 2 đã dịch.'],
       summary: 'Tóm tắt mẫu',
-      newTerms: const [TranslationTerm(src: '原文', vi: 'Nguyên văn')],
+      newTerms: [TranslationTerm(src: '原文', vi: 'Nguyên văn', type: 'term')],
       tokensIn: 120,
       tokensOut: 80,
       model: 'mock-model',
@@ -60,7 +63,8 @@ class _FakeEngine implements TranslationEngine {
   }
 
   @override
-  Future<bool> testConnection() async => true;
+  Stream<String> translateStream(TranslationRequest request) =>
+      const Stream.empty();
 }
 
 void main() {
@@ -109,9 +113,11 @@ void main() {
     ]);
 
     final keyStore = SecureAiKeyStore(InMemorySecretStore());
-    await keyStore.saveActiveConfig(
+    await keyStore.saveConfig(
       providerKind: AiProviderKind.gemini,
       apiKey: 'mock-key-never-logged',
+      model: 'gemini-2.5-flash',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
     );
 
     final dio = Dio()..httpClientAdapter = _QueueHttpAdapter();
