@@ -1,0 +1,218 @@
+import 'dart:async';
+
+import '../core/ai/openai_compatible_engine.dart';
+import '../core/ai/translation_engine.dart';
+import '../core/parser/source_http_client.dart';
+import '../core/parser/source_repo_manager.dart';
+import '../core/source/source_service.dart';
+import '../core/storage/book_repository.dart';
+import '../core/storage/secure_ai_key_store.dart';
+import '../core/translator/translation_pipeline.dart';
+import 'download_queue_worker.dart';
+
+typedef QueueEngineFactory = TranslationEngine Function(SavedAiConfig config);
+
+/// Executor thật cho [DownloadQueueWorker]:
+/// - Tải nội dung chương từ [SourceService] nếu chưa có `chapter_raw`.
+/// - Nếu `action == 'translate'` và nguồn không phải tiếng Việt, dịch bằng [TranslationPipeline]
+///   và lưu kết quả + `glossary_terms` (không làm hỏng `chapter_raw`).
+/// - Map HTTP 429 → [QueueRateLimitException] và lỗi mạng → [QueueTransientException].
+class RealQueueExecutor {
+  RealQueueExecutor({
+    required this.bookRepo,
+    required this.sourceRepoManager,
+    required this.sourceService,
+    required this.aiKeyStore,
+    QueueEngineFactory? engineFactory,
+  }) : _engineFactory = engineFactory ?? _defaultEngineFactory;
+
+  final BookRepository bookRepo;
+  final SourceRepoManager sourceRepoManager;
+  final SourceService sourceService;
+  final SecureAiKeyStore aiKeyStore;
+  final QueueEngineFactory _engineFactory;
+
+  static TranslationEngine _defaultEngineFactory(SavedAiConfig config) {
+    final preset = AiProviderPreset.onboardingPresets.firstWhere(
+      (p) => p.kind == config.providerKind,
+      orElse: () => AiProviderPreset.onboardingPresets.first,
+    );
+    return OpenAiCompatibleEngine(
+      preset: preset,
+      apiKey: config.apiKey,
+      baseUrlOverride: config.baseUrl,
+      modelOverride: config.model,
+    );
+  }
+
+  Future<QueueStepResult> execute(QueueItem item) async {
+    var content = await bookRepo.getChapterContent(item.chapterId);
+    if (content == null) {
+      throw StateError('Không tìm thấy chương ${item.chapterId}.');
+    }
+
+    final book = await bookRepo.getBook(content.chapter.bookId);
+    if (book == null || book.sourceId == null) {
+      throw StateError('Truyện chưa gắn nguồn để tải chương.');
+    }
+
+    final source = await sourceRepoManager.getSourceById(book.sourceId!);
+    if (source == null) {
+      throw StateError('Không tìm thấy cấu hình nguồn ${book.sourceId}.');
+    }
+
+    // 1. Tải raw text nếu chưa có.
+    if (content.rawText.trim().isEmpty) {
+      try {
+        await sourceService.fetchAndSaveChapter(
+          bookRepo: bookRepo,
+          source: source,
+          chapter: content.chapter,
+        );
+        content = await bookRepo.getChapterContent(item.chapterId);
+      } on SourceServiceException catch (e) {
+        if (e.statusCode == 429) {
+          throw QueueRateLimitException(e.message);
+        }
+        if (e.statusCode != null && e.statusCode! >= 500) {
+          throw QueueTransientException(e.message);
+        }
+        rethrow;
+      } on SourceFetchException catch (e) {
+        throw QueueTransientException(e.message);
+      }
+    }
+
+    if (item.action != 'translate' || source.lang.toLowerCase() == 'vi') {
+      return const QueueStepResult(tokensUsed: 0);
+    }
+
+    if (content == null || content.rawText.trim().isEmpty) {
+      throw StateError('Nội dung chương rỗng, không thể dịch.');
+    }
+
+    // Nếu đã dịch rồi thì bỏ qua để không tốn token lặp.
+    if (content.hasTranslation) {
+      return const QueueStepResult(tokensUsed: 0);
+    }
+
+    // 2. Dịch AI bằng TranslationPipeline 3 tầng.
+    final aiConfig = await aiKeyStore.loadActiveConfig();
+    if (!aiConfig.hasApiKey && aiConfig.providerKind != AiProviderKind.ollama) {
+      throw StateError('Chưa thiết lập API Key AI để dịch nền.');
+    }
+
+    final glossary = await bookRepo.listGlossaryTerms(book.id);
+    final engine = _engineFactory(aiConfig);
+    final pipeline = TranslationPipeline(engine: engine);
+    final paragraphs = content.rawText
+        .split(RegExp(r'\r?\n+'))
+        .where((p) => p.trim().isNotEmpty)
+        .toList();
+
+    final result = await pipeline.translateChapter(
+      TranslationRequest(
+        rawTitle: content.chapter.title,
+        paragraphs: paragraphs,
+        sourceLang: source.lang.toLowerCase(),
+        glossary: glossary,
+      ),
+    );
+
+    await bookRepo.saveTranslation(
+      bookId: book.id,
+      chapterId: content.chapter.id,
+      result: result,
+    );
+
+    return QueueStepResult(tokensUsed: result.tokensIn + result.tokensOut);
+  }
+}
+
+/// Tạo phiên tải/dịch hàng loạt cho một bộ truyện và chạy qua [DownloadQueueWorker].
+class QueueSessionCoordinator {
+  QueueSessionCoordinator({
+    required this.bookRepo,
+    required this.executor,
+    this.wakelock = const NoopWakelockGuard(),
+  });
+
+  final BookRepository bookRepo;
+  final RealQueueExecutor executor;
+  final WakelockGuard wakelock;
+
+  DownloadQueueWorker? _activeWorker;
+  String? _activeSessionId;
+
+  String? get activeSessionId => _activeSessionId;
+  bool get isRunning => _activeWorker != null;
+
+  /// Enqueue tối đa [limit] chương chưa tải/dịch của [bookId] vào một session mới.
+  Future<String> enqueueBookChapters({
+    required String bookId,
+    required String action, // 'fetch' | 'translate'
+    int limit = 20,
+    int maxTokens = 500000,
+    bool wifiOnly = true,
+    bool chargingOnly = false,
+  }) async {
+    final chapters = await bookRepo.listChapters(bookId);
+    final targets = chapters
+        .where((c) => action == 'translate'
+            ? c.contentStatus != 'translated'
+            : c.contentStatus == 'empty')
+        .take(limit)
+        .map((c) => c.id)
+        .toList();
+    if (targets.isEmpty) {
+      throw StateError('Tất cả chương của truyện đã ở trạng thái hoàn tất.');
+    }
+
+    final worker = DownloadQueueWorker(
+      db: bookRepo.db,
+      executor: executor.execute,
+      wakelock: wakelock,
+    );
+    final sessionId = 'sess_${DateTime.now().millisecondsSinceEpoch}';
+    await worker.createSession(
+      sessionId: sessionId,
+      maxChapters: targets.length,
+      maxTokens: maxTokens,
+      wifiOnly: wifiOnly,
+      chargingOnly: chargingOnly,
+    );
+    await worker.enqueueChapters(
+      sessionId: sessionId,
+      chapterIds: targets,
+      action: action,
+    );
+    return sessionId;
+  }
+
+  /// Chạy một phiên hàng đợi (trả về [QueueRunSummary] khi xong hoặc dừng).
+  Future<QueueRunSummary> runSession(
+    String sessionId, {
+    void Function(QueueRunProgress progress)? onProgress,
+  }) async {
+    if (_activeWorker != null) {
+      throw StateError('Đang có một phiên hàng đợi khác hoạt động.');
+    }
+    final worker = DownloadQueueWorker(
+      db: bookRepo.db,
+      executor: executor.execute,
+      wakelock: wakelock,
+    );
+    _activeWorker = worker;
+    _activeSessionId = sessionId;
+    try {
+      return await worker.runSession(sessionId, onProgress: onProgress);
+    } finally {
+      _activeWorker = null;
+      _activeSessionId = null;
+    }
+  }
+
+  void requestPause() {
+    _activeWorker?.requestPause();
+  }
+}

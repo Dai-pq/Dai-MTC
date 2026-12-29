@@ -1,0 +1,153 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:dio/dio.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:open_novel_ai/core/ai/translation_engine.dart';
+import 'package:open_novel_ai/core/parser/source_http_client.dart';
+import 'package:open_novel_ai/core/parser/source_repo_manager.dart';
+import 'package:open_novel_ai/core/source/source_service.dart';
+import 'package:open_novel_ai/core/storage/app_database.dart';
+import 'package:open_novel_ai/core/storage/book_repository.dart';
+import 'package:open_novel_ai/core/storage/secure_ai_key_store.dart';
+import 'package:open_novel_ai/workers/download_queue_worker.dart';
+import 'package:open_novel_ai/workers/queue_executor.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+class _QueueHttpAdapter implements HttpClientAdapter {
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    const html = '''
+      <html><body>
+        <div id="content">
+          <p>第一段原文内容。</p>
+          <p>第二段原文内容。</p>
+        </div>
+      </body></html>
+    ''';
+    return ResponseBody.fromBytes(
+      utf8.encode(html),
+      200,
+      headers: {
+        Headers.contentTypeHeader: ['text/html; charset=utf-8'],
+      },
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+class _FakeEngine implements TranslationEngine {
+  @override
+  String get engineId => 'mock-ai';
+
+  @override
+  Future<TranslationResult> translate(TranslationRequest request) async {
+    return TranslationResult(
+      translatedTitle: 'Chương 1 Dịch',
+      paragraphs: const ['Đoạn 1 đã dịch.', 'Đoạn 2 đã dịch.'],
+      summary: 'Tóm tắt mẫu',
+      newTerms: const [TranslationTerm(src: '原文', vi: 'Nguyên văn')],
+      tokensIn: 120,
+      tokensOut: 80,
+      model: 'mock-model',
+    );
+  }
+
+  @override
+  Future<bool> testConnection() async => true;
+}
+
+void main() {
+  setUpAll(() {
+    sqfliteFfiInit();
+  });
+
+  test('RealQueueExecutor fetches raw chapter, translates via mock engine, and records token budget', () async {
+    final db = await AppDatabase.openInMemory();
+    addTearDown(db.close);
+    final bookRepo = BookRepository(db.db);
+    final sourceManager = SourceRepoManager(db: db.db);
+    await sourceManager.importFromJsonString('''
+    {
+      "id": "src_cn_q",
+      "name": "CN Queue Source",
+      "base_url": "https://cn-q.invalid",
+      "lang": "zh",
+      "charset": "utf-8",
+      "rule": {
+        "schema_version": 1,
+        "detail": { "title_selector": "h1" },
+        "toc": { "item_selector": "a" },
+        "chapter": { "content_selector": "#content" }
+      }
+    }
+    ''');
+
+    await bookRepo.upsertBook(
+      const BookRecord(
+        id: 'bk_q',
+        sourceId: 'src_cn_q',
+        url: 'https://cn-q.invalid/book/1',
+        bookIdentityKey: 'bk_q',
+        title: 'Truyện Hàng Đợi',
+      ),
+    );
+    await bookRepo.upsertChapters('bk_q', const [
+      ChapterRecord(
+        id: 'ch_q_1',
+        bookId: 'bk_q',
+        idx: 1,
+        title: '第一章',
+        url: 'https://cn-q.invalid/book/1/ch1.html',
+      ),
+    ]);
+
+    final keyStore = SecureAiKeyStore(InMemorySecretStore());
+    await keyStore.saveActiveConfig(
+      providerKind: AiProviderKind.gemini,
+      apiKey: 'mock-key-never-logged',
+    );
+
+    final dio = Dio()..httpClientAdapter = _QueueHttpAdapter();
+    final sourceService = SourceService(
+      httpClient: SourceHttpClient(
+        dio: dio,
+        minIntervalPerDomain: Duration.zero,
+      ),
+    );
+
+    final executor = RealQueueExecutor(
+      bookRepo: bookRepo,
+      sourceRepoManager: sourceManager,
+      sourceService: sourceService,
+      aiKeyStore: keyStore,
+      engineFactory: (_) => _FakeEngine(),
+    );
+    final coordinator = QueueSessionCoordinator(
+      bookRepo: bookRepo,
+      executor: executor,
+    );
+
+    final sessionId = await coordinator.enqueueBookChapters(
+      bookId: 'bk_q',
+      action: 'translate',
+      limit: 5,
+    );
+    final summary = await coordinator.runSession(sessionId);
+
+    expect(summary.stopReason, QueueStopReason.completed);
+    expect(summary.completedInRun, 1);
+    expect(summary.totalUsedTokens, 200);
+
+    final content = await bookRepo.getChapterContent('ch_q_1');
+    expect(content?.rawText, contains('第一段原文内容'));
+    expect(content?.hasTranslation, isTrue);
+    expect(content?.translatedParagraphs?.first, 'Đoạn 1 đã dịch.');
+  });
+}

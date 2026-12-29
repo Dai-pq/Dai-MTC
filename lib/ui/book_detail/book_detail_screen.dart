@@ -163,6 +163,41 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
     context.push('/reader/${widget.bookId}/${target.id}');
   }
 
+  Future<void> _enqueueBatch(String action) async {
+    final book = _book;
+    if (book == null) return;
+    if (book.isPendingMatch || book.sourceId == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Hãy ghép nguồn truyện trước khi tải.')),
+      );
+      return;
+    }
+    try {
+      final coordinator = ref.read(queueCoordinatorProvider);
+      final sessionId = await coordinator.enqueueBookChapters(
+        bookId: book.id,
+        action: action,
+        limit: 20,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Đã tạo phiên hàng đợi $sessionId.'),
+          action: SnackBarAction(
+            label: 'Mở hàng đợi',
+            onPressed: () => context.push('/queue'),
+          ),
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Không tạo được hàng đợi: $e')),
+        );
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_loading) {
@@ -418,6 +453,25 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
               ListView(
                 padding: const EdgeInsets.all(16),
                 children: [
+                  ListTile(
+                    leading: const Icon(Icons.cloud_download_outlined),
+                    title: const Text('Tải sẵn 20 chương tiếp theo'),
+                    subtitle: const Text(
+                      'Thêm vào hàng đợi lưu cục bộ (0 token AI)',
+                    ),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => _enqueueBatch('fetch'),
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.translate),
+                    title: const Text('Tải & Dịch AI 20 chương'),
+                    subtitle: const Text(
+                      'Tạo phiên treo máy với giới hạn ngân sách token',
+                    ),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => _enqueueBatch('translate'),
+                  ),
+                  const Divider(),
                   ListTile(
                     leading: const Icon(Icons.find_replace),
                     title: const Text('Quy tắc thay thế chữ lỗi'),

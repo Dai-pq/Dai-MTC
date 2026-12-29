@@ -16,6 +16,40 @@ class DownloadQueueScreen extends ConsumerStatefulWidget {
 class _DownloadQueueScreenState extends ConsumerState<DownloadQueueScreen> {
   List<QueueSessionOverview> _sessions = const [];
   bool _loading = true;
+  String? _runningSessionId;
+
+  Future<void> _runSession(String sessionId) async {
+    if (_runningSessionId != null) return;
+    setState(() => _runningSessionId = sessionId);
+    try {
+      final coordinator = ref.read(queueCoordinatorProvider);
+      final summary = await coordinator.runSession(
+        sessionId,
+        onProgress: (_) {
+          if (mounted) _load();
+        },
+      );
+      await _load();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Phiên kết thúc (${summary.stopReason.name}): '
+              '${summary.completedInRun} xong, ${summary.failedInRun} lỗi.',
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Lỗi chạy hàng đợi: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _runningSessionId = null);
+    }
+  }
 
   @override
   void initState() {
@@ -162,9 +196,24 @@ class _DownloadQueueScreenState extends ConsumerState<DownloadQueueScreen> {
                             Row(
                               mainAxisAlignment: MainAxisAlignment.end,
                               children: [
-                                if (s.hasActiveOrPending)
+                                if (s.hasActiveOrPending &&
+                                    _runningSessionId != s.id)
+                                  FilledButton.tonalIcon(
+                                    onPressed: _runningSessionId == null
+                                        ? () => _runSession(s.id)
+                                        : null,
+                                    icon: const Icon(Icons.bolt, size: 18),
+                                    label: const Text('Chạy'),
+                                  ),
+                                if (s.hasActiveOrPending) ...[
+                                  const SizedBox(width: 8),
                                   OutlinedButton.icon(
                                     onPressed: () async {
+                                      if (_runningSessionId == s.id) {
+                                        ref
+                                            .read(queueCoordinatorProvider)
+                                            .requestPause();
+                                      }
                                       await ref
                                           .read(bookRepositoryProvider)
                                           .pauseQueueSession(s.id);
@@ -173,6 +222,7 @@ class _DownloadQueueScreenState extends ConsumerState<DownloadQueueScreen> {
                                     icon: const Icon(Icons.pause, size: 18),
                                     label: const Text('Tạm dừng'),
                                   ),
+                                ],
                                 if (s.hasPausedOrFailed) ...[
                                   const SizedBox(width: 8),
                                   FilledButton.icon(
