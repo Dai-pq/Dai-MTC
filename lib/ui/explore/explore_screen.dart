@@ -20,7 +20,7 @@ class ExploreScreen extends ConsumerWidget {
   ) async {
     final repo = ref.read(bookRepositoryProvider);
     final bookId = 'bk_${item.sourceId}_${item.url.hashCode.abs()}';
-    await repo.upsertBook(
+    await repo.upsertBookPreservingState(
       BookRecord(
         id: bookId,
         sourceId: item.sourceId,

@@ -134,5 +134,45 @@ void main() {
       await repo.setSetting('checker.auto_enabled', '1');
       expect(await repo.getSetting('checker.auto_enabled'), '1');
     });
+
+    test('upsertBookPreservingState retains history, bookmark, notify, chapter count & reading progress', () async {
+      final db = await AppDatabase.openInMemory();
+      addTearDown(db.close);
+      final repo = BookRepository(db.db);
+
+      await repo.upsertBook(
+        const BookRecord(
+          id: 'bk_keep',
+          bookIdentityKey: 'keep|author',
+          title: 'Truyện Đang Đọc',
+          author: 'Tác Giả A',
+          totalChapters: 450,
+          inHistory: true,
+          inBookmark: true,
+          notifyEnabled: true,
+          lastReadChapterIdx: 88,
+        ),
+      );
+
+      // Mô phỏng mở lại cùng truyện đó từ màn Khám Phá (metadata rút gọn, totalChapters=0)
+      await repo.upsertBookPreservingState(
+        const BookRecord(
+          id: 'bk_keep',
+          bookIdentityKey: 'keep|author',
+          title: 'Truyện Đang Đọc',
+          author: 'Tác Giả A',
+          coverUrl: 'https://img.invalid/cover.jpg',
+          totalChapters: 0,
+        ),
+      );
+
+      final after = await repo.getBook('bk_keep');
+      expect(after?.inHistory, isTrue);
+      expect(after?.inBookmark, isTrue);
+      expect(after?.notifyEnabled, isTrue);
+      expect(after?.lastReadChapterIdx, 88);
+      expect(after?.totalChapters, 450);
+      expect(after?.coverUrl, 'https://img.invalid/cover.jpg');
+    });
   });
 }

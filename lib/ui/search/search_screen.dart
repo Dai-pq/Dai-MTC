@@ -110,7 +110,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     }
 
     final bookId = 'bk_${item.sourceId}_${item.url.hashCode.abs()}';
-    await repo.upsertBook(
+    await repo.upsertBookPreservingState(
       BookRecord(
         id: bookId,
         sourceId: item.sourceId,

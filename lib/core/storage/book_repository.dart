@@ -271,6 +271,46 @@ class BookRepository {
     }
   }
 
+  /// Cập nhật metadata truyện khi mở từ Khám Phá / Xếp Hạng / Tìm Kiếm nhưng
+  /// LUÔN giữ nguyên tiến độ đọc, lịch sử, đánh dấu, chuông và tổng chương đã đồng bộ.
+  Future<void> upsertBookPreservingState(BookRecord incoming) async {
+    final existing = await getBook(incoming.id);
+    if (existing == null) {
+      await upsertBook(incoming);
+      return;
+    }
+    await upsertBook(
+      BookRecord(
+        id: existing.id,
+        sourceId: incoming.sourceId ?? existing.sourceId,
+        url: (incoming.url != null && incoming.url!.isNotEmpty)
+            ? incoming.url
+            : existing.url,
+        bookIdentityKey: existing.bookIdentityKey,
+        matchStatus: existing.matchStatus,
+        title: incoming.title.isNotEmpty ? incoming.title : existing.title,
+        author: incoming.author.isNotEmpty ? incoming.author : existing.author,
+        coverUrl: incoming.coverUrl ?? existing.coverUrl,
+        intro: incoming.intro.isNotEmpty ? incoming.intro : existing.intro,
+        genre: incoming.genre.isNotEmpty ? incoming.genre : existing.genre,
+        status: incoming.status.isNotEmpty ? incoming.status : existing.status,
+        rating: incoming.rating > 0 ? incoming.rating : existing.rating,
+        totalChapters: existing.totalChapters > incoming.totalChapters
+            ? existing.totalChapters
+            : incoming.totalChapters,
+        latestChapterTitle:
+            existing.latestChapterTitle ?? incoming.latestChapterTitle,
+        inHistory: existing.inHistory,
+        inBookmark: existing.inBookmark,
+        notifyEnabled: existing.notifyEnabled,
+        lastReadChapterIdx: existing.lastReadChapterIdx,
+        lastReadAt: existing.lastReadAt,
+        bookmarkedAt: existing.bookmarkedAt,
+        lastCheckAt: existing.lastCheckAt,
+      ),
+    );
+  }
+
   Future<void> toggleBookmark(String bookId, bool enabled) async {
     final now = DateTime.now().millisecondsSinceEpoch;
     await db.update(
