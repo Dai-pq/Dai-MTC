@@ -1,9 +1,11 @@
 # HANDOFF — Bàn giao nhanh phiên mới
 
-- **Trạng thái:** Đã cài APK đã vá (`52490057819`, commit `aceea3a`) lên thiết bị thật (`com.opennovelai.open_novel_ai`) và xác minh **PASS** toàn bộ **TC-01, TC-02 (+BUG-FT-1), TC-04 (+BUG-FT-2 incremental TOC), TC-05, TC-07, TC-10 (Android FGS `dataSync` thực tế), TC-11 (WorkManager không còn lỗi `database_closed`)**. Logcat 0 lỗi/crash.
-- **CI chuẩn mới nhất:** Run `52490057819` **XANH 100%** (Analyze & 72 Tests ✓, Android APK ✓, Windows EXE ✓).
-- **Chờ người dùng:** Tự mở **Cài Đặt → AI Dịch thuật → Google Gemini** trên điện thoại nhập tay API Key để kiểm chứng **TC-03 & TC-06** (màn hình đang để sẵn ở **Cài Đặt & AI**).
-- **Ràng buộc:** Không chụp màn hình khi có API key, không log key, chỉ thao tác đúng `com.opennovelai.open_novel_ai`, không tự tạo keystore, không tự push tag `v0.1.0` trước khi người dùng duyệt.
-- **Task kế tiếp (GĐ 11):** Bổ sung `integration_test/` chạy trên CI, kiểm thử nốt TC-08/TC-09/TC-13/TC-14 + Windows EXE `52490057819`, hoàn thiện `docs/FIELD_TEST_REPORT.md` và chờ duyệt `v0.1.0`.
+- **Trạng thái:** Đã hoàn tất kiểm thử toàn bộ kịch bản thực tế trên Android (`YPQS6PI7JBCY4LHE`) & Windows EXE (`52490057819`), phát hiện và vá sạch **8 lỗi thực tế (BUG-FT-1..8)** — nổi bật là **BUG-FT-6** (Google Gemini trả lỗi dạng mảng JSON `[{"error": ...}]` + thêm nút `Kiểm tra kết nối AI`) và **BUG-FT-8** (`upsertBookPreservingState` chống reset lịch sử/tiến độ khi mở lại từ Khám Phá/Tìm Kiếm).
+- **CI chuẩn mới nhất:** Run `52497477600` (`cf4f49f`) **XANH 100%** (Analyze & 74 Tests ✓, Android APK ✓, Windows EXE ✓).
+- **Tổng hợp TC:** PASS thực tế: **TC-01 (Win & Android), TC-02, TC-03 (`KEY_LEAK_COUNT=0`), TC-04, TC-05, TC-07, TC-08, TC-10 (FGS `dataSync`), TC-11, TC-13/14 (2.022 & 4.146 chương, `165.6 MB PSS`)**. Còn **TC-06** cần thử lại trên APK `52497477600` (đã vá BUG-FT-6), **TC-12** pass widget test (chưa gặp CF live), **TC-15** chờ keystore Secrets.
+- **Ràng buộc:** Không tự gỡ app khi đã có API key của người dùng mà chưa hỏi; không chụp/log key; không tạo keystore; chưa gắn tag `v0.1.0` trước khi hoàn tất GĐ 11 và người dùng duyệt.
+- **Task kế tiếp:**
+  1. Nếu người dùng đồng ý tải & cài APK `52497477600` (hoặc cấu hình 4 GitHub Secrets trước để cài đè giữ key), chạy lại **TC-06** xác minh dịch Gemini thật.
+  2. Triển khai **GĐ 11** (`integration_test/` trên CI + chốt `docs/FIELD_TEST_REPORT.md`), chờ người dùng duyệt mới gắn tag `v0.1.0`.
 - **Prompt 1 dòng:**
-  `Đọc .agent/RULES.md, .agent/STATE.md, .agent/HANDOFF.md và docs/FIELD_TEST_REPORT.md rồi ghi nhận kết quả TC-03/TC-06 từ người dùng và triển khai GĐ 11 (integration_test/ trên CI + chốt kiểm thử trước v0.1.0).`
+  `Đọc .agent/RULES.md, .agent/STATE.md, .agent/HANDOFF.md và docs/FIELD_TEST_REPORT.md rồi triển khai GĐ 11 (integration_test/ trên CI) và kiểm chứng lại TC-06 trên APK 52497477600 sau khi người dùng xác nhận.`
