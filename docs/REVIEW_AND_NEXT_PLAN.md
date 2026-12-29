@@ -89,9 +89,9 @@ Sao lưu/khôi phục (không chứa key) · FTS5 tìm trong truyện · TTS · 
 
 **Đo token thực tế (TC-06):** ghi `prompt_tokens`/`completion_tokens` từ response cho 3 chương → cập nhật lại ước lượng trong `docs/PLAN_REVIEW.md` Mục 4.
 
-## 6. Câu hỏi cần chốt
-1. Cho phép **cài APK OpenNovelAI lên điện thoại đã kết nối ADB** và thao tác trong app này để field test? (Trước đây chỉ cho phép thao tác trong Novel Fever.)
-2. **Commit thư mục `android/` & `windows/`** vào repo (cần cho permission/icon/foreground service) — đồng ý?
-3. Rule JSON nguồn mẫu đặt ở đâu: thư mục `sources/` trong repo này (ngoài `lib/`) hay **repo riêng** (vd `Dai-MTC-sources`)? Nguồn ưu tiên viết rule: truyenfull.live + 1 nguồn CN?
-4. Bạn sẽ tự nhập **Gemini API key** trên thiết bị khi test TC-03/TC-06 (agent không cần biết key)?
-5. Tạo keystore release & gắn tag `v0.1.0` sau GĐ 11 — đồng ý?
+## 6. Quyết định đã chốt (2026-12-29)
+1. **ADB & OpenNovelAI:** Đã duyệt. Chỉ cài, chạy, lấy logcat và thao tác UI trong đúng `applicationId` của OpenNovelAI (không đụng app khác, kể cả Novel Fever); không đọc dữ liệu cá nhân, không chụp màn hình khi có API key, hỏi trước nếu clear dữ liệu app.
+2. **Commit `android/` & `windows/`:** Đã duyệt. Đặt `applicationId` chuẩn; `.gitignore` chặn `local.properties`, `key.properties`, `*.jks`, `*.keystore`, `build/`, `ephemeral/`; chỉnh `ci.yml` không ghi đè thư mục đã commit.
+3. **Rule JSON mẫu:** Tạm đặt trong `sources/` (ngoài `lib/`), thiết kế loader hỗ trợ nạp từ URL ngoài / import local để sau tách repo riêng không sửa logic. Viết cho `truyenfull.live` và 1 nguồn Trung HTML tĩnh (kiểm tra CF/GBK trước); không commit nội dung truyện thật, kèm HTML fixture giả lập trong `test/`.
+4. **Gemini API key:** Người dùng tự nhập tay trên thiết bị khi field test; lưu qua `flutter_secure_storage`, không log/in key, test tự động dùng mock.
+5. **Khóa ký release & tag `v0.1.0`:** Không tự tạo/commit keystore — cung cấp hướng dẫn lệnh `keytool` + tên GitHub Secrets trong `ci.yml`. Chỉ gắn tag `v0.1.0` sau khi hoàn tất GĐ 11, CI xanh và người dùng xác nhận smoke test xong.
