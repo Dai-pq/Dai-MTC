@@ -9,6 +9,7 @@ import '../core/storage/book_repository.dart';
 import '../core/storage/secure_ai_key_store.dart';
 import '../core/translator/translation_pipeline.dart';
 import 'download_queue_worker.dart';
+import 'platform_wakelock_guard.dart';
 
 typedef QueueEngineFactory = TranslationEngine Function(SavedAiConfig config);
 
@@ -204,9 +205,19 @@ class QueueSessionCoordinator {
     );
     _activeWorker = worker;
     _activeSessionId = sessionId;
+    final platformGuard =
+        wakelock is PlatformWakelockGuard ? wakelock as PlatformWakelockGuard : null;
+    platformGuard?.setOnSystemTimeout(onSystemTimeout);
     try {
-      return await worker.runSession(sessionId, onProgress: onProgress);
+      return await worker.runSession(
+        sessionId,
+        onProgress: (progress) {
+          platformGuard?.updateProgress(progress);
+          onProgress?.call(progress);
+        },
+      );
     } finally {
+      platformGuard?.setOnSystemTimeout(null);
       _activeWorker = null;
       _activeSessionId = null;
     }
@@ -214,5 +225,10 @@ class QueueSessionCoordinator {
 
   void requestPause() {
     _activeWorker?.requestPause();
+  }
+
+  /// Hook dừng an toàn khi Android 15 gọi `Service.onTimeout`.
+  void onSystemTimeout() {
+    _activeWorker?.onSystemTimeout();
   }
 }

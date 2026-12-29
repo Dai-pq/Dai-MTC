@@ -1,6 +1,8 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../ui/theme/app_theme.dart';
+import '../../workers/download_queue_worker.dart';
+import '../../workers/platform_wakelock_guard.dart';
 import '../../workers/queue_executor.dart';
 import '../parser/source_http_client.dart';
 import '../parser/source_repo_manager.dart';
@@ -45,6 +47,10 @@ final sourceServiceProvider = Provider<SourceService>((ref) {
   return SourceService(httpClient: ref.watch(sourceHttpClientProvider));
 });
 
+final wakelockGuardProvider = Provider<WakelockGuard>((ref) {
+  return PlatformWakelockGuard();
+});
+
 final queueCoordinatorProvider = Provider<QueueSessionCoordinator>((ref) {
   final bookRepo = ref.watch(bookRepositoryProvider);
   final executor = RealQueueExecutor(
@@ -53,7 +59,11 @@ final queueCoordinatorProvider = Provider<QueueSessionCoordinator>((ref) {
     sourceService: ref.watch(sourceServiceProvider),
     aiKeyStore: ref.watch(secureAiKeyStoreProvider),
   );
-  return QueueSessionCoordinator(bookRepo: bookRepo, executor: executor);
+  return QueueSessionCoordinator(
+    bookRepo: bookRepo,
+    executor: executor,
+    wakelock: ref.watch(wakelockGuardProvider),
+  );
 });
 
 final allSourcesProvider = FutureProvider<List<SourcePluginRecord>>((ref) async {
