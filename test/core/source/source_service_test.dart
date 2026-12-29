@@ -1,0 +1,406 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:dio/dio.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:open_novel_ai/core/parser/source_http_client.dart';
+import 'package:open_novel_ai/core/parser/source_repo_manager.dart';
+import 'package:open_novel_ai/core/source/source_service.dart';
+import 'package:open_novel_ai/core/storage/app_database.dart';
+import 'package:open_novel_ai/core/storage/book_repository.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+typedef _MockHandler = Future<ResponseBody> Function(RequestOptions options);
+
+class _FakeAdapter implements HttpClientAdapter {
+  _FakeAdapter(this.handler);
+
+  final _MockHandler handler;
+  final List<Uri> requestedUris = [];
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    requestedUris.add(options.uri);
+    return handler(options);
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+SourceService _buildService(_MockHandler handler, [List<Uri>? log]) {
+  final adapter = _FakeAdapter((opts) {
+    log?.add(opts.uri);
+    return handler(opts);
+  });
+  final dio = Dio()..httpClientAdapter = adapter;
+  return SourceService(
+    httpClient: SourceHttpClient(
+      dio: dio,
+      minIntervalPerDomain: Duration.zero,
+    ),
+  );
+}
+
+void main() {
+  setUpAll(() {
+    sqfliteFfiInit();
+  });
+
+  group('SourceService end-to-end', () {
+    test('searches UTF-8 and GBK sources and isolates per-source failures', () async {
+      final requested = <Uri>[];
+      final service = _buildService((options) async {
+        if (options.uri.host == 'vn-fixture.invalid') {
+          return ResponseBody.fromBytes(
+            utf8.encode('''
+              <html><body>
+                <div class="list-truyen">
+                  <div class="row">
+                    <img data-src="/covers/1.jpg" />
+                    <h3 class="truyen-title"><a href="/truyen/1/">Luyện Khí Mẫu</a></h3>
+                    <span class="author">Tác Giả A</span>
+                    <span class="status">Full</span>
+                  </div>
+                </div>
+              </body></html>
+            '''),
+            200,
+            headers: {
+              Headers.contentTypeHeader: ['text/html; charset=utf-8'],
+            },
+          );
+        }
+        if (options.uri.host == 'cf-fixture.invalid') {
+          return ResponseBody.fromBytes(
+            utf8.encode('<title>Just a moment...</title>'),
+            403,
+            headers: {
+              'cf-mitigated': ['challenge'],
+              Headers.contentTypeHeader: ['text/html; charset=utf-8'],
+            },
+          );
+        }
+        return ResponseBody.fromBytes(utf8.encode('<html></html>'), 200);
+      }, requested);
+
+      const vnRule = '''
+      {
+        "schema_version": 1,
+        "search": {
+          "url_template": "/tim-kiem/?tukhoa={query}",
+          "item_selector": ".list-truyen .row",
+          "title_selector": "h3.truyen-title a",
+          "author_selector": ".author",
+          "cover_selector": "img",
+          "status_selector": ".status"
+        },
+        "detail": { "title_selector": "h3.title" },
+        "toc": { "item_selector": "ul.list-chapter li a" },
+        "chapter": { "content_selector": "#chapter-c" }
+      }
+      ''';
+
+      const vnSource = SourcePluginRecord(
+        id: 'src_vn',
+        name: 'VN Fixture',
+        baseUrl: 'https://vn-fixture.invalid',
+        lang: 'vi',
+        charset: 'utf-8',
+        ruleJson: vnRule,
+      );
+      const cfSource = SourcePluginRecord(
+        id: 'src_cf',
+        name: 'CF Fixture',
+        baseUrl: 'https://cf-fixture.invalid',
+        lang: 'zh',
+        charset: 'gb18030',
+        ruleJson: '''
+        {
+          "schema_version": 1,
+          "search": {
+            "url_template": "/search?q={query}",
+            "query_encoding": "gbk",
+            "item_selector": ".item",
+            "title_selector": "a"
+          },
+          "detail": { "title_selector": "h1" },
+          "toc": { "item_selector": "#list dd a" },
+          "chapter": { "content_selector": "#content" }
+        }
+        ''',
+      );
+
+      final result = await service.searchAcrossSources(
+        const [vnSource, cfSource],
+        '修仙',
+      );
+
+      expect(result.items.length, 1);
+      expect(result.items.first.title, 'Luyện Khí Mẫu');
+      expect(result.items.first.url, 'https://vn-fixture.invalid/truyen/1/');
+      expect(result.items.first.coverUrl, 'https://vn-fixture.invalid/covers/1.jpg');
+      expect(result.items.first.status, 'completed');
+      expect(result.cloudflareSourceIds, ['src_cf']);
+      expect(result.errorsBySourceId.containsKey('src_cf'), isTrue);
+      // Kiểm tra GBK percent-encoding (%D0%DE%CF%C9 cho "修仙")
+      expect(
+        requested.any((u) => u.host == 'cf-fixture.invalid' && u.toString().contains('%D0%DE%CF%C9')),
+        isTrue,
+      );
+    });
+
+    test('fetches paginated TOC, deduplicates URLs, and syncs to SQLite', () async {
+      final detailPage1 = File('test/fixtures/vn_truyenfull_style/detail_and_toc.html')
+          .readAsStringSync()
+          .replaceFirst(
+            '</ul>',
+            '</ul><ul class="pagination"><li class="active"><a>1</a></li><li><a href="/book/page-2">2</a></li></ul>',
+          );
+      const detailPage2 = '''
+      <html><body>
+        <ul class="list-chapter">
+          <li><a href="/truyen-mau/chuong-2/">Chương 2: Trùng lặp</a></li>
+          <li><a href="/truyen-mau/chuong-3/">Chương 3: Đột phá</a></li>
+        </ul>
+      </body></html>
+      ''';
+
+      final service = _buildService((options) async {
+        if (options.uri.path.endsWith('page-2')) {
+          return ResponseBody.fromBytes(
+            utf8.encode(detailPage2),
+            200,
+            headers: {
+              Headers.contentTypeHeader: ['text/html; charset=utf-8'],
+            },
+          );
+        }
+        return ResponseBody.fromBytes(
+          utf8.encode(detailPage1),
+          200,
+          headers: {
+            Headers.contentTypeHeader: ['text/html; charset=utf-8'],
+          },
+        );
+      });
+
+      const source = SourcePluginRecord(
+        id: 'src_vn',
+        name: 'VN Fixture',
+        baseUrl: 'https://vn-fixture.invalid',
+        lang: 'vi',
+        charset: 'utf-8',
+        ruleJson: '''
+        {
+          "schema_version": 1,
+          "detail": {
+            "title_selector": "h3.title",
+            "author_selector": "a[itemprop=\\"author\\"]",
+            "status_selector": ".info span.text-primary",
+            "intro_selector": ".desc-text"
+          },
+          "toc": {
+            "item_selector": "ul.list-chapter li a",
+            "next_page_selector": "ul.pagination li.active + li a",
+            "max_pages": 5
+          },
+          "chapter": { "content_selector": "#chapter-c" }
+        }
+        ''',
+      );
+
+      final db = await AppDatabase.openInMemory();
+      addTearDown(db.close);
+      final repo = BookRepository(db.db);
+
+      const seedBook = BookRecord(
+        id: 'bk_vn_1',
+        sourceId: 'src_vn',
+        url: 'https://vn-fixture.invalid/truyen-mau/',
+        bookIdentityKey: 'hành trình luyện khí mẫu|tác giả mẫu',
+        title: 'Hành Trình Luyện Khí Mẫu',
+      );
+      await repo.upsertBook(seedBook);
+
+      final fetched = await service.syncBookDetailAndToc(
+        bookRepo: repo,
+        source: source,
+        book: seedBook,
+      );
+
+      expect(fetched.title, 'Hành Trình Luyện Khí Mẫu');
+      expect(fetched.chapters.length, 4); // 3 trang 1 + 1 mới trang 2 (lọc trùng chương 2)
+      expect(fetched.chapters.last.title, 'Chương 3: Đột phá');
+
+      final storedChapters = await repo.listChapters('bk_vn_1');
+      expect(storedChapters.length, 4);
+      final storedBook = await repo.getBook('bk_vn_1');
+      expect(storedBook?.totalChapters, 4);
+      expect(storedBook?.author, 'Tác Giả Mẫu');
+    });
+
+    test('fetches multi-page GBK chapter from fixtures and respects next_page_text_contains', () async {
+      final part1Bytes = File('test/fixtures/cn_biquge_gbk_style/chapter1_part1.html')
+          .readAsBytesSync();
+      final part2Bytes = File('test/fixtures/cn_biquge_gbk_style/chapter1_part2.html')
+          .readAsBytesSync();
+
+      final service = _buildService((options) async {
+        if (options.uri.path.endsWith('chapter1_part2.html')) {
+          return ResponseBody.fromBytes(
+            part2Bytes,
+            200,
+            headers: {
+              Headers.contentTypeHeader: ['text/html; charset=gbk'],
+            },
+          );
+        }
+        return ResponseBody.fromBytes(
+          part1Bytes,
+          200,
+          headers: {
+            Headers.contentTypeHeader: ['text/html; charset=gbk'],
+          },
+        );
+      });
+
+      const source = SourcePluginRecord(
+        id: 'src_cn',
+        name: 'CN GBK Fixture',
+        baseUrl: 'https://cn-fixture.invalid',
+        lang: 'zh',
+        charset: 'auto',
+        ruleJson: '''
+        {
+          "schema_version": 1,
+          "detail": { "title_selector": "h1" },
+          "toc": { "item_selector": "#list dd a" },
+          "chapter": {
+            "content_selector": "#content",
+            "next_page_selector": "#next_page",
+            "next_page_text_contains": "下一页",
+            "max_pages": 5
+          }
+        }
+        ''',
+      );
+
+      final db = await AppDatabase.openInMemory();
+      addTearDown(db.close);
+      final repo = BookRepository(db.db);
+      await repo.upsertBook(
+        const BookRecord(
+          id: 'bk_cn',
+          sourceId: 'src_cn',
+          url: 'https://cn-fixture.invalid/book/1/',
+          bookIdentityKey: 'cn|1',
+          title: 'CN Book',
+        ),
+      );
+      await repo.upsertChapters('bk_cn', const [
+        ChapterRecord(
+          id: 'ch_cn_1',
+          bookId: 'bk_cn',
+          idx: 1,
+          title: '第一章',
+          url: 'https://cn-fixture.invalid/book/chapter1_part1.html',
+        ),
+      ]);
+
+      final chapter = (await repo.listChapters('bk_cn')).first;
+      final saved = await service.fetchAndSaveChapter(
+        bookRepo: repo,
+        source: source,
+        chapter: chapter,
+      );
+
+      expect(saved.paragraphs.length, 4);
+      expect(saved.rawText, contains('清风拂过山谷'));
+      expect(saved.rawText, contains('筑基期壁垒'));
+      expect(saved.rawText, isNot(contains('飘天文学')));
+
+      final content = await repo.getChapterContent('ch_cn_1');
+      expect(content?.chapter.contentStatus, 'raw');
+      expect(content?.rawText, saved.rawText);
+    });
+
+    test('refreshes explore section into explore_cache with 0 AI tokens', () async {
+      final service = _buildService((options) async {
+        return ResponseBody.fromBytes(
+          utf8.encode('''
+            <html><body>
+              <div class="hot-list">
+                <div class="item">
+                  <a href="/truyen/a">Truyện Hot A</a>
+                  <span class="author">Tác Giả X</span>
+                  <span class="score">9.4</span>
+                </div>
+              </div>
+            </body></html>
+          '''),
+          200,
+          headers: {
+            Headers.contentTypeHeader: ['text/html; charset=utf-8'],
+          },
+        );
+      });
+
+      final db = await AppDatabase.openInMemory();
+      addTearDown(db.close);
+      final repoManager = SourceRepoManager(db: db.db);
+      await repoManager.importFromJsonString('''
+      {
+        "repo_name": "Fixture Repo",
+        "sources": [
+          {
+            "id": "src_explore",
+            "name": "Explore Fixture",
+            "base_url": "https://explore.invalid",
+            "lang": "vi",
+            "charset": "utf-8",
+            "rule": {
+              "schema_version": 1,
+              "explore": {
+                "featured": {
+                  "url": "/hot",
+                  "item_selector": ".hot-list .item",
+                  "title_selector": "a",
+                  "author_selector": ".author",
+                  "rating_selector": ".score"
+                }
+              },
+              "detail": { "title_selector": "h1" },
+              "toc": { "item_selector": "ul li a" },
+              "chapter": { "content_selector": "#content" }
+            }
+          }
+        ]
+      }
+      ''');
+
+      final source = (await repoManager.getSourceById('src_explore'))!;
+      final items = await service.refreshExploreSection(
+        repoManager: repoManager,
+        source: source,
+        section: 'featured',
+      );
+
+      expect(items.length, 1);
+      expect(items.first.title, 'Truyện Hot A');
+      expect(items.first.rating, closeTo(9.4, 0.01));
+
+      final cached = await repoManager.getExploreSection(
+        sourceId: 'src_explore',
+        section: 'featured',
+      );
+      expect(cached?.items.length, 1);
+      expect((await repoManager.getSourceById('src_explore'))?.healthStatus, 'ok');
+    });
+  });
+}

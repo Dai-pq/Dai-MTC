@@ -353,6 +353,17 @@ class SourceRepoManager {
     return rows.map(SourcePluginRecord.fromRow).toList();
   }
 
+  Future<SourcePluginRecord?> getSourceById(String sourceId) async {
+    final rows = await db.query(
+      'sources',
+      where: 'id = ?',
+      whereArgs: [sourceId],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return SourcePluginRecord.fromRow(rows.first);
+  }
+
   Future<void> toggleSourceEnabled(String sourceId, bool enabled) async {
     await db.update(
       'sources',

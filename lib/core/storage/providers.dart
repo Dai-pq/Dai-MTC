@@ -1,7 +1,9 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../ui/theme/app_theme.dart';
+import '../parser/source_http_client.dart';
 import '../parser/source_repo_manager.dart';
+import '../source/source_service.dart';
 import 'app_database.dart';
 import 'book_repository.dart';
 import 'secure_ai_key_store.dart';
@@ -32,6 +34,14 @@ final bookRepositoryProvider = Provider<BookRepository>((ref) {
 final sourceRepoManagerProvider = Provider<SourceRepoManager>((ref) {
   final database = ref.watch(appDatabaseProvider);
   return SourceRepoManager(db: database.db);
+});
+
+final sourceHttpClientProvider = Provider<SourceHttpClient>((ref) {
+  return SourceHttpClient();
+});
+
+final sourceServiceProvider = Provider<SourceService>((ref) {
+  return SourceService(httpClient: ref.watch(sourceHttpClientProvider));
 });
 
 final allSourcesProvider = FutureProvider<List<SourcePluginRecord>>((ref) async {
