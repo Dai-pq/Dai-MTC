@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/ai/openai_compatible_engine.dart';
 import '../../core/ai/translation_engine.dart';
+import '../../core/source/source_service.dart';
 import '../../core/storage/book_repository.dart';
 import '../../core/storage/providers.dart';
 import '../../core/translator/translation_pipeline.dart';
@@ -33,6 +34,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   List<ChapterRecord> _chapters = const [];
   ChapterContentRecord? _content;
   String _renderedText = '';
+  String _sourceLang = 'zh';
+  String? _fetchError;
   bool _loading = true;
   bool _translating = false;
   double _progress = 0.0;
@@ -61,11 +64,45 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     }
   }
 
-  Future<void> _loadChapter(String chapterId) async {
-    setState(() => _loading = true);
+  Future<void> _loadChapter(
+    String chapterId, {
+    bool forceFetch = false,
+  }) async {
+    setState(() {
+      _loading = true;
+      _fetchError = null;
+    });
     final repo = ref.read(bookRepositoryProvider);
     final chapters = await repo.listChapters(widget.bookId);
-    final content = await repo.getChapterContent(chapterId);
+    final book = await repo.getBook(widget.bookId);
+    var content = await repo.getChapterContent(chapterId);
+
+    var sourceLang = _sourceLang;
+    String? fetchError;
+    if (book?.sourceId != null) {
+      final source = await ref
+          .read(sourceRepoManagerProvider)
+          .getSourceById(book!.sourceId!);
+      if (source != null) {
+        sourceLang = source.lang.toLowerCase();
+        if (content != null &&
+            (forceFetch || content.rawText.trim().isEmpty) &&
+            content.chapter.url.isNotEmpty) {
+          try {
+            await ref.read(sourceServiceProvider).fetchAndSaveChapter(
+                  bookRepo: repo,
+                  source: source,
+                  chapter: content.chapter,
+                );
+            content = await repo.getChapterContent(chapterId);
+          } on CloudflareBlockedException catch (e) {
+            fetchError = e.message;
+          } catch (e) {
+            fetchError = 'Không thể tải nội dung chương: $e';
+          }
+        }
+      }
+    }
 
     var rendered = '';
     if (content != null) {
@@ -89,6 +126,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       _chapters = chapters;
       _content = content;
       _renderedText = rendered;
+      _sourceLang = sourceLang;
+      _fetchError = fetchError;
       _progress = 0.0;
       _loading = false;
     });
@@ -145,7 +184,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
         TranslationRequest(
           rawTitle: content.chapter.title,
           paragraphs: paragraphs,
-          sourceLang: 'zh',
+          sourceLang: _sourceLang,
           glossary: glossary,
         ),
       );
@@ -258,7 +297,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                         child: CircularProgressIndicator(strokeWidth: 2),
                       ),
                     )
-                  else
+                  else if (_sourceLang != 'vi')
                     IconButton(
                       tooltip: 'Dịch AI chương này',
                       icon: Icon(Icons.translate, color: theme.muted, size: 20),
@@ -314,7 +353,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
             Text(
               _renderedText.isNotEmpty
                   ? _renderedText
-                  : '(Chương chưa tải nội dung)',
+                  : (_fetchError ?? '(Chương chưa tải nội dung)'),
               style: TextStyle(
                 color: theme.foreground,
                 fontSize: settings.fontSize,
@@ -322,6 +361,15 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                 fontFamily: settings.fontFamily,
               ),
             ),
+            if (_fetchError != null || _renderedText.isEmpty) ...[
+              const SizedBox(height: 16),
+              FilledButton.icon(
+                onPressed: () =>
+                    _loadChapter(_activeChapterId, forceFetch: true),
+                icon: const Icon(Icons.refresh),
+                label: const Text('Thử tải lại chương'),
+              ),
+            ],
             const SizedBox(height: 32),
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,

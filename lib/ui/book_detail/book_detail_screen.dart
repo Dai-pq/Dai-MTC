@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/source/source_service.dart';
 import '../../core/storage/book_repository.dart';
 import '../../core/storage/providers.dart';
 
@@ -18,7 +19,10 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
   BookRecord? _book;
   List<ChapterRecord> _chapters = const [];
   bool _loading = true;
+  bool _syncingToc = false;
+  String? _syncError;
   bool _reverseToc = false;
+  bool _autoSyncedOnce = false;
 
   @override
   void initState() {
@@ -38,6 +42,100 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
       _chapters = chapters;
       _loading = false;
     });
+
+    if (!_autoSyncedOnce &&
+        book != null &&
+        chapters.isEmpty &&
+        !book.isPendingMatch &&
+        book.sourceId != null &&
+        book.url != null &&
+        book.url!.isNotEmpty) {
+      _autoSyncedOnce = true;
+      final source = await ref
+          .read(sourceRepoManagerProvider)
+          .getSourceById(book.sourceId!);
+      if (source != null && mounted) {
+        await _syncTocFromSource(showFeedback: false);
+      }
+    }
+  }
+
+  Future<void> _syncTocFromSource({bool showFeedback = true}) async {
+    final book = _book;
+    if (book == null || _syncingToc) return;
+    if (book.isPendingMatch ||
+        book.sourceId == null ||
+        book.url == null ||
+        book.url!.isEmpty) {
+      if (showFeedback && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Truyện chưa gắn nguồn. Hãy bấm "Tìm nguồn" trước.'),
+          ),
+        );
+      }
+      return;
+    }
+
+    final source = await ref
+        .read(sourceRepoManagerProvider)
+        .getSourceById(book.sourceId!);
+    if (source == null) {
+      if (showFeedback && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Không tìm thấy cấu hình nguồn "${book.sourceId}".'),
+          ),
+        );
+      }
+      return;
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _syncingToc = true;
+      _syncError = null;
+    });
+
+    try {
+      final repo = ref.read(bookRepositoryProvider);
+      final service = ref.read(sourceServiceProvider);
+      final fetched = await service.syncBookDetailAndToc(
+        bookRepo: repo,
+        source: source,
+        book: book,
+      );
+      ref.invalidate(historyBooksProvider);
+      ref.invalidate(bookmarkedBooksProvider);
+      await _load();
+      if (showFeedback && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Đã cập nhật ${fetched.chapters.length} chương.'),
+          ),
+        );
+      }
+    } on CloudflareBlockedException catch (e) {
+      if (mounted) {
+        setState(() => _syncError = e.message);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.message)),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _syncError = e.toString());
+        if (showFeedback) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Lỗi cập nhật mục lục: $e')),
+          );
+        }
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _syncingToc = false);
+      }
+    }
   }
 
   Future<void> _toggleBookmark() async {
@@ -186,11 +284,18 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
                   if (book.isPendingMatch)
                     Card(
                       color: Colors.amber.withValues(alpha: 0.14),
-                      child: const ListTile(
-                        leading: Icon(Icons.link_off, color: Colors.amber),
-                        title: Text('Truyện nhập từ Novel Fever chưa ghép nguồn'),
-                        subtitle: Text(
-                          'Vào tab Khám Phá để tìm và gắn nguồn tải chương.',
+                      child: ListTile(
+                        leading: const Icon(Icons.link_off, color: Colors.amber),
+                        title: const Text('Truyện nhập từ Novel Fever chưa ghép nguồn'),
+                        subtitle: const Text(
+                          'Tìm trên nguồn đã cài để ghép tự động và giữ nguyên chương đang đọc.',
+                        ),
+                        trailing: FilledButton.tonal(
+                          onPressed: () {
+                            final q = Uri.encodeQueryComponent(book.title);
+                            context.push('/search?q=$q&bindBookId=${book.id}');
+                          },
+                          child: const Text('Tìm nguồn'),
                         ),
                       ),
                     ),
@@ -212,19 +317,66 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         Text('Tổng ${_chapters.length} chương'),
-                        TextButton.icon(
-                          onPressed: () =>
-                              setState(() => _reverseToc = !_reverseToc),
-                          icon: const Icon(Icons.swap_vert, size: 18),
-                          label: Text(_reverseToc ? 'Mới nhất' : 'Cũ nhất'),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (_syncingToc)
+                              const Padding(
+                                padding: EdgeInsets.symmetric(horizontal: 10),
+                                child: SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                ),
+                              )
+                            else
+                              IconButton(
+                                tooltip: 'Cập nhật mục lục',
+                                icon: const Icon(Icons.refresh, size: 20),
+                                onPressed: () => _syncTocFromSource(),
+                              ),
+                            TextButton.icon(
+                              onPressed: () =>
+                                  setState(() => _reverseToc = !_reverseToc),
+                              icon: const Icon(Icons.swap_vert, size: 18),
+                              label: Text(_reverseToc ? 'Mới nhất' : 'Cũ nhất'),
+                            ),
+                          ],
                         ),
                       ],
                     ),
                   ),
+                  if (_syncError != null)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                      child: Text(
+                        _syncError!,
+                        style: const TextStyle(color: Colors.amber, fontSize: 12),
+                      ),
+                    ),
                   const Divider(height: 1),
                   Expanded(
                     child: displayedChapters.isEmpty
-                        ? const Center(child: Text('Chưa có mục lục chương.'))
+                        ? Center(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  _syncingToc
+                                      ? 'Đang tải mục lục từ nguồn...'
+                                      : 'Chưa có mục lục chương.',
+                                ),
+                                if (!_syncingToc && !book.isPendingMatch) ...[
+                                  const SizedBox(height: 10),
+                                  OutlinedButton.icon(
+                                    onPressed: () => _syncTocFromSource(),
+                                    icon: const Icon(Icons.cloud_download_outlined),
+                                    label: const Text('Tải mục lục từ nguồn'),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          )
                         : ListView.separated(
                             itemCount: displayedChapters.length,
                             separatorBuilder: (_, __) => const Divider(height: 1),
