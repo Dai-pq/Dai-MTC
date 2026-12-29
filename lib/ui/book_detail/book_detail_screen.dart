@@ -151,6 +151,25 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
     await _load();
   }
 
+  Future<void> _toggleNotify() async {
+    final book = _book;
+    if (book == null) return;
+    final next = !book.notifyEnabled;
+    await ref.read(bookRepositoryProvider).toggleNotify(book.id, next);
+    await _load();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            next
+                ? 'Đã bật thông báo khi có chương mới.'
+                : 'Đã tắt thông báo chương mới cho truyện này.',
+          ),
+        ),
+      );
+    }
+  }
+
   void _openPrimaryChapter() {
     if (_chapters.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -227,6 +246,17 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
               pinned: true,
               title: Text(book.title, maxLines: 1, overflow: TextOverflow.ellipsis),
               actions: [
+                IconButton(
+                  tooltip: book.notifyEnabled
+                      ? 'Tắt thông báo chương mới'
+                      : 'Bật thông báo chương mới',
+                  icon: Icon(
+                    book.notifyEnabled
+                        ? Icons.notifications_active
+                        : Icons.notifications_none,
+                  ),
+                  onPressed: _toggleNotify,
+                ),
                 IconButton(
                   tooltip: 'Glossary của truyện',
                   icon: const Icon(Icons.book_outlined),

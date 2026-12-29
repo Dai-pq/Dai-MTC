@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../ui/theme/app_theme.dart';
 import '../../workers/download_queue_worker.dart';
+import '../../workers/notification_service.dart';
 import '../../workers/platform_wakelock_guard.dart';
 import '../../workers/queue_executor.dart';
 import '../parser/source_http_client.dart';
@@ -45,6 +46,19 @@ final sourceHttpClientProvider = Provider<SourceHttpClient>((ref) {
 
 final sourceServiceProvider = Provider<SourceService>((ref) {
   return SourceService(httpClient: ref.watch(sourceHttpClientProvider));
+});
+
+final notificationDriverProvider = Provider<AppNotificationDriver>((ref) {
+  return FlutterLocalNotificationDriver();
+});
+
+final newChapterCheckRunnerProvider = Provider<NewChapterCheckRunner>((ref) {
+  return NewChapterCheckRunner(
+    bookRepo: ref.watch(bookRepositoryProvider),
+    sourceRepoManager: ref.watch(sourceRepoManagerProvider),
+    sourceService: ref.watch(sourceServiceProvider),
+    notificationDriver: ref.watch(notificationDriverProvider),
+  );
 });
 
 final wakelockGuardProvider = Provider<WakelockGuard>((ref) {

@@ -5,10 +5,13 @@ import 'core/storage/app_database.dart';
 import 'core/storage/providers.dart';
 import 'ui/router/app_router.dart';
 import 'ui/theme/app_theme.dart';
+import 'workers/notification_service.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final database = await AppDatabase.openDefault();
+  // Khởi tạo thông báo cục bộ & lịch kiểm tra chương mới không chặn UI.
+  NewChapterBackgroundScheduler.initializeOnStartup(database).catchError((_) {});
   runApp(
     ProviderScope(
       overrides: [appDatabaseProvider.overrideWithValue(database)],

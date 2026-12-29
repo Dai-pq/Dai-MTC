@@ -1,0 +1,247 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:workmanager/workmanager.dart';
+
+import '../core/parser/source_repo_manager.dart';
+import '../core/source/source_service.dart';
+import '../core/storage/app_database.dart';
+import '../core/storage/book_repository.dart';
+import 'new_chapter_checker.dart';
+
+const String kNewChapterTaskUniqueName = 'opennovel_new_chapter_check';
+const String kNewChapterTaskName = 'checkNewChapters';
+const String kAutoCheckSettingKey = 'checker.auto_enabled';
+
+/// Driver trừu tượng cho thông báo cục bộ (Android & Windows), dễ mock trong unit test.
+abstract interface class AppNotificationDriver {
+  Future<void> initialize();
+  Future<void> showNewChapterNotification(NewChapterUpdate update);
+}
+
+class NoopNotificationDriver implements AppNotificationDriver {
+  const NoopNotificationDriver();
+
+  @override
+  Future<void> initialize() async {}
+
+  @override
+  Future<void> showNewChapterNotification(NewChapterUpdate update) async {}
+}
+
+class FlutterLocalNotificationDriver implements AppNotificationDriver {
+  FlutterLocalNotificationDriver({
+    FlutterLocalNotificationsPlugin? plugin,
+  }) : _plugin = plugin ?? FlutterLocalNotificationsPlugin();
+
+  final FlutterLocalNotificationsPlugin _plugin;
+  bool _initialized = false;
+
+  static const String _androidChannelId = 'opennovel_new_chapters';
+  static const String _androidChannelName = 'Chương truyện mới';
+
+  @override
+  Future<void> initialize() async {
+    if (_initialized || kIsWeb) return;
+    try {
+      const settings = InitializationSettings(
+        android: AndroidInitializationSettings('@mipmap/ic_launcher'),
+        windows: WindowsInitializationSettings(
+          appName: 'OpenNovelAI',
+          appUserModelId: 'OpenNovelAI.Desktop.App',
+          guid: 'b7e3c4a1-8c2d-4f5e-9a1b-3c4d5e6f7a8b',
+        ),
+      );
+      await _plugin.initialize(settings: settings);
+      _initialized = true;
+    } catch (_) {
+      // Môi trường test hoặc nền tảng chưa hỗ trợ sẽ bỏ qua an toàn.
+    }
+  }
+
+  @override
+  Future<void> showNewChapterNotification(NewChapterUpdate update) async {
+    if (kIsWeb) return;
+    if (!_initialized) {
+      await initialize();
+    }
+    try {
+      const details = NotificationDetails(
+        android: AndroidNotificationDetails(
+          _androidChannelId,
+          _androidChannelName,
+          channelDescription: 'Thông báo khi truyện theo dõi có chương mới.',
+          importance: Importance.defaultImportance,
+          priority: Priority.defaultPriority,
+        ),
+        windows: WindowsNotificationDetails(),
+      );
+      final body = update.newLatestTitle != null &&
+              update.newLatestTitle!.trim().isNotEmpty
+          ? update.newLatestTitle!.trim()
+          : '+${update.estimatedNewCount} chương mới';
+      await _plugin.show(
+        id: update.bookId.hashCode & 0x7fffffff,
+        title: 'Chương mới: ${update.bookTitle}',
+        body: body,
+        notificationDetails: details,
+        payload: '/book/${update.bookId}',
+      );
+    } catch (_) {
+      // Không làm crash tiến trình nền nếu người dùng từ chối quyền thông báo.
+    }
+  }
+}
+
+/// Điều phối kiểm tra chương mới cho toàn bộ truyện bật `notify_enabled = 1`:
+/// - Chỉ tải nhẹ trang chi tiết/mục lục đầu tiên (`maxTocPages: 1`).
+/// - Lọc thông báo tác giả (`NewChapterChecker.isAuthorNotice`) trước khi báo.
+class NewChapterCheckRunner {
+  NewChapterCheckRunner({
+    required this.bookRepo,
+    required this.sourceRepoManager,
+    required this.sourceService,
+    required this.notificationDriver,
+    DateTime Function()? clock,
+  }) : _clock = clock ?? DateTime.now;
+
+  final BookRepository bookRepo;
+  final SourceRepoManager sourceRepoManager;
+  final SourceService sourceService;
+  final AppNotificationDriver notificationDriver;
+  final DateTime Function() _clock;
+
+  Future<NewChapterCheckReport> runOnce({bool sendNotifications = true}) async {
+    final checker = NewChapterChecker(
+      db: bookRepo.db,
+      clock: _clock,
+      fetcher: (book) async {
+        final sourceId = book.sourceId;
+        final url = book.url;
+        if (sourceId == null || url == null || url.isEmpty) {
+          throw StateError('Truyện chưa gắn nguồn hoặc thiếu URL.');
+        }
+        final source = await sourceRepoManager.getSourceById(sourceId);
+        if (source == null) {
+          throw StateError('Không tìm thấy cấu hình nguồn $sourceId.');
+        }
+        final detail = await sourceService.fetchBookDetailAndToc(
+          source,
+          url,
+          maxTocPages: 1,
+        );
+        return BookDetailSnapshot(
+          latestChapterTitle:
+              detail.chapters.isNotEmpty ? detail.chapters.last.title : null,
+          totalChapters: detail.chapters.isNotEmpty
+              ? (detail.chapters.length > book.totalChapters
+                  ? detail.chapters.length
+                  : book.totalChapters)
+              : book.totalChapters,
+          status: detail.status,
+        );
+      },
+    );
+
+    final report = await checker.checkNotifiableBooks();
+    if (sendNotifications && report.updates.isNotEmpty) {
+      await notificationDriver.initialize();
+      for (final update in report.updates) {
+        await notificationDriver.showNewChapterNotification(update);
+      }
+    }
+    return report;
+  }
+}
+
+/// Top-level callback cho Android WorkManager chạy nền định kỳ (6 giờ/lần).
+@pragma('vm:entry-point')
+void openNovelWorkmanagerDispatcher() {
+  Workmanager().executeTask((taskName, inputData) async {
+    if (taskName != kNewChapterTaskName) return true;
+    AppDatabase? database;
+    try {
+      database = await AppDatabase.openDefault();
+      final runner = NewChapterCheckRunner(
+        bookRepo: BookRepository(database.db),
+        sourceRepoManager: SourceRepoManager(db: database.db),
+        sourceService: SourceService(),
+        notificationDriver: FlutterLocalNotificationDriver(),
+      );
+      await runner.runOnce();
+      return true;
+    } catch (_) {
+      return false;
+    } finally {
+      await database?.close();
+    }
+  });
+}
+
+/// Khởi tạo lịch kiểm tra chương mới theo nền tảng:
+/// - Android: đăng ký `Workmanager` định kỳ 6 giờ (chỉ chạy khi có mạng).
+/// - Windows: kiểm tra nhẹ 1 lần không chặn UI lúc khởi động nếu người dùng bật.
+class NewChapterBackgroundScheduler {
+  static bool _wmInitialized = false;
+
+  static Future<void> initializeOnStartup(AppDatabase database) async {
+    if (kIsWeb) return;
+    final repo = BookRepository(database.db);
+    final enabledRaw = await repo.getSetting(kAutoCheckSettingKey);
+    final enabled = enabledRaw == null ? true : enabledRaw == '1';
+
+    final driver = FlutterLocalNotificationDriver();
+    await driver.initialize();
+
+    if (!enabled) {
+      await cancelPeriodicCheck();
+      return;
+    }
+
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      await schedulePeriodicCheck();
+    } else if (defaultTargetPlatform == TargetPlatform.windows) {
+      // Kiểm tra nền không chặn luồng khởi động UI trên Windows.
+      final runner = NewChapterCheckRunner(
+        bookRepo: repo,
+        sourceRepoManager: SourceRepoManager(db: database.db),
+        sourceService: SourceService(),
+        notificationDriver: driver,
+      );
+      runner.runOnce().catchError(
+            (_) => const NewChapterCheckReport(
+              checkedCount: 0,
+              updates: [],
+              errorsByBookId: {},
+            ),
+          );
+    }
+  }
+
+  static Future<void> schedulePeriodicCheck({
+    Duration frequency = const Duration(hours: 6),
+  }) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      if (!_wmInitialized) {
+        await Workmanager().initialize(openNovelWorkmanagerDispatcher);
+        _wmInitialized = true;
+      }
+      await Workmanager().registerPeriodicTask(
+        kNewChapterTaskUniqueName,
+        kNewChapterTaskName,
+        frequency: frequency,
+        constraints: Constraints(networkType: NetworkType.connected),
+        existingWorkPolicy: ExistingPeriodicWorkPolicy.keep,
+      );
+    } catch (_) {
+      // Bỏ qua trong môi trường test không có plugin WorkManager.
+    }
+  }
+
+  static Future<void> cancelPeriodicCheck() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      await Workmanager().cancelByUniqueName(kNewChapterTaskUniqueName);
+    } catch (_) {}
+  }
+}

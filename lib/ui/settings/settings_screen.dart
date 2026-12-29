@@ -4,13 +4,80 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/ai/translation_engine.dart';
 import '../../core/storage/providers.dart';
+import '../../workers/notification_service.dart';
 
 /// Màn hình Cài Đặt & Cấu hình AI (Tab 4).
-class SettingsScreen extends ConsumerWidget {
+class SettingsScreen extends ConsumerStatefulWidget {
   const SettingsScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends ConsumerState<SettingsScreen> {
+  bool _autoCheckEnabled = true;
+  bool _checkingNow = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadAutoCheck();
+  }
+
+  Future<void> _loadAutoCheck() async {
+    try {
+      final raw = await ref
+          .read(bookRepositoryProvider)
+          .getSetting(kAutoCheckSettingKey);
+      if (!mounted) return;
+      setState(() => _autoCheckEnabled = raw == null ? true : raw == '1');
+    } catch (_) {}
+  }
+
+  Future<void> _toggleAutoCheck(bool value) async {
+    setState(() => _autoCheckEnabled = value);
+    try {
+      await ref
+          .read(bookRepositoryProvider)
+          .setSetting(kAutoCheckSettingKey, value ? '1' : '0');
+      if (value) {
+        await NewChapterBackgroundScheduler.schedulePeriodicCheck();
+      } else {
+        await NewChapterBackgroundScheduler.cancelPeriodicCheck();
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _checkNewChaptersNow() async {
+    if (_checkingNow) return;
+    setState(() => _checkingNow = true);
+    try {
+      final report = await ref.read(newChapterCheckRunnerProvider).runOnce();
+      if (!mounted) return;
+      final errSuffix = report.errorsByBookId.isNotEmpty
+          ? ' (${report.errorsByBookId.length} lỗi)'
+          : '';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Đã kiểm tra ${report.checkedCount} truyện theo dõi: '
+            '${report.updates.length} truyện có chương mới$errSuffix.',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Lỗi kiểm tra chương mới: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _checkingNow = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final configAsync = ref.watch(savedAiConfigProvider);
 
     return Scaffold(
@@ -64,6 +131,31 @@ class SettingsScreen extends ConsumerWidget {
             ),
             trailing: const Icon(Icons.chevron_right),
             onTap: () => context.push('/queue'),
+          ),
+          const Divider(height: 1),
+          SwitchListTile(
+            secondary: const Icon(Icons.notifications_active_outlined),
+            title: const Text('Tự động kiểm tra chương mới'),
+            subtitle: const Text(
+              'Android: 6 giờ/lần khi có mạng • Windows: khi mở ứng dụng',
+            ),
+            value: _autoCheckEnabled,
+            onChanged: _toggleAutoCheck,
+          ),
+          ListTile(
+            leading: const Icon(Icons.sync),
+            title: const Text('Kiểm tra chương mới ngay'),
+            subtitle: const Text(
+              'Kiểm tra các truyện đã bật biểu tượng chuông trong Chi tiết truyện',
+            ),
+            trailing: _checkingNow
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.chevron_right),
+            onTap: _checkingNow ? null : _checkNewChaptersNow,
           ),
           const Divider(height: 1),
           ListTile(
