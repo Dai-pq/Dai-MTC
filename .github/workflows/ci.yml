@@ -14,23 +14,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Check Flutter project exists
-        id: check_pubspec
-        run: |
-          if [ -f pubspec.yaml ]; then echo "exists=true" >> $GITHUB_OUTPUT; else echo "exists=false" >> $GITHUB_OUTPUT; fi
       - uses: subosito/flutter-action@v2
-        if: steps.check_pubspec.outputs.exists == 'true'
         with:
           channel: stable
           cache: true
       - name: Install dependencies
-        if: steps.check_pubspec.outputs.exists == 'true'
         run: flutter pub get
       - name: Static analysis
-        if: steps.check_pubspec.outputs.exists == 'true'
         run: flutter analyze
       - name: Run tests
-        if: steps.check_pubspec.outputs.exists == 'true'
         run: flutter test --reporter compact
 
   build_android:
@@ -48,10 +40,22 @@ jobs:
         with:
           channel: stable
           cache: true
-      - name: Ensure Android platform scaffold
+      - name: Ensure gradlew executable
+        run: chmod +x android/gradlew
+      - name: Configure optional release keystore from GitHub Secrets
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ ! -d android ]; then
-            flutter create --platforms=android --org com.opennovelai --project-name open_novel_ai .
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
+            echo "$KEYSTORE_B64" | base64 --decode > android/app/release-keystore.jks
+            printf 'storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=release-keystore.jks\n' \
+              "$KEYSTORE_PASS" "$KEY_PASS" "$KEY_ALIAS" > android/key.properties
+            echo "Release keystore configured."
+          else
+            echo "No release keystore secrets configured; falling back to debug signing."
           fi
       - run: flutter pub get
       - run: flutter build apk --release
@@ -71,12 +75,6 @@ jobs:
         with:
           channel: stable
           cache: true
-      - name: Ensure Windows platform scaffold
-        shell: pwsh
-        run: |
-          if (-not (Test-Path windows)) {
-            flutter create --platforms=windows --org com.opennovelai --project-name open_novel_ai .
-          }
       - run: flutter pub get
       - run: flutter build windows --release
       - uses: actions/upload-artifact@v4
