@@ -167,5 +167,9 @@ void main() {
     expect(updated?.sourceId, 'src_vn_search');
     expect(updated?.url, 'https://vn-fixture.invalid/truyen-mau/');
     expect(updated?.lastReadChapterIdx, 120);
+
+    // Xóa widget tree & cho hết timer SnackBar để không còn pending timer.
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 5));
   });
 }
