@@ -106,26 +106,90 @@ class ReaderSettings {
 }
 
 class ReaderSettingsNotifier extends StateNotifier<ReaderSettings> {
-  ReaderSettingsNotifier() : super(const ReaderSettings());
+  ReaderSettingsNotifier([this._repo]) : super(const ReaderSettings()) {
+    if (_repo != null) {
+      _restore();
+    }
+  }
 
-  void setFontSize(double size) =>
-      state = state.copyWith(fontSize: size.clamp(12.0, 32.0));
+  final BookRepository? _repo;
 
-  void setLineHeight(double height) =>
-      state = state.copyWith(lineHeight: height.clamp(1.2, 2.4));
+  static const _kFontSize = 'reader.font_size';
+  static const _kLineHeight = 'reader.line_height';
+  static const _kColorThemeId = 'reader.color_theme_id';
+  static const _kFontFamily = 'reader.font_family';
+  static const _kIsPagedMode = 'reader.is_paged_mode';
 
-  void setColorTheme(int id) => state = state.copyWith(colorThemeId: id);
+  Future<void> _restore() async {
+    final repo = _repo;
+    if (repo == null) return;
+    try {
+      final map = await repo.getAllSettings();
+      if (map.isEmpty || !mounted) return;
+      final fontSize = double.tryParse(map[_kFontSize] ?? '');
+      final lineHeight = double.tryParse(map[_kLineHeight] ?? '');
+      final colorThemeId = int.tryParse(map[_kColorThemeId] ?? '');
+      final fontFamily = map[_kFontFamily];
+      final isPaged = map[_kIsPagedMode];
+
+      state = state.copyWith(
+        fontSize: fontSize?.clamp(12.0, 32.0),
+        lineHeight: lineHeight?.clamp(1.2, 2.4),
+        colorThemeId: colorThemeId,
+        fontFamily: (fontFamily != null &&
+                ReaderFonts.openVietnameseFonts.contains(fontFamily))
+            ? fontFamily
+            : null,
+        isPagedMode: isPaged == null ? null : isPaged == '1',
+      );
+    } catch (_) {
+      // Bỏ qua lỗi đọc cài đặt nếu DB chưa sẵn sàng hoặc đã đóng trong test.
+    }
+  }
+
+  void _persist(String key, String value) {
+    final repo = _repo;
+    if (repo == null) return;
+    repo.setSetting(key, value).catchError((_) {});
+  }
+
+  void setFontSize(double size) {
+    final clamped = size.clamp(12.0, 32.0);
+    state = state.copyWith(fontSize: clamped);
+    _persist(_kFontSize, clamped.toStringAsFixed(1));
+  }
+
+  void setLineHeight(double height) {
+    final clamped = height.clamp(1.2, 2.4);
+    state = state.copyWith(lineHeight: clamped);
+    _persist(_kLineHeight, clamped.toStringAsFixed(2));
+  }
+
+  void setColorTheme(int id) {
+    state = state.copyWith(colorThemeId: id);
+    _persist(_kColorThemeId, '$id');
+  }
 
   void setFontFamily(String family) {
     if (ReaderFonts.openVietnameseFonts.contains(family)) {
       state = state.copyWith(fontFamily: family);
+      _persist(_kFontFamily, family);
     }
   }
 
-  void setPagedMode(bool paged) => state = state.copyWith(isPagedMode: paged);
+  void setPagedMode(bool paged) {
+    state = state.copyWith(isPagedMode: paged);
+    _persist(_kIsPagedMode, paged ? '1' : '0');
+  }
 }
 
 final readerSettingsProvider =
-    StateNotifierProvider<ReaderSettingsNotifier, ReaderSettings>(
-  (ref) => ReaderSettingsNotifier(),
-);
+    StateNotifierProvider<ReaderSettingsNotifier, ReaderSettings>((ref) {
+  BookRepository? repo;
+  try {
+    repo = ref.watch(bookRepositoryProvider);
+  } catch (_) {
+    repo = null;
+  }
+  return ReaderSettingsNotifier(repo);
+});

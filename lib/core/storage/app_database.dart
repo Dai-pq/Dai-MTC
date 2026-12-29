@@ -4,13 +4,13 @@ import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart' as sqflite;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
-/// SQLite Schema v1 theo SPEC.md & PLAN_REVIEW.md (đóng các P0-2, P0-3, P0-5).
+/// SQLite Schema v2 theo SPEC.md & REVIEW_AND_NEXT_PLAN.md (đóng các P0-2, P0-3, P0-5, P1-8).
 class AppDatabase {
   AppDatabase._(this.db);
 
   final Database db;
 
-  static const int schemaVersion = 1;
+  static const int schemaVersion = 2;
 
   static Future<AppDatabase> openDefault() async {
     if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
@@ -27,6 +27,7 @@ class AppDatabase {
         await db.execute('PRAGMA foreign_keys = ON;');
       },
       onCreate: _onCreate,
+      onUpgrade: _onUpgrade,
     );
     return AppDatabase._(db);
   }
@@ -42,6 +43,7 @@ class AppDatabase {
           await db.execute('PRAGMA foreign_keys = ON;');
         },
         onCreate: _onCreate,
+        onUpgrade: _onUpgrade,
       ),
     );
     return AppDatabase._(db);
@@ -58,9 +60,30 @@ class AppDatabase {
           await db.execute('PRAGMA foreign_keys = ON;');
         },
         onCreate: _onCreate,
+        onUpgrade: _onUpgrade,
       ),
     );
     return AppDatabase._(db);
+  }
+
+  static Future<void> _onUpgrade(
+    Database db,
+    int oldVersion,
+    int newVersion,
+  ) async {
+    if (oldVersion < 2) {
+      await _createAppSettingsTable(db);
+    }
+  }
+
+  static Future<void> _createAppSettingsTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS app_settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+    ''');
   }
 
   static Future<void> _onCreate(Database db, int version) async {
@@ -248,6 +271,8 @@ class AppDatabase {
         PRIMARY KEY(source_id, section)
       );
     ''');
+
+    await _createAppSettingsTable(db);
   }
 
   Future<void> close() => db.close();

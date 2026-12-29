@@ -174,6 +174,35 @@ class ChapterContentRecord {
       (translatedParagraphs != null && translatedParagraphs!.isNotEmpty)
           ? translatedParagraphs!.join('\n\n')
           : rawText;
+
+  bool get hasTranslation =>
+      translatedParagraphs != null && translatedParagraphs!.isNotEmpty;
+}
+
+class ReadingProgressRecord {
+  const ReadingProgressRecord({
+    required this.bookId,
+    this.chapterId,
+    this.scrollPercent = 0.0,
+    this.scrollOffset = 0.0,
+    this.updatedAt = 0,
+  });
+
+  final String bookId;
+  final String? chapterId;
+  final double scrollPercent;
+  final double scrollOffset;
+  final int updatedAt;
+
+  factory ReadingProgressRecord.fromMap(Map<String, Object?> map) {
+    return ReadingProgressRecord(
+      bookId: map['book_id']! as String,
+      chapterId: map['chapter_id'] as String?,
+      scrollPercent: ((map['scroll_percent'] as num?) ?? 0.0).toDouble(),
+      scrollOffset: ((map['scroll_offset'] as num?) ?? 0.0).toDouble(),
+      updatedAt: (map['updated_at'] as int?) ?? 0,
+    );
+  }
 }
 
 class BookRepository {
@@ -412,6 +441,59 @@ class BookRepository {
       translatedTitle: translatedTitle,
       translatedParagraphs: translatedParagraphs,
     );
+  }
+
+  Future<ReadingProgressRecord?> getReadingProgress(String bookId) async {
+    final rows = await db.query(
+      'reading_progress',
+      where: 'book_id = ?',
+      whereArgs: [bookId],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return ReadingProgressRecord.fromMap(rows.first);
+  }
+
+  static final _forbiddenSettingKey = RegExp(
+    r'(api.?key|secret|password|token)',
+    caseSensitive: false,
+  );
+
+  /// Lưu cài đặt UI không nhạy cảm vào `app_settings` (chặn tuyệt đối API key / secret).
+  Future<void> setSetting(String key, String value) async {
+    if (_forbiddenSettingKey.hasMatch(key)) {
+      throw ArgumentError(
+        'Không được phép lưu dữ liệu nhạy cảm ("$key") vào SQLite app_settings.',
+      );
+    }
+    await db.insert(
+      'app_settings',
+      {
+        'key': key,
+        'value': value,
+        'updated_at': DateTime.now().millisecondsSinceEpoch,
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<String?> getSetting(String key) async {
+    final rows = await db.query(
+      'app_settings',
+      columns: ['value'],
+      where: 'key = ?',
+      whereArgs: [key],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return rows.first['value'] as String?;
+  }
+
+  Future<Map<String, String>> getAllSettings() async {
+    final rows = await db.query('app_settings');
+    return {
+      for (final r in rows) r['key']! as String: r['value']! as String,
+    };
   }
 
   Future<void> saveReadingProgress({

@@ -33,12 +33,15 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   late String _activeChapterId;
   List<ChapterRecord> _chapters = const [];
   ChapterContentRecord? _content;
+  BookRepository? _repo;
   String _renderedText = '';
   String _sourceLang = 'zh';
   String? _fetchError;
+  bool _showOriginal = false;
   bool _loading = true;
   bool _translating = false;
   double _progress = 0.0;
+  DateTime _lastProgressSavedAt = DateTime.fromMillisecondsSinceEpoch(0);
 
   @override
   void initState() {
@@ -50,6 +53,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
 
   @override
   void dispose() {
+    _persistCurrentScroll(force: true);
     _scrollController.dispose();
     super.dispose();
   }
@@ -61,7 +65,51 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     final pct = (_scrollController.offset / max).clamp(0.0, 1.0);
     if ((pct - _progress).abs() >= 0.02) {
       setState(() => _progress = pct);
+      _persistCurrentScroll();
     }
+  }
+
+  void _persistCurrentScroll({bool force = false}) {
+    final content = _content;
+    final repo = _repo;
+    if (content == null || repo == null || !_scrollController.hasClients) return;
+    final now = DateTime.now();
+    if (!force && now.difference(_lastProgressSavedAt).inSeconds < 2) return;
+    _lastProgressSavedAt = now;
+    final offset = _scrollController.offset;
+    final max = _scrollController.position.maxScrollExtent;
+    final pct = max > 0 ? (offset / max).clamp(0.0, 1.0) : 0.0;
+    repo
+        .saveReadingProgress(
+          bookId: widget.bookId,
+          chapterId: content.chapter.id,
+          chapterIdx: content.chapter.idx,
+          scrollPercent: pct,
+          scrollOffset: offset,
+        )
+        .catchError((_) {});
+  }
+
+  Future<void> _toggleOriginalMode() async {
+    final content = _content;
+    if (content == null || !content.hasTranslation) return;
+    final nextShowOriginal = !_showOriginal;
+    final sourceText =
+        nextShowOriginal ? content.rawText : content.displayText;
+    final repo = ref.read(bookRepositoryProvider);
+    _repo = repo;
+    final rendered = nextShowOriginal
+        ? sourceText
+        : await repo.getRenderedChapterText(
+            chapterId: content.chapter.id,
+            sourceText: sourceText,
+            bookId: widget.bookId,
+          );
+    if (!mounted) return;
+    setState(() {
+      _showOriginal = nextShowOriginal;
+      _renderedText = rendered;
+    });
   }
 
   Future<void> _loadChapter(
@@ -73,6 +121,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       _fetchError = null;
     });
     final repo = ref.read(bookRepositoryProvider);
+    _repo = repo;
     final chapters = await repo.listChapters(widget.bookId);
     final book = await repo.getBook(widget.bookId);
     var content = await repo.getChapterContent(chapterId);
@@ -104,18 +153,32 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       }
     }
 
+    final savedProgress = await repo.getReadingProgress(widget.bookId);
+    final restoreOffset =
+        (savedProgress != null && savedProgress.chapterId == chapterId)
+            ? savedProgress.scrollOffset
+            : 0.0;
+
     var rendered = '';
     if (content != null) {
-      rendered = await repo.getRenderedChapterText(
-        chapterId: content.chapter.id,
-        sourceText: content.displayText,
-        bookId: widget.bookId,
-      );
+      final baseText =
+          (_showOriginal && content.hasTranslation)
+              ? content.rawText
+              : content.displayText;
+      rendered = (_showOriginal && content.hasTranslation)
+          ? baseText
+          : await repo.getRenderedChapterText(
+              chapterId: content.chapter.id,
+              sourceText: baseText,
+              bookId: widget.bookId,
+            );
       await repo.saveReadingProgress(
         bookId: widget.bookId,
         chapterId: content.chapter.id,
         chapterIdx: content.chapter.idx,
-        scrollPercent: 0.0,
+        scrollPercent:
+            savedProgress?.chapterId == chapterId ? savedProgress!.scrollPercent : 0.0,
+        scrollOffset: restoreOffset,
       );
       ref.invalidate(historyBooksProvider);
     }
@@ -128,12 +191,16 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       _renderedText = rendered;
       _sourceLang = sourceLang;
       _fetchError = fetchError;
-      _progress = 0.0;
+      _progress =
+          savedProgress?.chapterId == chapterId ? savedProgress!.scrollPercent : 0.0;
       _loading = false;
     });
-    if (_scrollController.hasClients) {
-      _scrollController.jumpTo(0);
-    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scrollController.hasClients) return;
+      final max = _scrollController.position.maxScrollExtent;
+      final target = restoreOffset > 0 ? restoreOffset.clamp(0.0, max) : 0.0;
+      _scrollController.jumpTo(target);
+    });
   }
 
   int get _currentIndex =>
@@ -163,6 +230,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     setState(() => _translating = true);
     try {
       final repo = ref.read(bookRepositoryProvider);
+    _repo = repo;
       final glossary = await repo.listGlossaryTerms(widget.bookId);
       final preset = AiProviderPreset.onboardingPresets.firstWhere(
         (p) => p.kind == aiConfig.providerKind,
@@ -288,6 +356,22 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                     percentText,
                     style: TextStyle(color: theme.muted, fontSize: 12),
                   ),
+                  if (_content?.hasTranslation == true)
+                    TextButton(
+                      onPressed: _toggleOriginalMode,
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size(44, 32),
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                      ),
+                      child: Text(
+                        _showOriginal ? 'Gốc' : 'Dịch',
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.primary,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
                   if (_translating)
                     const Padding(
                       padding: EdgeInsets.symmetric(horizontal: 10),
