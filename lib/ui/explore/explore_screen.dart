@@ -3,15 +3,16 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/parser/source_repo_manager.dart';
+import '../../core/source/source_service.dart';
 import '../../core/storage/book_repository.dart';
 import '../../core/storage/providers.dart';
 
 /// Màn hình Khám Phá (Tab 2): chỉ hiển thị metadata từ `explore_cache` (6–24h TTL),
-/// tiêu tốn 0 token AI khi mở ứng dụng (P0-1).
+/// tiêu tốn 0 token AI khi mở ứng dụng (P0-1). Người dùng kéo xuống hoặc bấm Đồng bộ để làm mới.
 class ExploreScreen extends ConsumerWidget {
   const ExploreScreen({super.key});
 
-  Future<void> _openBook(
+  static Future<void> openExploreBook(
     BuildContext context,
     WidgetRef ref,
     ExploreBookItem item,
@@ -49,6 +50,11 @@ class ExploreScreen extends ConsumerWidget {
       appBar: AppBar(
         title: const Text('Khám Phá'),
         actions: [
+          IconButton(
+            tooltip: 'Tìm kiếm truyện',
+            icon: const Icon(Icons.search),
+            onPressed: () => context.push('/search'),
+          ),
           IconButton(
             tooltip: 'Quản lý kho nguồn',
             icon: const Icon(Icons.extension_outlined),
@@ -101,7 +107,7 @@ class ExploreScreen extends ConsumerWidget {
             activeSource: activeSource,
             onSelectSource: (id) =>
                 ref.read(selectedExploreSourceIdProvider.notifier).state = id,
-            onTapBook: (item) => _openBook(context, ref, item),
+            onTapBook: (item) => openExploreBook(context, ref, item),
           );
         },
       ),
@@ -109,7 +115,7 @@ class ExploreScreen extends ConsumerWidget {
   }
 }
 
-class _ExploreSourceBody extends ConsumerWidget {
+class _ExploreSourceBody extends ConsumerStatefulWidget {
   const _ExploreSourceBody({
     required this.sources,
     required this.activeSource,
@@ -123,75 +129,166 @@ class _ExploreSourceBody extends ConsumerWidget {
   final ValueChanged<ExploreBookItem> onTapBook;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_ExploreSourceBody> createState() => _ExploreSourceBodyState();
+}
+
+class _ExploreSourceBodyState extends ConsumerState<_ExploreSourceBody> {
+  bool _refreshing = false;
+  int _reloadTick = 0;
+
+  Future<void> _refreshExplore() async {
+    if (_refreshing) return;
+    setState(() => _refreshing = true);
+    try {
+      final manager = ref.read(sourceRepoManagerProvider);
+      final service = ref.read(sourceServiceProvider);
+      final featured = await service.refreshExploreSection(
+        repoManager: manager,
+        source: widget.activeSource,
+        section: 'featured',
+      );
+      final latest = await service.refreshExploreSection(
+        repoManager: manager,
+        source: widget.activeSource,
+        section: 'latest',
+      );
+      if (mounted) {
+        setState(() => _reloadTick++);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Đã đồng bộ ${featured.length} đề cử, ${latest.length} mới cập nhật (0 token AI).',
+            ),
+          ),
+        );
+      }
+    } on CloudflareBlockedException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.message)),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Lỗi đồng bộ Khám Phá: $e')),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _refreshing = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final manager = ref.watch(sourceRepoManagerProvider);
 
     return FutureBuilder<List<ExploreCacheEntry?>>(
+      key: ValueKey('${widget.activeSource.id}_$_reloadTick'),
       future: Future.wait([
-        manager.getExploreSection(sourceId: activeSource.id, section: 'featured'),
-        manager.getExploreSection(sourceId: activeSource.id, section: 'latest'),
+        manager.getExploreSection(
+          sourceId: widget.activeSource.id,
+          section: 'featured',
+        ),
+        manager.getExploreSection(
+          sourceId: widget.activeSource.id,
+          section: 'latest',
+        ),
       ]),
       builder: (context, snapshot) {
         final featured = snapshot.data?[0]?.items ?? const <ExploreBookItem>[];
         final latest = snapshot.data?[1]?.items ?? const <ExploreBookItem>[];
 
-        return ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            Row(
-              children: [
-                const Text('Nguồn:', style: TextStyle(fontWeight: FontWeight.w600)),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: DropdownButton<String>(
-                    isExpanded: true,
-                    value: activeSource.id,
-                    items: sources
-                        .map(
-                          (s) => DropdownMenuItem(
-                            value: s.id,
-                            child: Text('${s.name} (${s.lang.toUpperCase()})'),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: (v) {
-                      if (v != null) onSelectSource(v);
-                    },
+        return RefreshIndicator(
+          onRefresh: _refreshExplore,
+          child: ListView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: const EdgeInsets.all(16),
+            children: [
+              Row(
+                children: [
+                  const Text(
+                    'Nguồn:',
+                    style: TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: DropdownButton<String>(
+                      isExpanded: true,
+                      value: widget.activeSource.id,
+                      items: widget.sources
+                          .map(
+                            (s) => DropdownMenuItem(
+                              value: s.id,
+                              child: Text('${s.name} (${s.lang.toUpperCase()})'),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: (v) {
+                        if (v != null) widget.onSelectSource(v);
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  if (_refreshing)
+                    const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  else
+                    IconButton(
+                      tooltip: 'Đồng bộ metadata',
+                      icon: const Icon(Icons.refresh),
+                      onPressed: _refreshExplore,
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              _SectionHeader(title: 'Đề cử', count: featured.length),
+              if (featured.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Chưa có cache đề cử cho nguồn này (chỉ tải metadata khi đồng bộ).',
+                      ),
+                      const SizedBox(height: 8),
+                      OutlinedButton.icon(
+                        onPressed: _refreshing ? null : _refreshExplore,
+                        icon: const Icon(Icons.sync, size: 18),
+                        label: const Text('Đồng bộ ngay'),
+                      ),
+                    ],
+                  ),
+                )
+              else
+                ...featured.map(
+                  (item) => _ExploreBookTile(
+                    item: item,
+                    onTap: () => widget.onTapBook(item),
                   ),
                 ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            _SectionHeader(title: 'Đề cử', count: featured.length),
-            if (featured.isEmpty)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 12),
-                child: Text(
-                  'Chưa có cache đề cử cho nguồn này (chỉ tải metadata khi đồng bộ).',
+              const SizedBox(height: 16),
+              _SectionHeader(title: 'Mới cập nhật', count: latest.length),
+              if (latest.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 12),
+                  child: Text('Chưa có cache mục Mới cập nhật.'),
+                )
+              else
+                ...latest.map(
+                  (item) => _ExploreBookTile(
+                    item: item,
+                    onTap: () => widget.onTapBook(item),
+                  ),
                 ),
-              )
-            else
-              ...featured.map(
-                (item) => _ExploreBookTile(
-                  item: item,
-                  onTap: () => onTapBook(item),
-                ),
-              ),
-            const SizedBox(height: 16),
-            _SectionHeader(title: 'Mới cập nhật', count: latest.length),
-            if (latest.isEmpty)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 12),
-                child: Text('Chưa có cache mục Mới cập nhật.'),
-              )
-            else
-              ...latest.map(
-                (item) => _ExploreBookTile(
-                  item: item,
-                  onTap: () => onTapBook(item),
-                ),
-              ),
-          ],
+            ],
+          ),
         );
       },
     );
