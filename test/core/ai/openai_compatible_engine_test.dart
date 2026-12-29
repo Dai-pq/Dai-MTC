@@ -110,4 +110,52 @@ void main() {
       expect(e.message, isNot(contains('sk-super-secret-value-999')));
     }
   });
+
+  test('parses Google Gemini JSON array error payload without leaking API key', () async {
+    String? capturedAuth;
+    final adapter = _MockAiAdapter((options) async {
+      capturedAuth = options.headers['Authorization']?.toString();
+      return ResponseBody.fromBytes(
+        utf8.encode(
+          jsonEncode([
+            {
+              'error': {
+                'code': 400,
+                'message': 'Please pass a valid API key',
+                'status': 'INVALID_ARGUMENT',
+              },
+            },
+          ]),
+        ),
+        400,
+        headers: {
+          Headers.contentTypeHeader: ['application/json'],
+        },
+      );
+    });
+
+    final dio = Dio()..httpClientAdapter = adapter;
+    final geminiPreset = AiProviderPreset.onboardingPresets.first;
+    final engine = OpenAiCompatibleEngine(
+      preset: geminiPreset,
+      apiKey: '  AIzaSyTestSecretKey123456\n ',
+      dio: dio,
+    );
+
+    try {
+      await engine.translate(
+        const TranslationRequest(
+          rawTitle: 'Test',
+          paragraphs: ['测试'],
+          sourceLang: 'zh',
+        ),
+      );
+      fail('Expected AiEngineException');
+    } on AiEngineException catch (e) {
+      expect(capturedAuth, 'Bearer AIzaSyTestSecretKey123456');
+      expect(e.statusCode, 400);
+      expect(e.message, contains('Please pass a valid API key'));
+      expect(e.message, isNot(contains('AIzaSyTestSecretKey123456')));
+    }
+  });
 }

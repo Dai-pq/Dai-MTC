@@ -286,8 +286,13 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       await _loadChapter(content.chapter.id);
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Dịch AI thất bại: $e')),
+        final messenger = ScaffoldMessenger.of(context);
+        messenger.clearSnackBars();
+        messenger.showSnackBar(
+          SnackBar(
+            duration: const Duration(seconds: 6),
+            content: Text('Dịch AI thất bại: $e'),
+          ),
         );
       }
     } finally {

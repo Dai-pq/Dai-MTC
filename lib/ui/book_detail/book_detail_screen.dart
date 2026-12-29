@@ -186,7 +186,7 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
     }
   }
 
-  void _openPrimaryChapter() {
+  Future<void> _openPrimaryChapter() async {
     if (_chapters.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Chưa có danh sách chương để đọc.')),
@@ -198,7 +198,8 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
       (c) => c.idx == lastIdx,
       orElse: () => _chapters.first,
     );
-    context.push('/reader/${widget.bookId}/${target.id}');
+    await context.push('/reader/${widget.bookId}/${target.id}');
+    if (mounted) await _load();
   }
 
   Future<void> _enqueueBatch(String action) async {
@@ -218,12 +219,15 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
         limit: 20,
       );
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
+      final router = GoRouter.of(context);
+      final messenger = ScaffoldMessenger.of(context);
+      messenger.clearSnackBars();
+      messenger.showSnackBar(
         SnackBar(
           content: Text('Đã tạo phiên hàng đợi $sessionId.'),
           action: SnackBarAction(
             label: 'Mở hàng đợi',
-            onPressed: () => context.push('/queue'),
+            onPressed: () => router.push('/queue'),
           ),
         ),
       );
@@ -490,8 +494,11 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
                                   size: 16,
                                   color: Colors.grey,
                                 ),
-                                onTap: () => context
-                                    .push('/reader/${book.id}/${ch.id}'),
+                                onTap: () async {
+                                  await context
+                                      .push('/reader/${book.id}/${ch.id}');
+                                  if (mounted) await _load();
+                                },
                               );
                             },
                           ),

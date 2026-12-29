@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/ai/openai_compatible_engine.dart';
 import '../../core/ai/translation_engine.dart';
 import '../../core/storage/providers.dart';
 
@@ -22,6 +23,8 @@ class _AiOnboardingScreenState extends ConsumerState<AiOnboardingScreen> {
   final _baseUrlCtrl = TextEditingController();
   bool _obscureKey = true;
   bool _saving = false;
+  bool _testing = false;
+  String? _testMessage;
 
   @override
   void initState() {
@@ -57,6 +60,35 @@ class _AiOnboardingScreenState extends ConsumerState<AiOnboardingScreen> {
       _modelCtrl.text = cfg.model;
       _baseUrlCtrl.text = cfg.baseUrl;
     });
+  }
+
+  Future<void> _testConnection() async {
+    if (_testing) return;
+    setState(() {
+      _testing = true;
+      _testMessage = null;
+    });
+    try {
+      final engine = OpenAiCompatibleEngine(
+        preset: _selected,
+        apiKey: _apiKeyCtrl.text,
+        baseUrlOverride: _baseUrlCtrl.text,
+        modelOverride: _modelCtrl.text,
+      );
+      final ok = await engine.testConnection();
+      if (!mounted) return;
+      setState(() {
+        _testMessage = ok
+            ? 'Kết nối ${_selected.displayName} thành công!'
+            : 'Phản hồi rỗng từ mô hình.';
+      });
+    } catch (e) {
+      if (mounted) {
+        setState(() => _testMessage = 'Kiểm tra thất bại: $e');
+      }
+    } finally {
+      if (mounted) setState(() => _testing = false);
+    }
   }
 
   Future<void> _save() async {
@@ -156,11 +188,43 @@ class _AiOnboardingScreenState extends ConsumerState<AiOnboardingScreen> {
               border: OutlineInputBorder(),
             ),
           ),
-          const SizedBox(height: 20),
-          FilledButton.icon(
-            onPressed: _saving ? null : _save,
-            icon: const Icon(Icons.lock_outline),
-            label: const Text('Lưu cấu hình AI'),
+          const SizedBox(height: 16),
+          if (_testMessage != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Text(
+                _testMessage!,
+                style: TextStyle(
+                  color: _testMessage!.contains('thành công')
+                      ? Colors.green.shade300
+                      : Colors.amber.shade300,
+                ),
+              ),
+            ),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: (_saving || _testing) ? null : _testConnection,
+                  icon: _testing
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.network_check),
+                  label: const Text('Kiểm tra kết nối'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: FilledButton.icon(
+                  onPressed: (_saving || _testing) ? null : _save,
+                  icon: const Icon(Icons.lock_outline),
+                  label: const Text('Lưu cấu hình AI'),
+                ),
+              ),
+            ],
           ),
         ],
       ),

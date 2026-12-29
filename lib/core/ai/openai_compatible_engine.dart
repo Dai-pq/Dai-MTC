@@ -55,15 +55,58 @@ class OpenAiCompatibleEngine implements TranslationEngine {
     final headers = <String, String>{
       'Content-Type': 'application/json',
     };
-    if (apiKey.trim().isNotEmpty) {
-      headers['Authorization'] = 'Bearer ${apiKey.trim()}';
+    final sanitizedKey = apiKey.replaceAll(RegExp(r'\s+'), '');
+    if (sanitizedKey.isNotEmpty) {
+      headers['Authorization'] = 'Bearer $sanitizedKey';
     }
     return headers;
   }
 
+  /// Trích xuất thông điệp lỗi từ cả chuẩn OpenAI (`{"error": {"message": ...}}`)
+  /// lẫn chuẩn Google Gemini OpenAI-compatible (`[{"error": {"message": ...}}]`),
+  /// đồng thời đảm bảo không bao giờ lộ API key trong chuỗi trả về.
+  String _extractErrorMessage(dynamic rawBody, int statusCode) {
+    Map<String, dynamic>? errorMap;
+    if (rawBody is Map) {
+      final err = rawBody['error'];
+      if (err is Map) {
+        errorMap = err.map((k, v) => MapEntry(k.toString(), v));
+      } else if (rawBody['message'] != null) {
+        errorMap = rawBody.map((k, v) => MapEntry(k.toString(), v));
+      }
+    } else if (rawBody is List && rawBody.isNotEmpty) {
+      final first = rawBody.first;
+      if (first is Map) {
+        final err = first['error'];
+        if (err is Map) {
+          errorMap = err.map((k, v) => MapEntry(k.toString(), v));
+        } else if (first['message'] != null) {
+          errorMap = first.map((k, v) => MapEntry(k.toString(), v));
+        }
+      }
+    }
+    final rawMsg = errorMap?['message']?.toString().trim();
+    if (rawMsg != null && rawMsg.isNotEmpty) {
+      return _redactSecret(rawMsg);
+    }
+    return 'HTTP $statusCode';
+  }
+
+  String _redactSecret(String text) {
+    var out = text;
+    final cleanKey = apiKey.replaceAll(RegExp(r'\s+'), '');
+    if (cleanKey.isNotEmpty) {
+      out = out.replaceAll(cleanKey, '[REDACTED]');
+    }
+    out = out.replaceAll(RegExp(r'Bearer\s+\S+'), 'Bearer [REDACTED]');
+    out = out.replaceAll(RegExp(r'AIza[0-9A-Za-z_\-]{10,}'), '[REDACTED]');
+    return out;
+  }
+
   @override
   Future<TranslationResult> translate(TranslationRequest request) async {
-    if (requiresApiKey && apiKey.trim().isEmpty) {
+    final sanitizedKey = apiKey.replaceAll(RegExp(r'\s+'), '');
+    if (requiresApiKey && sanitizedKey.isEmpty) {
       throw const AiEngineException('Thiếu API Key cho nhà cung cấp AI.');
     }
 
@@ -74,7 +117,7 @@ class OpenAiCompatibleEngine implements TranslationEngine {
     final userPrompt = TranslationPromptCodec.buildUserPrompt(request);
 
     try {
-      final response = await _dio.post<Map<String, dynamic>>(
+      final response = await _dio.post<dynamic>(
         _endpoint,
         options: Options(
           headers: _buildHeaders(),
@@ -93,14 +136,16 @@ class OpenAiCompatibleEngine implements TranslationEngine {
       );
 
       final code = response.statusCode ?? 0;
-      final data = response.data;
-      if (code < 200 || code >= 300 || data == null) {
-        final errMsg = (data?['error'] is Map)
-            ? ((data!['error'] as Map)['message']?.toString() ?? 'HTTP $code')
-            : 'HTTP $code';
-        // Không bao giờ đưa apiKey vào thông báo lỗi (RULES.md)
-        throw AiEngineException('Lỗi gọi AI ($model): $errMsg', statusCode: code);
+      final rawData = response.data;
+      if (code < 200 || code >= 300 || rawData is! Map<String, dynamic>) {
+        final errMsg = _extractErrorMessage(rawData, code);
+        throw AiEngineException(
+          'Lỗi gọi AI ($model): $errMsg',
+          statusCode: code == 0 ? null : code,
+        );
       }
+
+      final data = rawData;
 
       final choices = data['choices'] as List<dynamic>?;
       final firstMsg = (choices != null && choices.isNotEmpty)
@@ -128,8 +173,9 @@ class OpenAiCompatibleEngine implements TranslationEngine {
         tokensOut: tokensOut,
       );
     } on DioException catch (e) {
+      final detail = e.error != null ? ' - ${_redactSecret(e.error.runtimeType.toString())}' : '';
       throw AiEngineException(
-        'Lỗi mạng khi gọi AI (${e.type.name})',
+        'Lỗi mạng khi gọi AI (${e.type.name}$detail)',
         statusCode: e.response?.statusCode,
       );
     }
