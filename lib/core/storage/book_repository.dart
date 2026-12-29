@@ -366,9 +366,14 @@ class BookRepository {
       );
     }
     await batch.commit(noResult: true);
+    final countRows = await db.rawQuery(
+      'SELECT COUNT(*) AS cnt FROM chapters WHERE book_id = ?',
+      [bookId],
+    );
+    final totalCount = (countRows.first['cnt'] as int?) ?? chapters.length;
     await db.update(
       'books',
-      {'total_chapters': chapters.length},
+      {'total_chapters': totalCount},
       where: 'id = ?',
       whereArgs: [bookId],
     );
