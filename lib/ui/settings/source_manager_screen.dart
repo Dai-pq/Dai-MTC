@@ -45,6 +45,8 @@ class _SourceManagerScreenState extends ConsumerState<SourceManagerScreen> {
                   TextField(
                     controller: jsonCtrl,
                     maxLines: 6,
+                    autocorrect: false,
+                    enableSuggestions: false,
                     decoration: const InputDecoration(
                       labelText: 'JSON nguồn / Remote Source Index',
                       hintText: '{"id": "src_1", "name": "...", "base_url": "https://..."}',
@@ -54,6 +56,9 @@ class _SourceManagerScreenState extends ConsumerState<SourceManagerScreen> {
                 else
                   TextField(
                     controller: urlCtrl,
+                    keyboardType: TextInputType.url,
+                    autocorrect: false,
+                    enableSuggestions: false,
                     decoration: const InputDecoration(
                       labelText: 'URL file JSON kho nguồn',
                       hintText: 'https://example.com/sources.json',

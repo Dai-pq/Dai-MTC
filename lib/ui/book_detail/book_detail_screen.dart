@@ -104,6 +104,9 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
         bookRepo: repo,
         source: source,
         book: book,
+        onProgress: (_) {
+          if (mounted) _load();
+        },
       );
       ref.invalidate(historyBooksProvider);
       ref.invalidate(bookmarkedBooksProvider);

@@ -113,6 +113,9 @@ class _AiOnboardingScreenState extends ConsumerState<AiOnboardingScreen> {
             TextField(
               controller: _apiKeyCtrl,
               obscureText: _obscureKey,
+              autocorrect: false,
+              enableSuggestions: false,
+              keyboardType: TextInputType.visiblePassword,
               decoration: InputDecoration(
                 labelText: 'API Key',
                 hintText: 'Dán API Key của bạn vào đây...',
@@ -135,6 +138,8 @@ class _AiOnboardingScreenState extends ConsumerState<AiOnboardingScreen> {
           const SizedBox(height: 8),
           TextField(
             controller: _modelCtrl,
+            autocorrect: false,
+            enableSuggestions: false,
             decoration: const InputDecoration(
               labelText: 'Tên Model',
               border: OutlineInputBorder(),
@@ -143,6 +148,9 @@ class _AiOnboardingScreenState extends ConsumerState<AiOnboardingScreen> {
           const SizedBox(height: 10),
           TextField(
             controller: _baseUrlCtrl,
+            keyboardType: TextInputType.url,
+            autocorrect: false,
+            enableSuggestions: false,
             decoration: const InputDecoration(
               labelText: 'Base URL (chuẩn OpenAI)',
               border: OutlineInputBorder(),

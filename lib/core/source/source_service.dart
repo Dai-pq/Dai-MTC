@@ -231,10 +231,17 @@ class SourceService {
   }
 
   /// Tải chi tiết truyện + mục lục (hỗ trợ `toc_url_selector` và phân trang TOC).
+  /// Khi truyền [onTocPageLoaded] (và TOC không đảo ngược), callback được gọi ngay
+  /// sau mỗi trang mục lục để lưu dần vào SQLite giúp người dùng đọc ngay chương 1.
   Future<FetchedBookDetail> fetchBookDetailAndToc(
     SourcePluginRecord source,
     String bookUrl, {
     int? maxTocPages,
+    Future<void> Function(
+      FetchedBookDetail partial,
+      List<ParsedTocItem> pageChapters,
+      int pageIndex,
+    )? onTocPageLoaded,
   }) async {
     final rule = _parseAndValidateRule(source);
     final detailRes = await _fetchOrThrow(source, bookUrl);
@@ -279,20 +286,39 @@ class SourceService {
     final chapters = <ParsedTocItem>[];
 
     for (var page = 0; page < maxPages; page++) {
+      final pageChapters = <ParsedTocItem>[];
       for (final el in currentDoc.querySelectorAll(rule.toc.itemSelector)) {
         final href = el.attributes['href']?.trim();
         final chTitle = el.text.trim();
         if (href == null || href.isEmpty || chTitle.isEmpty) continue;
         final resolved = currentUri.resolve(href).toString();
         if (seenChapterUrls.add(resolved)) {
-          chapters.add(
-            ParsedTocItem(
-              idx: chapters.length + 1,
-              title: chTitle,
-              url: resolved,
-            ),
+          final item = ParsedTocItem(
+            idx: chapters.length + 1,
+            title: chTitle,
+            url: resolved,
           );
+          chapters.add(item);
+          pageChapters.add(item);
         }
+      }
+
+      if (onTocPageLoaded != null &&
+          !rule.toc.reverse &&
+          pageChapters.isNotEmpty) {
+        await onTocPageLoaded(
+          FetchedBookDetail(
+            title: title,
+            author: author,
+            status: normalizedStatus,
+            intro: intro,
+            coverUrl: coverUrl,
+            genre: genre,
+            chapters: List<ParsedTocItem>.unmodifiable(chapters),
+          ),
+          pageChapters,
+          page,
+        );
       }
 
       if (rule.toc.nextPageSelector.isEmpty) break;
@@ -332,63 +358,82 @@ class SourceService {
     );
   }
 
-  /// Tải chi tiết + TOC từ nguồn và đồng bộ vào `books` + `chapters` trong SQLite.
+  /// Tải chi tiết + TOC từ nguồn và đồng bộ dần từng trang vào `books` + `chapters`.
   Future<FetchedBookDetail> syncBookDetailAndToc({
     required BookRepository bookRepo,
     required SourcePluginRecord source,
     required BookRecord book,
     int? maxTocPages,
+    void Function(int totalSyncedChapters)? onProgress,
   }) async {
     final url = book.url;
     if (url == null || url.trim().isEmpty) {
       throw const SourceServiceException('Truyện chưa có URL nguồn để tải mục lục.');
     }
 
+    Future<void> persistSnapshot(
+      FetchedBookDetail detail,
+      List<ParsedTocItem> chaptersToUpsert,
+    ) async {
+      final updatedBook = BookRecord(
+        id: book.id,
+        sourceId: book.sourceId ?? source.id,
+        url: url,
+        bookIdentityKey: book.bookIdentityKey,
+        matchStatus: 'matched',
+        title: detail.title.isNotEmpty ? detail.title : book.title,
+        author: detail.author.isNotEmpty ? detail.author : book.author,
+        coverUrl: detail.coverUrl ?? book.coverUrl,
+        intro: detail.intro.isNotEmpty ? detail.intro : book.intro,
+        genre: detail.genre.isNotEmpty ? detail.genre : book.genre,
+        status: detail.status,
+        rating: book.rating,
+        totalChapters: detail.chapters.length,
+        latestChapterTitle: detail.chapters.isNotEmpty
+            ? detail.chapters.last.title
+            : book.latestChapterTitle,
+        inHistory: book.inHistory,
+        inBookmark: book.inBookmark,
+        notifyEnabled: book.notifyEnabled,
+        lastReadChapterIdx: book.lastReadChapterIdx,
+        lastReadAt: book.lastReadAt,
+        bookmarkedAt: book.bookmarkedAt,
+        lastCheckAt: DateTime.now().millisecondsSinceEpoch,
+      );
+      await bookRepo.upsertBook(updatedBook);
+
+      if (chaptersToUpsert.isNotEmpty) {
+        final chapterRecords = chaptersToUpsert
+            .map(
+              (ch) => ChapterRecord(
+                id: _buildChapterId(book.id, ch.url),
+                bookId: book.id,
+                idx: ch.idx,
+                title: ch.title,
+                url: ch.url,
+              ),
+            )
+            .toList();
+        await bookRepo.upsertChapters(book.id, chapterRecords);
+      }
+    }
+
+    var savedIncrementally = false;
     final fetched = await fetchBookDetailAndToc(
       source,
       url,
       maxTocPages: maxTocPages,
+      onTocPageLoaded: (partial, pageChapters, _) async {
+        savedIncrementally = true;
+        await persistSnapshot(partial, pageChapters);
+        onProgress?.call(partial.chapters.length);
+      },
     );
 
-    final updatedBook = BookRecord(
-      id: book.id,
-      sourceId: book.sourceId ?? source.id,
-      url: url,
-      bookIdentityKey: book.bookIdentityKey,
-      matchStatus: 'matched',
-      title: fetched.title.isNotEmpty ? fetched.title : book.title,
-      author: fetched.author.isNotEmpty ? fetched.author : book.author,
-      coverUrl: fetched.coverUrl ?? book.coverUrl,
-      intro: fetched.intro.isNotEmpty ? fetched.intro : book.intro,
-      genre: fetched.genre.isNotEmpty ? fetched.genre : book.genre,
-      status: fetched.status,
-      rating: book.rating,
-      totalChapters: fetched.chapters.length,
-      latestChapterTitle: fetched.chapters.isNotEmpty
-          ? fetched.chapters.last.title
-          : book.latestChapterTitle,
-      inHistory: book.inHistory,
-      inBookmark: book.inBookmark,
-      notifyEnabled: book.notifyEnabled,
-      lastReadChapterIdx: book.lastReadChapterIdx,
-      lastReadAt: book.lastReadAt,
-      bookmarkedAt: book.bookmarkedAt,
-      lastCheckAt: DateTime.now().millisecondsSinceEpoch,
-    );
-    await bookRepo.upsertBook(updatedBook);
-
-    final chapterRecords = fetched.chapters
-        .map(
-          (ch) => ChapterRecord(
-            id: _buildChapterId(book.id, ch.url),
-            bookId: book.id,
-            idx: ch.idx,
-            title: ch.title,
-            url: ch.url,
-          ),
-        )
-        .toList();
-    await bookRepo.upsertChapters(book.id, chapterRecords);
+    if (!savedIncrementally) {
+      await persistSnapshot(fetched, fetched.chapters);
+      onProgress?.call(fetched.chapters.length);
+    }
     return fetched;
   }
 

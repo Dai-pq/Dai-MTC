@@ -236,13 +236,16 @@ void main() {
       );
       await repo.upsertBook(seedBook);
 
+      final progressSnapshots = <int>[];
       final fetched = await service.syncBookDetailAndToc(
         bookRepo: repo,
         source: source,
         book: seedBook,
+        onProgress: progressSnapshots.add,
       );
 
       expect(fetched.title, 'Hành Trình Luyện Khí Mẫu');
+      expect(progressSnapshots, [3, 4]);
       expect(fetched.chapters.length, 4); // 3 trang 1 + 1 mới trang 2 (lọc trùng chương 2)
       expect(fetched.chapters.last.title, 'Chương 3: Đột phá');
 
