@@ -165,8 +165,8 @@ void main() {
       const detailPage2 = '''
       <html><body>
         <ul class="list-chapter">
-          <li><a href="/truyen-mau/chuong-2/">Chương 2: Trùng lặp</a></li>
-          <li><a href="/truyen-mau/chuong-3/">Chương 3: Đột phá</a></li>
+          <li><a href="/hanh-trinh/chuong-2/">Chương 2: Trùng lặp</a></li>
+          <li><a href="/hanh-trinh/chuong-3/">Chương 3: Đột phá</a></li>
         </ul>
       </body></html>
       ''';

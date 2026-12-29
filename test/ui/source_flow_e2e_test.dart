@@ -133,8 +133,8 @@ void main() {
 
     // Bấm Đọc ngay → Reader tự tải chapter1.html và lưu chapter_raw
     await tester.tap(find.text('Đọc ngay'));
-    await _waitFor(tester, find.textContaining('Đoạn mở đầu'));
-    expect(find.textContaining('Đoạn mở đầu'), findsOneWidget);
+    await _waitFor(tester, find.textContaining('Gió đêm thổi nhẹ'));
+    expect(find.textContaining('Gió đêm thổi nhẹ'), findsOneWidget);
     expect(find.textContaining('Quảng cáo rác'), findsNothing);
     // Nguồn tiếng Việt → ẩn nút Dịch AI
     expect(find.byTooltip('Dịch AI chương này'), findsNothing);
