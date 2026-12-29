@@ -9,6 +9,7 @@ import '../library/shelf_sort_screen.dart';
 import '../ranking/ranking_screen.dart';
 import '../reader/reader_screen.dart';
 import '../reader/replace_rules_screen.dart';
+import '../search/search_screen.dart';
 import '../settings/ai_onboarding_screen.dart';
 import '../settings/download_queue_screen.dart';
 import '../settings/glossary_screen.dart';
@@ -153,6 +154,13 @@ GoRouter createAppRouter({String initialLocation = '/library'}) {
       GoRoute(
         path: '/queue',
         builder: (context, state) => const DownloadQueueScreen(),
+      ),
+      GoRoute(
+        path: '/search',
+        builder: (context, state) => SearchScreen(
+          initialQuery: state.uri.queryParameters['q'],
+          bindBookId: state.uri.queryParameters['bindBookId'],
+        ),
       ),
     ],
   );

@@ -271,6 +271,40 @@ class BookRepository {
     return NovelFeverShelfImporter.savePendingBooks(db, entries);
   }
 
+  /// Ghép truyện `pending_match` (nhập từ Novel Fever) với một nguồn thật,
+  /// giữ nguyên `last_read_chapter_idx`, `in_history`, `in_bookmark`, `notify_enabled`.
+  Future<void> bindPendingBook({
+    required String bookId,
+    required String sourceId,
+    required String url,
+    String? title,
+    String? author,
+    String? coverUrl,
+    String? genre,
+    String? status,
+    String? intro,
+  }) async {
+    final existing = await getBook(bookId);
+    if (existing == null) return;
+    await db.update(
+      'books',
+      {
+        'source_id': sourceId,
+        'url': url,
+        'match_status': 'matched',
+        if (title != null && title.trim().isNotEmpty) 'title': title.trim(),
+        if (author != null && author.trim().isNotEmpty) 'author': author.trim(),
+        if (coverUrl != null && coverUrl.trim().isNotEmpty)
+          'cover_url': coverUrl.trim(),
+        if (genre != null && genre.trim().isNotEmpty) 'genre': genre.trim(),
+        if (status != null && status.trim().isNotEmpty) 'status': status.trim(),
+        if (intro != null && intro.trim().isNotEmpty) 'intro': intro.trim(),
+      },
+      where: 'id = ?',
+      whereArgs: [bookId],
+    );
+  }
+
   Future<List<ChapterRecord>> listChapters(String bookId) async {
     final rows = await db.query(
       'chapters',

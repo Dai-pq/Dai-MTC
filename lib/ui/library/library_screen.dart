@@ -17,6 +17,11 @@ class LibraryScreen extends ConsumerWidget {
           title: const Text('Tủ Truyện'),
           actions: [
             IconButton(
+              tooltip: 'Tìm kiếm truyện',
+              icon: const Icon(Icons.search),
+              onPressed: () => context.push('/search'),
+            ),
+            IconButton(
               tooltip: 'Nhập nhanh kệ sách',
               icon: const Icon(Icons.playlist_add),
               onPressed: () => context.push('/library/import'),
@@ -163,12 +168,8 @@ class _ShelfBookTile extends ConsumerWidget {
                 const SizedBox(width: 8),
                 InkWell(
                   onTap: () {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text('Mở tìm kiếm nguồn cho "${book.title}"'),
-                      ),
-                    );
-                    context.go('/explore');
+                    final q = Uri.encodeQueryComponent(book.title);
+                    context.push('/search?q=$q&bindBookId=${book.id}');
                   },
                   child: Text(
                     'Tìm nguồn',

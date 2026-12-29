@@ -1,0 +1,335 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+
+import '../../core/parser/source_repo_manager.dart';
+import '../../core/source/source_service.dart';
+import '../../core/storage/book_repository.dart';
+import '../../core/storage/providers.dart';
+
+/// Màn hình Tìm Kiếm đa nguồn + chế độ ghép nguồn cho truyện `pending_match`.
+class SearchScreen extends ConsumerStatefulWidget {
+  const SearchScreen({
+    this.initialQuery,
+    this.bindBookId,
+    super.key,
+  });
+
+  final String? initialQuery;
+  final String? bindBookId;
+
+  @override
+  ConsumerState<SearchScreen> createState() => _SearchScreenState();
+}
+
+class _SearchScreenState extends ConsumerState<SearchScreen> {
+  late final TextEditingController _queryController;
+  String? _selectedSourceId;
+  bool _searching = false;
+  bool _hasSearched = false;
+  MultiSourceSearchResult _result = const MultiSourceSearchResult(items: []);
+  Map<String, String> _sourceNames = const {};
+
+  bool get _isBindMode =>
+      widget.bindBookId != null && widget.bindBookId!.isNotEmpty;
+
+  @override
+  void initState() {
+    super.initState();
+    _queryController = TextEditingController(text: widget.initialQuery ?? '');
+    if (_queryController.text.trim().isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _runSearch();
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _queryController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _runSearch() async {
+    final query = _queryController.text.trim();
+    if (query.isEmpty || _searching) return;
+
+    final sources = await ref.read(sourceRepoManagerProvider).listSources(
+          enabledOnly: true,
+        );
+    final targets = _selectedSourceId == null
+        ? sources
+        : sources.where((s) => s.id == _selectedSourceId).toList();
+
+    if (!mounted) return;
+    setState(() {
+      _searching = true;
+      _hasSearched = true;
+      _sourceNames = {for (final s in sources) s.id: s.name};
+    });
+
+    try {
+      final res = await ref.read(sourceServiceProvider).searchAcrossSources(
+            targets,
+            query,
+          );
+      if (!mounted) return;
+      setState(() => _result = res);
+    } finally {
+      if (mounted) {
+        setState(() => _searching = false);
+      }
+    }
+  }
+
+  Future<void> _selectItem(ExploreBookItem item) async {
+    final repo = ref.read(bookRepositoryProvider);
+    if (_isBindMode) {
+      final targetBookId = widget.bindBookId!;
+      await repo.bindPendingBook(
+        bookId: targetBookId,
+        sourceId: item.sourceId,
+        url: item.url,
+        title: item.title,
+        author: item.author,
+        coverUrl: item.coverUrl,
+        genre: item.genre,
+        status: item.status,
+        intro: item.intro,
+      );
+      ref.invalidate(historyBooksProvider);
+      ref.invalidate(bookmarkedBooksProvider);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Đã ghép nguồn cho "${item.title}". Đang mở chi tiết...'),
+        ),
+      );
+      context.pushReplacement('/book/$targetBookId');
+      return;
+    }
+
+    final bookId = 'bk_${item.sourceId}_${item.url.hashCode.abs()}';
+    await repo.upsertBook(
+      BookRecord(
+        id: bookId,
+        sourceId: item.sourceId,
+        url: item.url,
+        bookIdentityKey:
+            '${item.title.toLowerCase().trim()}|${item.author.toLowerCase().trim()}',
+        title: item.title,
+        author: item.author,
+        coverUrl: item.coverUrl,
+        intro: item.intro,
+        genre: item.genre,
+        status: item.status,
+        rating: item.rating,
+        totalChapters: item.totalChapters,
+      ),
+    );
+    if (mounted) {
+      await context.push('/book/$bookId');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final sourcesAsync = ref.watch(enabledSourcesProvider);
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(_isBindMode ? 'Ghép nguồn truyện' : 'Tìm kiếm truyện'),
+      ),
+      body: sourcesAsync.when(
+        loading: () => const Center(child: CircularProgressIndicator()),
+        error: (e, _) => Center(child: Text('Lỗi tải nguồn: $e')),
+        data: (sources) {
+          if (sources.isEmpty) {
+            return Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.search_off, size: 52),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'Chưa có nguồn truyện nào được bật để tìm kiếm.',
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 16),
+                    FilledButton.icon(
+                      onPressed: () => context.push('/settings/sources'),
+                      icon: const Icon(Icons.add),
+                      label: const Text('Thêm kho nguồn (JSON)'),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }
+
+          return Column(
+            children: [
+              if (_isBindMode)
+                Container(
+                  width: double.infinity,
+                  color: Colors.amber.withValues(alpha: 0.14),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                  child: const Row(
+                    children: [
+                      Icon(Icons.link, color: Colors.amber, size: 18),
+                      SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Chọn đúng truyện bên dưới để ghép nguồn và giữ nguyên chương đang đọc.',
+                          style: TextStyle(fontSize: 13),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _queryController,
+                        textInputAction: TextInputAction.search,
+                        onSubmitted: (_) => _runSearch(),
+                        decoration: InputDecoration(
+                          hintText: 'Nhập tên truyện hoặc tác giả...',
+                          prefixIcon: const Icon(Icons.search),
+                          border: const OutlineInputBorder(),
+                          isDense: true,
+                          suffixIcon: _queryController.text.isNotEmpty
+                              ? IconButton(
+                                  icon: const Icon(Icons.clear, size: 18),
+                                  onPressed: () {
+                                    _queryController.clear();
+                                    setState(() {});
+                                  },
+                                )
+                              : null,
+                        ),
+                        onChanged: (_) => setState(() {}),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton(
+                      onPressed: _searching ? null : _runSearch,
+                      child: const Text('Tìm'),
+                    ),
+                  ],
+                ),
+              ),
+              SizedBox(
+                height: 40,
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: ChoiceChip(
+                        label: Text('Tất cả (${sources.length})'),
+                        selected: _selectedSourceId == null,
+                        onSelected: (_) =>
+                            setState(() => _selectedSourceId = null),
+                      ),
+                    ),
+                    for (final s in sources)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: ChoiceChip(
+                          label: Text(s.name),
+                          selected: _selectedSourceId == s.id,
+                          onSelected: (_) =>
+                              setState(() => _selectedSourceId = s.id),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              if (_result.errorsBySourceId.isNotEmpty)
+                Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                  child: Card(
+                    color: Colors.orange.withValues(alpha: 0.12),
+                    child: Padding(
+                      padding: const EdgeInsets.all(10),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          for (final err in _result.errorsBySourceId.entries)
+                            Text(
+                              '• ${_sourceNames[err.key] ?? err.key}: ${err.value}',
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              const Divider(height: 1),
+              Expanded(
+                child: _searching
+                    ? const Center(child: CircularProgressIndicator())
+                    : !_hasSearched
+                        ? const Center(
+                            child: Text('Nhập từ khóa và nhấn Tìm để bắt đầu.'),
+                          )
+                        : _result.items.isEmpty
+                            ? const Center(
+                                child: Text('Không tìm thấy truyện phù hợp.'),
+                              )
+                            : ListView.separated(
+                                itemCount: _result.items.length,
+                                separatorBuilder: (_, __) =>
+                                    const Divider(height: 1),
+                                itemBuilder: (context, index) {
+                                  final item = _result.items[index];
+                                  final srcName =
+                                      _sourceNames[item.sourceId] ?? item.sourceId;
+                                  return ListTile(
+                                    title: Text(
+                                      item.title,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    subtitle: Text(
+                                      [
+                                        srcName,
+                                        if (item.author.isNotEmpty) item.author,
+                                        if (item.genre.isNotEmpty) item.genre,
+                                        item.status == 'completed'
+                                            ? 'Hoàn thành'
+                                            : 'Đang ra',
+                                      ].join(' • '),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                    trailing: _isBindMode
+                                        ? const Chip(
+                                            label: Text('Ghép'),
+                                            visualDensity: VisualDensity.compact,
+                                          )
+                                        : const Icon(Icons.chevron_right),
+                                    onTap: () => _selectItem(item),
+                                  );
+                                },
+                              ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
