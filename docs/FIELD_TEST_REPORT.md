@@ -1,6 +1,6 @@
 # FIELD TEST REPORT — OpenNovelAI (Dai-MTC)
 
-> Ngày cập nhật: 2026-12-29 · CI Release Build đã test trên máy thật: run `52474226961` (`app-release.apk`, 63.6 MB) & run `52473495560` (`open_novel_ai.exe`)
+> Ngày cập nhật: 2026-12-29 · CI Release Build mới nhất: run `52485670025` (Analyze & Unit Tests ✓, Android APK ✓, Windows EXE ✓) · Đã test chạy trực tiếp trên máy thật với APK run `52474226961` & EXE run `52473495560`
 
 ## 1. Kết quả kiểm chứng theo kịch bản (`docs/REVIEW_AND_NEXT_PLAN.md` Mục 5)
 
@@ -14,7 +14,8 @@
 | **TC-05** | P0 | Nguồn CN GB18030 (`piaotia.com`): Explore → TOC → Đọc chương 1 | **PASS** | Explore đồng bộ 30 truyện tiếng Trung sạch (`少年医仙`, `完美世界`, `武炼巅峰`...); mở `完美世界` (`辰东`) tự động nạp **2.022 chương**; mở đọc hiển thị sạch chữ Hán (`新书即将开始了`, 0 lỗi font/mojibake, 0 rác HTML), nút `Dịch AI chương này` hiển thị đúng |
 | **TC-06** | P0 | Dịch 1 chương CN bằng Gemini thật + đo token thực tế | **CHƯA KIỂM CHỨNG** | Chờ người dùng tự nhập tay Gemini API key trên thiết bị |
 | **TC-07** | P0 | Nhập kệ sách Novel Fever → "Tìm nguồn" → ghép giữ nguyên chương | **PASS** | Nhập `Pham Nhan - 120` → hiện thẻ `Chưa ghép nguồn` + `Đã đọc chương 120` → bấm `Tìm nguồn` → tìm `linh` trên `TruyenFull (VN)` → bấm ghép `Hùng Bá Thiên Hạ` → mất cảnh báo `Chưa ghép nguồn`, giữ nguyên nút `Đọc tiếp (Ch. 120)` |
-| **TC-08..TC-15** | P1–P2 | Replace rules UI, treo máy nền Android FGS, WorkManager, CF WebView, >1.000 chương, cài đè keystore | **CHƯA KIỂM CHỨNG** | Đang triển khai GĐ 10.2–10.4 và GĐ 11, sẽ kiểm thử lại trên APK build mới |
+| **TC-08..TC-14** | P1–P2 | Replace rules UI, treo máy nền Android FGS, WorkManager, CF WebView, >1.000 chương | **PASS (unit/widget tests + `aapt2` manifest APK `52485670025`) / CHƯA KIỂM CHỨNG (trên máy thật)** | APK `52485670025` đã xác nhận đủ `ForegroundService` (`dataSync`), `WorkManagerInitializer`, `SystemJobService`, `INTERNET`, `POST_NOTIFICATIONS`; chưa cài đè được vì khác chữ ký debug giữa 2 lần runner CI (chờ duyệt gỡ bản cũ hoặc cấu hình keystore cố định) |
+| **TC-15** | P1 | Cài đè bản build mới (kiểm chứng chữ ký release cố định) | **CHƯA KIỂM CHỨNG (chưa cấu hình keystore)** | `adb install -r` APK `52485670025` đè lên `52474226961` trả `INSTALL_FAILED_UPDATE_INCOMPATIBLE` do runner CI tạo debug keystore mới mỗi lượt khi chưa cấu hình 4 GitHub Secrets theo `docs/RELEASE_SIGNING.md` (chưa tự gỡ app để giữ dữ liệu theo đúng yêu cầu) |
 
 ## 2. Lỗi thực tế phát hiện trong Field Test đợt 2 & cách xử lý
 1. **BUG-FT-1 (UX P1 — Telex biến đổi URL):** Ô nhập URL kho nguồn (`SourceManagerScreen`) và ô API Key/Base URL (`AiOnboardingScreen`) chưa tắt `autocorrect`/`enableSuggestions` và chưa đặt `TextInputType.url`, khiến bàn phím Telex tiếng Việt gõ `raw` thành `ră`.

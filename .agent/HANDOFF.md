@@ -1,11 +1,13 @@
 # HANDOFF — Bàn giao nhanh phiên mới
 
-- **Trạng thái:** Đã hoàn tất trọn vẹn **GĐ 8** (nguồn end-to-end + Search + ghép `pending_match` + Explore/Ranking refresh + `sources/sample-index.json`), **GĐ 9** (commit `android/` & `windows/` kèm quyền `INTERNET`, SQLite migration v2, persisted `ReaderSettings`, Gốc/Dịch, restore `scroll_offset`, `docs/RELEASE_SIGNING.md`), và **GĐ 10.1** (`RealQueueExecutor` + UI queue).
-- **CI chuẩn mới nhất:** Run `52474226961` xanh 100% (Analyze & Unit Tests ✓, Windows EXE ✓, Android APK ✓).
-- **Field test (`docs/FIELD_TEST_REPORT.md`):** Windows EXE TC-01 **PASS**; APK manifest `aapt2` **PASS** (đủ `INTERNET`, `com.opennovelai.open_novel_ai`); `adb install` bị chặn bởi `INSTALL_FAILED_USER_RESTRICTED` (chờ người dùng bật *Install via USB* hoặc bấm xác nhận trên điện thoại).
-- **Ràng buộc bắt buộc:** Chỉ thao tác đúng package `com.opennovelai.open_novel_ai`, không chụp màn hình khi có API key, hỏi trước nếu clear data, không tự tạo/commit keystore, không tự push tag `v0.1.0` trước khi người dùng duyệt.
-- **Task kế tiếp:**
-  1. Nếu người dùng đã bật *Install via USB*: cài `build_artifacts/android/app-release.apk` và chạy TC-01, TC-02, TC-04, TC-05, TC-07 trên thiết bị thật (cập nhật `docs/FIELD_TEST_REPORT.md`).
-  2. Triển khai GĐ 10.2–10.4 (Android Foreground Service + Windows wakelock, WorkManager + Local Notifications cho kiểm tra chương mới, WebView xác minh Cloudflare thủ công).
+- **Trạng thái:** Đã hoàn tất **Field Test Android đợt 2** (TC-01, TC-02, TC-05, TC-07 **PASS** trên `com.opennovelai.open_novel_ai`), vá **P0 SQLite** (`upsertBook` tránh `ON DELETE CASCADE`) + **BUG-FT-1/2** (URL keyboardType + incremental TOC), và hoàn tất trọn bộ **GĐ 10 (10.1–10.4)**: FGS `dataSync`/`onTimeout` + `wakelock_plus`, `workmanager` + `flutter_local_notifications`, và `CloudflareVerifyScreen` thủ công (`webview_flutter`).
+- **CI chuẩn mới nhất:** Run `52485670025` (`2fc55cf`) **XANH 100%** (Analyze & 71 Unit/Widget Tests ✓, Android APK `compileSdk 37` + JDK 21 ✓, Windows EXE ✓). APK mới đã tải về `build_artifacts/android/app-release.apk` và xác minh manifest bằng `aapt2`.
+- **Điểm cần người dùng xác nhận:**
+  1. Cài đè APK `52485670025` lên bản test cũ bị `INSTALL_FAILED_UPDATE_INCOMPATIBLE` (khác chữ ký debug giữa 2 runner CI). **Chưa tự gỡ app** theo đúng quy tắc hỏi trước khi xóa dữ liệu — chờ người dùng cho phép gỡ bản test cũ hoặc cấu hình 4 GitHub Secrets theo `docs/RELEASE_SIGNING.md`.
+  2. TC-03 & TC-06 chờ người dùng tự nhập tay Gemini API Key trên thiết bị.
+  3. **Chưa gắn/push tag `v0.1.0`** cho tới khi hoàn tất GĐ 11, CI xanh và người dùng duyệt.
+- **Task kế tiếp (GĐ 11):**
+  1. Nếu người dùng đồng ý gỡ bản debug cũ: cài `build_artifacts/android/app-release.apk` (`52485670025`), chạy kiểm chứng TC-04 (incremental TOC `TruyenFull` + đọc chương 1), TC-08..TC-12 (replace rules, FGS queue, notification checker, CF UI) và kiểm chứng lại Windows EXE mới.
+  2. Bổ sung `integration_test/` chạy trên CI, chốt `docs/FIELD_TEST_REPORT.md` và báo cáo sẵn sàng chờ duyệt `v0.1.0`.
 - **Prompt 1 dòng:**
-  `Đọc .agent/RULES.md, .agent/STATE.md, .agent/HANDOFF.md và docs/FIELD_TEST_REPORT.md rồi tiếp tục cài APK chạy smoke test trên com.opennovelai.open_novel_ai (nếu đã bật Install via USB) và triển khai GĐ 10.2–10.4 (FGS/wakelock, WorkManager+notification, WebView Cloudflare).`
+  `Đọc .agent/RULES.md, .agent/STATE.md, .agent/HANDOFF.md và docs/FIELD_TEST_REPORT.md rồi triển khai GĐ 11 (integration_test/ trên CI + hoàn tất field test trên APK/EXE mới sau khi xác nhận quyền cài lại app).`

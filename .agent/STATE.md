@@ -3,20 +3,24 @@
 ## [Đã xong]
 - `b6160dd`–`d9f2310`: GĐ 0 → GĐ 7 + UI Queue/Glossary + CI kiểm chứng xanh.
 - `e58b6de`: Review toàn diện (`docs/REVIEW_AND_NEXT_PLAN.md`) phát hiện 6 P0 cần đóng trước v0.1.0.
-- `706f1df`–`79bd44b`: **GĐ 8 hoàn tất trọn bộ (P0-1…P0-5)** — Rule Schema v1 (`docs/SOURCE_RULE_SCHEMA.md`, `SourceRuleValidator`), `SourceService` (search đa nguồn UTF-8/GBK, explore refresh, TOC pagination, chapter multi-page + `@index` selector), BookDetail tự tải TOC, Reader tự fetch chương & lấy `sourceLang` theo nguồn, `SearchScreen` + ghép `pending_match` giữ nguyên tiến độ đọc, Explore/Ranking refresh ghi `explore_cache` (0 token AI), kho nguồn mẫu ngoài `lib/` (`sources/sample-index.json`: `truyenfull.live` + `piaotia.com` GB18030) kèm fixture tests.
-- `9428d8c`–`2db4509`: **GĐ 9 hoàn tất trọn bộ (P0-6, P1-1, P1-2, P1-8)** — SQLite migration v1→v2 (`app_settings` chặn key nhạy cảm), lưu/khôi phục `ReaderSettings`, nút chuyển Gốc ↔ Bản dịch, lưu/khôi phục `scroll_offset`; commit `android/` & `windows/` chuẩn (`com.opennovelai.open_novel_ai`, đủ 6 quyền gồm `INTERNET`, tên `OpenNovelAI`, optional release signing từ GitHub Secrets); cập nhật `.gitignore`, `ci.yml`, `docs/RELEASE_SIGNING.md`.
-- `59cd1a3`–`run 52474226961`: **GĐ 10.1 hoàn tất** (`RealQueueExecutor`, `QueueSessionCoordinator`, nút tạo/chạy phiên từ BookDetail & DownloadQueueScreen) + **CI Release Build xanh 100%** (Analyze & Unit Tests ✓, Windows EXE ✓, Android APK ✓).
-- **Field Test đợt 1 (`docs/FIELD_TEST_REPORT.md`):** Windows EXE TC-01 **PASS** (`OpenNovelAI`, RAM 104.3 MB, không crash); APK release `aapt2` xác minh đủ quyền `INTERNET` & `com.opennovelai.open_novel_ai` (**P0-6 đã đóng**); Android `adb install` đang bị `INSTALL_FAILED_USER_RESTRICTED` chờ người dùng bật *"Cài đặt qua USB"*.
+- `706f1df`–`79bd44b`: **GĐ 8 hoàn tất trọn bộ (P0-1…P0-5)** — Rule Schema v1, `SourceService`, BookDetail tự tải TOC, Reader tự fetch chương & lấy `sourceLang`, `SearchScreen` + ghép `pending_match`, Explore/Ranking refresh (0 token AI), kho nguồn mẫu ngoài `lib/` (`sources/sample-index.json`).
+- `9428d8c`–`2db4509`: **GĐ 9 hoàn tất trọn bộ (P0-6, P1-1, P1-2, P1-8)** — SQLite migration v1→v2, persisted `ReaderSettings`, nút Gốc ↔ Bản dịch, `scroll_offset`, commit `android/` & `windows/` (`com.opennovelai.open_novel_ai`, `INTERNET`), `docs/RELEASE_SIGNING.md`.
+- `59cd1a3`–`2fc55cf`: **GĐ 10 hoàn tất trọn bộ (10.1–10.4) + Field Test Android đợt 2 + Fix P0 SQLite**:
+  - **Field test máy thật (`YPQS6PI7JBCY4LHE`, `com.opennovelai.open_novel_ai`):** **TC-01, TC-02, TC-05 (PiaoTia GB18030 → 2.022 chương → đọc sạch chương 1), TC-07 (nhập Novel Fever → ghép nguồn giữ nguyên Ch. 120) đều PASS**.
+  - **Vá 3 lỗi phát hiện từ thực tế & test:** BUG-FT-1 (`keyboardType: TextInputType.url`, `autocorrect: false`), BUG-FT-2 (incremental TOC từng trang), **P0 SQLite** (`BookRepository.upsertBook` bỏ `ConflictAlgorithm.replace` để không kích hoạt `ON DELETE CASCADE` xóa chương/bản dịch/glossary).
+  - **GĐ 10.2:** `PlatformWakelockGuard` (`wakelock_plus` Windows/Android + `flutter_foreground_task` Android `dataSync` + `onDestroy(isTimeout)` cho Android 15 `onTimeout`).
+  - **GĐ 10.3:** `NewChapterCheckRunner` + `NewChapterBackgroundScheduler` (`workmanager` 6h/lần Android + startup check Windows + `flutter_local_notifications`), nút chuông ở `BookDetailScreen`, bật/tắt & nút `Kiểm tra chương mới ngay` ở `SettingsScreen`.
+  - **GĐ 10.4:** `CloudflareVerifyScreen` (`webview_flutter` xác minh thủ công trên Android + fallback Desktop, lưu `Cookie`/`User-Agent` vào `sources.headers_json`, nối nút `Xác minh` ở BookDetail/Reader/Explore/Ranking).
+  - **CI chuẩn mới nhất:** Run `52485670025` **XANH 100%** (Analyze & 71 Unit/Widget Tests ✓, Build Android APK `compileSdk 37` + JDK 21 ✓, Build Windows EXE ✓). `aapt2` xác nhận APK mới có đủ `ForegroundService` (`dataSync`), `WorkManager`, `INTERNET`, `POST_NOTIFICATIONS`.
 
 ## [Đang làm]
-- Chờ người dùng bật *"Cài đặt qua USB"* trên thiết bị Android (hoặc tự cài `build_artifacts/android/app-release.apk`) để hoàn tất TC-01..TC-07 thực tế, rồi chuyển tiếp GĐ 10.2–10.4.
+- Chờ người dùng xác nhận: (a) cho phép gỡ bản test debug cũ trên điện thoại để cài APK `52485670025` (hoặc cấu hình 4 GitHub Secrets theo `docs/RELEASE_SIGNING.md`) để kiểm chứng lại TC-04 (incremental TOC) & GĐ 10.2–10.4 trên máy thật; (b) tự nhập tay Gemini API Key để kiểm chứng TC-03 & TC-06.
 
 ## [Tiếp theo]
-- Field test trên điện thoại thật (`com.opennovelai.open_novel_ai`): TC-01, TC-02, TC-04, TC-05, TC-07 (và TC-03/TC-06 sau khi người dùng tự nhập tay Gemini API key).
-- GĐ 10.2–10.4: Foreground service Android (`flutter_foreground_task`) + `wakelock_plus` Windows, `workmanager` + `flutter_local_notifications` cho thông báo chương mới, WebView xác minh Cloudflare thủ công (`webview_flutter`).
-- GĐ 11: `integration_test/` trên CI, chốt toàn bộ `docs/FIELD_TEST_REPORT.md`, chờ người dùng duyệt mới gắn tag `v0.1.0`.
+- **GĐ 11:** Viết `integration_test/` chạy tự động trên CI, kiểm thử thực tế vòng cuối (TC-04 trên APK mới, TC-08..TC-14, Windows EXE `52485670025`), hoàn thiện `docs/FIELD_TEST_REPORT.md`.
+- Chỉ gắn tag & push `v0.1.0` sau khi GĐ 11 hoàn tất, CI xanh và người dùng xác nhận đã smoke test xong.
 
 ## Backlog (P1/P2)
-- P1: Cấu hình 4 GitHub Secrets keystore (theo `docs/RELEASE_SIGNING.md`) để ký APK release cố định.
-- P1: Nâng `actions/checkout@v4` / `actions/setup-java@v4` khi cần tránh cảnh báo Node20.
+- P1: Cấu hình 4 GitHub Secrets keystore (theo `docs/RELEASE_SIGNING.md`) để ký APK release cố định (đóng TC-15).
+- P1: Nâng `actions/checkout@v4`, `actions/setup-java@v4`, `actions/upload-artifact@v4` lên phiên bản mới khi tránh cảnh báo Node20.
 - P2: Sao lưu/khôi phục (không chứa key), FTS5, TTS, VietPhrase offline (v0.5), thống kê token theo ngày, cache ảnh bìa.
