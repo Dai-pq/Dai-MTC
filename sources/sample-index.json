@@ -120,7 +120,7 @@
           "item_selector": "table.grid tr",
           "title_selector": "td.odd a[href*='bookinfo']",
           "url_selector": "td.odd a[href*='bookinfo']",
-          "author_selector": "td.odd:nth-of-type(3)",
+          "author_selector": "td.odd@1",
           "latest_chapter_selector": "td.even a"
         },
         "explore": {
@@ -129,35 +129,35 @@
             "item_selector": "table.grid tr",
             "title_selector": "td.odd a[href*='bookinfo']",
             "url_selector": "td.odd a[href*='bookinfo']",
-            "author_selector": "td.odd:nth-of-type(3)"
+            "author_selector": "td.odd@1"
           },
           "latest": {
             "url": "/booktoplastupdate/0/1.html",
             "item_selector": "table.grid tr",
             "title_selector": "td.odd a[href*='bookinfo']",
             "url_selector": "td.odd a[href*='bookinfo']",
-            "author_selector": "td.odd:nth-of-type(3)"
+            "author_selector": "td.odd@1"
           },
           "rank_views": {
             "url": "/booktopallvisit/0/1.html",
             "item_selector": "table.grid tr",
             "title_selector": "td.odd a[href*='bookinfo']",
             "url_selector": "td.odd a[href*='bookinfo']",
-            "author_selector": "td.odd:nth-of-type(3)"
+            "author_selector": "td.odd@1"
           },
           "rank_votes": {
             "url": "/booktopallvote/0/1.html",
             "item_selector": "table.grid tr",
             "title_selector": "td.odd a[href*='bookinfo']",
             "url_selector": "td.odd a[href*='bookinfo']",
-            "author_selector": "td.odd:nth-of-type(3)"
+            "author_selector": "td.odd@1"
           },
           "rank_completed": {
             "url": "/booktopallvisit/0/1.html",
             "item_selector": "table.grid tr",
             "title_selector": "td.odd a[href*='bookinfo']",
             "url_selector": "td.odd a[href*='bookinfo']",
-            "author_selector": "td.odd:nth-of-type(3)"
+            "author_selector": "td.odd@1"
           }
         },
         "detail": {

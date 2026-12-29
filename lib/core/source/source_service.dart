@@ -538,6 +538,14 @@ class SourceService {
     if (selector.isEmpty || selector == ':scope' || selector == 'self') {
       return root;
     }
+    final atMatch = RegExp(r'^(.+)@(\d+)$').firstMatch(selector);
+    if (atMatch != null) {
+      final baseSel = atMatch.group(1)!.trim();
+      final idx = int.parse(atMatch.group(2)!);
+      final list = root.querySelectorAll(baseSel);
+      if (idx >= 0 && idx < list.length) return list[idx];
+      return null;
+    }
     return root.querySelector(selector) ??
         (root.localName == selector ? root : null);
   }
