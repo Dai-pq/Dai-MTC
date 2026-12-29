@@ -1,0 +1,196 @@
+{
+  "repo_name": "OpenNovelAI Sample Sources (VN + CN)",
+  "schema_version": 1,
+  "sources": [
+    {
+      "id": "src_truyenfull_live",
+      "name": "TruyenFull (VN)",
+      "base_url": "https://truyenfull.live",
+      "mirror_urls": [],
+      "lang": "vi",
+      "type": "rule",
+      "charset": "utf-8",
+      "headers": {},
+      "requires_webview_cookie": false,
+      "timeout_ms": 15000,
+      "version": 1,
+      "rule": {
+        "schema_version": 1,
+        "search": {
+          "url_template": "/tim-kiem/?tukhoa={query}",
+          "method": "GET",
+          "query_encoding": "utf-8",
+          "item_selector": ".list-truyen .row",
+          "title_selector": "h3.truyen-title a",
+          "url_selector": "h3.truyen-title a",
+          "author_selector": ".author",
+          "cover_selector": "img",
+          "latest_chapter_selector": ".text-info a"
+        },
+        "explore": {
+          "featured": {
+            "url": "/danh-sach/truyen-hot/",
+            "item_selector": ".list-truyen .row",
+            "title_selector": "h3.truyen-title a",
+            "url_selector": "h3.truyen-title a",
+            "author_selector": ".author",
+            "cover_selector": "img"
+          },
+          "latest": {
+            "url": "/danh-sach/truyen-moi/",
+            "item_selector": ".list-truyen .row",
+            "title_selector": "h3.truyen-title a",
+            "url_selector": "h3.truyen-title a",
+            "author_selector": ".author",
+            "cover_selector": "img"
+          },
+          "rank_views": {
+            "url": "/danh-sach/truyen-hot/",
+            "item_selector": ".list-truyen .row",
+            "title_selector": "h3.truyen-title a",
+            "url_selector": "h3.truyen-title a",
+            "author_selector": ".author",
+            "cover_selector": "img"
+          },
+          "rank_votes": {
+            "url": "/danh-sach/truyen-hot/",
+            "item_selector": ".list-truyen .row",
+            "title_selector": "h3.truyen-title a",
+            "url_selector": "h3.truyen-title a",
+            "author_selector": ".author",
+            "cover_selector": "img"
+          },
+          "rank_completed": {
+            "url": "/danh-sach/truyen-full/",
+            "item_selector": ".list-truyen .row",
+            "title_selector": "h3.truyen-title a",
+            "url_selector": "h3.truyen-title a",
+            "author_selector": ".author",
+            "cover_selector": "img"
+          }
+        },
+        "detail": {
+          "title_selector": "h3.title",
+          "author_selector": ".info a[href*='/tac-gia/'], a[itemprop='author']",
+          "status_selector": ".info span.text-success, .info span.text-primary",
+          "intro_selector": ".desc-text",
+          "cover_selector": ".book img",
+          "genre_selector": ".info a[href*='/the-loai/']",
+          "completed_keywords": ["full", "hoàn thành", "đã hoàn thành"]
+        },
+        "toc": {
+          "item_selector": "ul.list-chapter li a",
+          "next_page_selector": "ul.pagination li.active + li a",
+          "max_pages": 60,
+          "reverse": false
+        },
+        "chapter": {
+          "content_selector": "#chapter-c",
+          "remove_selectors": [
+            "script",
+            "style",
+            ".ads-responsive",
+            ".ads-network",
+            ".visible-md",
+            ".visible-lg"
+          ],
+          "max_pages": 5,
+          "ad_line_patterns": ["Quảng cáo rác", "Bạn đang đọc truyện tại"]
+        }
+      }
+    },
+    {
+      "id": "src_piaotia_cn",
+      "name": "PiaoTia (CN · GB18030)",
+      "base_url": "https://www.piaotia.com",
+      "mirror_urls": [],
+      "lang": "zh",
+      "type": "rule",
+      "charset": "gb18030",
+      "headers": {},
+      "requires_webview_cookie": false,
+      "timeout_ms": 15000,
+      "version": 1,
+      "rule": {
+        "schema_version": 1,
+        "search": {
+          "url_template": "/modules/article/search.php?searchtype=articlename&searchkey={query}",
+          "method": "GET",
+          "query_encoding": "gbk",
+          "item_selector": "table.grid tr",
+          "title_selector": "td.odd a[href*='bookinfo']",
+          "url_selector": "td.odd a[href*='bookinfo']",
+          "author_selector": "td.odd:nth-of-type(3)",
+          "latest_chapter_selector": "td.even a"
+        },
+        "explore": {
+          "featured": {
+            "url": "/booktopallvisit/0/1.html",
+            "item_selector": "table.grid tr",
+            "title_selector": "td.odd a[href*='bookinfo']",
+            "url_selector": "td.odd a[href*='bookinfo']",
+            "author_selector": "td.odd:nth-of-type(3)"
+          },
+          "latest": {
+            "url": "/booktoplastupdate/0/1.html",
+            "item_selector": "table.grid tr",
+            "title_selector": "td.odd a[href*='bookinfo']",
+            "url_selector": "td.odd a[href*='bookinfo']",
+            "author_selector": "td.odd:nth-of-type(3)"
+          },
+          "rank_views": {
+            "url": "/booktopallvisit/0/1.html",
+            "item_selector": "table.grid tr",
+            "title_selector": "td.odd a[href*='bookinfo']",
+            "url_selector": "td.odd a[href*='bookinfo']",
+            "author_selector": "td.odd:nth-of-type(3)"
+          },
+          "rank_votes": {
+            "url": "/booktopallvote/0/1.html",
+            "item_selector": "table.grid tr",
+            "title_selector": "td.odd a[href*='bookinfo']",
+            "url_selector": "td.odd a[href*='bookinfo']",
+            "author_selector": "td.odd:nth-of-type(3)"
+          },
+          "rank_completed": {
+            "url": "/booktopallvisit/0/1.html",
+            "item_selector": "table.grid tr",
+            "title_selector": "td.odd a[href*='bookinfo']",
+            "url_selector": "td.odd a[href*='bookinfo']",
+            "author_selector": "td.odd:nth-of-type(3)"
+          }
+        },
+        "detail": {
+          "title_selector": "h1",
+          "author_selector": "",
+          "intro_selector": "#content",
+          "toc_url_selector": "a[href*='/html/'][href$='index.html']",
+          "completed_keywords": ["已完成", "完结", "全本"]
+        },
+        "toc": {
+          "item_selector": ".centent ul li a",
+          "max_pages": 1,
+          "reverse": false
+        },
+        "chapter": {
+          "content_selector": "body",
+          "remove_selectors": [
+            "script",
+            "style",
+            "h1",
+            "table",
+            "div",
+            "form"
+          ],
+          "max_pages": 3,
+          "ad_line_patterns": [
+            "飘天文学",
+            "请收藏本站",
+            "www.piaotia.com",
+            "最快更新"
+          ]
+        }
+      }
+    }
+  ]
+}
