@@ -11,6 +11,7 @@ import '../reader/reader_screen.dart';
 import '../reader/replace_rules_screen.dart';
 import '../search/search_screen.dart';
 import '../settings/ai_onboarding_screen.dart';
+import '../settings/cloudflare_verify_screen.dart';
 import '../settings/download_queue_screen.dart';
 import '../settings/glossary_screen.dart';
 import '../settings/settings_screen.dart';
@@ -160,6 +161,13 @@ GoRouter createAppRouter({String initialLocation = '/library'}) {
         builder: (context, state) => SearchScreen(
           initialQuery: state.uri.queryParameters['q'],
           bindBookId: state.uri.queryParameters['bindBookId'],
+        ),
+      ),
+      GoRoute(
+        path: '/cloudflare-verify',
+        builder: (context, state) => CloudflareVerifyScreen(
+          sourceId: state.uri.queryParameters['sourceId'] ?? '',
+          url: state.uri.queryParameters['url'] ?? '',
         ),
       ),
     ],

@@ -6,6 +6,7 @@ import '../../core/parser/source_repo_manager.dart';
 import '../../core/source/source_service.dart';
 import '../../core/storage/book_repository.dart';
 import '../../core/storage/providers.dart';
+import '../settings/cloudflare_verify_screen.dart';
 
 /// Màn hình Khám Phá (Tab 2): chỉ hiển thị metadata từ `explore_cache` (6–24h TTL),
 /// tiêu tốn 0 token AI khi mở ứng dụng (P0-1). Người dùng kéo xuống hoặc bấm Đồng bộ để làm mới.
@@ -165,7 +166,22 @@ class _ExploreSourceBodyState extends ConsumerState<_ExploreSourceBody> {
     } on CloudflareBlockedException catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(e.message)),
+          SnackBar(
+            content: Text(e.message),
+            action: SnackBarAction(
+              label: 'Xác minh',
+              onPressed: () async {
+                final ok = await CloudflareVerifyScreen.open(
+                  context,
+                  sourceId: e.sourceId,
+                  url: e.url.toString(),
+                );
+                if (ok && mounted) {
+                  await _refreshExplore();
+                }
+              },
+            ),
+          ),
         );
       }
     } catch (e) {

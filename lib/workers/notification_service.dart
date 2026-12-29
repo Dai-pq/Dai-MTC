@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:workmanager/workmanager.dart';
@@ -207,13 +209,15 @@ class NewChapterBackgroundScheduler {
         sourceService: SourceService(),
         notificationDriver: driver,
       );
-      runner.runOnce().catchError(
-            (_) => const NewChapterCheckReport(
-              checkedCount: 0,
-              updates: [],
-              errorsByBookId: {},
+      unawaited(
+        runner.runOnce().catchError(
+              (_) => const NewChapterCheckReport(
+                checkedCount: 0,
+                updates: [],
+                errorsByBookId: {},
+              ),
             ),
-          );
+      );
     }
   }
 

@@ -6,6 +6,7 @@ import '../../core/parser/source_repo_manager.dart';
 import '../../core/source/source_service.dart';
 import '../../core/storage/providers.dart';
 import '../explore/explore_screen.dart';
+import '../settings/cloudflare_verify_screen.dart';
 
 /// Màn hình Xếp Hạng (Tab 3): Đọc nhiều / Đề cử / Hoàn thành từ `explore_cache`.
 class RankingScreen extends ConsumerStatefulWidget {
@@ -43,7 +44,22 @@ class _RankingScreenState extends ConsumerState<RankingScreen> {
     } on CloudflareBlockedException catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(e.message)),
+          SnackBar(
+            content: Text(e.message),
+            action: SnackBarAction(
+              label: 'Xác minh',
+              onPressed: () async {
+                final ok = await CloudflareVerifyScreen.open(
+                  context,
+                  sourceId: e.sourceId,
+                  url: e.url.toString(),
+                );
+                if (ok && mounted) {
+                  await _refreshAllRankings(source);
+                }
+              },
+            ),
+          ),
         );
       }
     } catch (e) {

@@ -8,6 +8,7 @@ import '../../core/source/source_service.dart';
 import '../../core/storage/book_repository.dart';
 import '../../core/storage/providers.dart';
 import '../../core/translator/translation_pipeline.dart';
+import '../settings/cloudflare_verify_screen.dart';
 import '../theme/app_theme.dart';
 
 /// Màn hình Trình Đọc (MVP-1 / GĐ 2):
@@ -146,6 +147,26 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
             content = await repo.getChapterContent(chapterId);
           } on CloudflareBlockedException catch (e) {
             fetchError = e.message;
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(e.message),
+                  action: SnackBarAction(
+                    label: 'Xác minh',
+                    onPressed: () async {
+                      final ok = await CloudflareVerifyScreen.open(
+                        context,
+                        sourceId: e.sourceId,
+                        url: e.url.toString(),
+                      );
+                      if (ok && mounted) {
+                        await _loadChapter(chapterId, forceFetch: true);
+                      }
+                    },
+                  ),
+                ),
+              );
+            }
           } catch (e) {
             fetchError = 'Không thể tải nội dung chương: $e';
           }

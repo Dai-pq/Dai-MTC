@@ -382,6 +382,35 @@ class SourceRepoManager {
     );
   }
 
+  /// Hợp nhất header mới (ví dụ `Cookie`, `User-Agent` sau khi người dùng tự xác minh Cloudflare)
+  /// vào `sources.headers_json` mà không xóa các header sẵn có (như `Referer`).
+  Future<void> updateSourceHeaders(
+    String sourceId,
+    Map<String, String> headersToMerge, {
+    bool markRequiresWebviewCookie = true,
+  }) async {
+    final existing = await getSourceById(sourceId);
+    if (existing == null) {
+      throw StateError('Không tìm thấy nguồn $sourceId.');
+    }
+    final merged = <String, String>{...existing.headers};
+    for (final entry in headersToMerge.entries) {
+      final value = entry.value.trim();
+      if (value.isNotEmpty) {
+        merged[entry.key] = value;
+      }
+    }
+    await db.update(
+      'sources',
+      {
+        'headers_json': jsonEncode(merged),
+        if (markRequiresWebviewCookie) 'requires_webview_cookie': 1,
+      },
+      where: 'id = ?',
+      whereArgs: [sourceId],
+    );
+  }
+
   Future<void> deleteSource(String sourceId) async {
     await db.delete('sources', where: 'id = ?', whereArgs: [sourceId]);
   }
