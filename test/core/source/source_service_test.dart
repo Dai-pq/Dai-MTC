@@ -217,6 +217,14 @@ void main() {
 
       final db = await AppDatabase.openInMemory();
       addTearDown(db.close);
+      await db.db.insert('sources', {
+        'id': source.id,
+        'name': source.name,
+        'base_url': source.baseUrl,
+        'lang': source.lang,
+        'charset': source.charset,
+        'rule_json': source.ruleJson,
+      });
       final repo = BookRepository(db.db);
 
       const seedBook = BookRecord(
@@ -293,6 +301,14 @@ void main() {
 
       final db = await AppDatabase.openInMemory();
       addTearDown(db.close);
+      await db.db.insert('sources', {
+        'id': source.id,
+        'name': source.name,
+        'base_url': source.baseUrl,
+        'lang': source.lang,
+        'charset': source.charset,
+        'rule_json': source.ruleJson,
+      });
       final repo = BookRepository(db.db);
       await repo.upsertBook(
         const BookRecord(
