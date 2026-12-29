@@ -256,12 +256,19 @@ class BookRepository {
     return BookRecord.fromMap(rows.first);
   }
 
+  /// Cập nhật hoặc thêm mới truyện mà KHÔNG dùng `INSERT OR REPLACE`
+  /// (tránh kích hoạt `ON DELETE CASCADE` làm mất `chapters`, `translations`, `glossary_terms`).
   Future<void> upsertBook(BookRecord book) async {
-    await db.insert(
+    final values = book.toMap();
+    final updated = await db.update(
       'books',
-      book.toMap(),
-      conflictAlgorithm: ConflictAlgorithm.replace,
+      values,
+      where: 'id = ?',
+      whereArgs: [book.id],
     );
+    if (updated == 0) {
+      await db.insert('books', values);
+    }
   }
 
   Future<void> toggleBookmark(String bookId, bool enabled) async {

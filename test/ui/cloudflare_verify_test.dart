@@ -55,17 +55,19 @@ void main() {
     });
 
     testWidgets('desktop fallback screen saves manually pasted Cookie and pops true', (tester) async {
-      final db = await AppDatabase.openInMemory();
-      addTearDown(db.close);
-
-      final manager = SourceRepoManager(db: db.db);
-      await manager.importFromJsonString('''
-      {
-        "id": "src_cf_ui",
-        "name": "CF UI Source",
-        "base_url": "https://cf-ui.invalid"
-      }
-      ''');
+      late AppDatabase db;
+      late SourceRepoManager manager;
+      await tester.runAsync(() async {
+        db = await AppDatabase.openInMemory();
+        manager = SourceRepoManager(db: db.db);
+        await manager.importFromJsonString('''
+        {
+          "id": "src_cf_ui",
+          "name": "CF UI Source",
+          "base_url": "https://cf-ui.invalid"
+        }
+        ''');
+      });
 
       bool? popResult;
       await tester.pumpWidget(
@@ -103,15 +105,20 @@ void main() {
         'cf_clearance=manual_session_ok',
       );
       await tester.tap(find.text('Đã xong & Lưu phiên'));
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
       await tester.pumpAndSettle();
 
       expect(popResult, isTrue);
-      final updated = await manager.getSourceById('src_cf_ui');
+      SourcePluginRecord? updated;
+      await tester.runAsync(() async {
+        updated = await manager.getSourceById('src_cf_ui');
+      });
       expect(updated?.headers['Cookie'], 'cf_clearance=manual_session_ok');
 
-      // Xóa cây widget & xả timer SnackBar trước khi kết thúc test.
+      // Xóa cây widget & xả timer SnackBar trước khi đóng DB.
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(seconds: 5));
+      await tester.runAsync(() => db.close());
     });
   });
 }
