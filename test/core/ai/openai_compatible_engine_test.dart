@@ -158,4 +158,76 @@ void main() {
       expect(e.message, isNot(contains('AIzaSyTestSecretKey123456')));
     }
   });
+
+  test('blocks sending API key over cleartext HTTP to non-loopback host', () async {
+    var networkCalled = false;
+    final adapter = _MockAiAdapter((options) async {
+      networkCalled = true;
+      return ResponseBody.fromBytes(utf8.encode('{}'), 200);
+    });
+
+    final dio = Dio()..httpClientAdapter = adapter;
+    final openaiPreset = AiProviderPreset.onboardingPresets[3];
+    final engine = OpenAiCompatibleEngine(
+      preset: openaiPreset,
+      apiKey: 'sk-cleartext-secret-key',
+      baseUrlOverride: 'http://api.example.invalid/v1',
+      dio: dio,
+    );
+
+    try {
+      await engine.translate(
+        const TranslationRequest(
+          rawTitle: 'Test',
+          paragraphs: ['测试'],
+          sourceLang: 'zh',
+        ),
+      );
+      fail('Expected AiEngineException');
+    } on AiEngineException catch (e) {
+      expect(networkCalled, isFalse);
+      expect(e.message, contains('HTTP không mã hóa'));
+      expect(e.message, isNot(contains('sk-cleartext-secret-key')));
+    }
+  });
+
+  test('allows local HTTP loopback for Ollama', () async {
+    final adapter = _MockAiAdapter((options) async {
+      final body = jsonEncode({
+        'choices': [
+          {
+            'message': {
+              'content': 'TITLE: Chương 1\n[1] Xin chào.',
+            },
+          },
+        ],
+        'usage': {'prompt_tokens': 10, 'completion_tokens': 5},
+      });
+      return ResponseBody.fromBytes(
+        utf8.encode(body),
+        200,
+        headers: {
+          Headers.contentTypeHeader: ['application/json'],
+        },
+      );
+    });
+
+    final dio = Dio()..httpClientAdapter = adapter;
+    final ollamaPreset = AiProviderPreset.onboardingPresets.last;
+    final engine = OpenAiCompatibleEngine(
+      preset: ollamaPreset,
+      apiKey: '',
+      baseUrlOverride: 'http://127.0.0.1:11434/v1',
+      dio: dio,
+    );
+
+    final result = await engine.translate(
+      const TranslationRequest(
+        rawTitle: '第一章',
+        paragraphs: ['你好'],
+        sourceLang: 'zh',
+      ),
+    );
+    expect(result.paragraphs, ['Xin chào.']);
+  });
 }

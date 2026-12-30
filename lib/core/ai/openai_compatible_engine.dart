@@ -103,12 +103,43 @@ class OpenAiCompatibleEngine implements TranslationEngine {
     return out;
   }
 
+  static bool _isLoopbackHost(String host) {
+    final normalized = host.toLowerCase();
+    return normalized == 'localhost' ||
+        normalized == '127.0.0.1' ||
+        normalized == '::1' ||
+        normalized == '10.0.2.2';
+  }
+
+  /// Chặn gửi API Key (`Authorization: Bearer`) qua HTTP không mã hóa ra ngoài loopback (GĐ 11.3).
+  void _validateTransportSecurity(String endpointUrl) {
+    final uri = Uri.tryParse(endpointUrl);
+    if (uri == null || !uri.hasScheme || uri.host.isEmpty) {
+      throw const AiEngineException(
+        'Base URL AI không hợp lệ. Vui lòng nhập địa chỉ HTTPS hợp lệ.',
+      );
+    }
+    final scheme = uri.scheme.toLowerCase();
+    if (scheme == 'https') return;
+    if (scheme == 'http' && _isLoopbackHost(uri.host)) return;
+    if (scheme == 'http') {
+      throw AiEngineException(
+        'Từ chối gửi dữ liệu/API Key qua kết nối HTTP không mã hóa (${uri.host}). '
+        'Hãy dùng HTTPS (HTTP chỉ được phép cho máy chủ cục bộ localhost/127.0.0.1).',
+      );
+    }
+    throw AiEngineException(
+      'Giao thức Base URL AI không được hỗ trợ ($scheme). Chỉ chấp nhận HTTPS.',
+    );
+  }
+
   @override
   Future<TranslationResult> translate(TranslationRequest request) async {
     final sanitizedKey = apiKey.replaceAll(RegExp(r'\s+'), '');
     if (requiresApiKey && sanitizedKey.isEmpty) {
       throw const AiEngineException('Thiếu API Key cho nhà cung cấp AI.');
     }
+    _validateTransportSecurity(_endpoint);
 
     final systemPrompt = TranslationPromptCodec.buildSystemPrompt(
       sourceLang: request.sourceLang,

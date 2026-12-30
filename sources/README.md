@@ -1,16 +1,15 @@
-# Kho nguồn mẫu (ngoài `lib/`)
+# Mẫu cấu trúc Kho nguồn (RFC `example.invalid`)
 
-Thư mục này chứa file rule JSON mẫu (`sample-index.json`) tách hoàn toàn khỏi mã nguồn ứng dụng (`lib/`).
-Ứng dụng OpenNovelAI **không hardcode bất kỳ tên miền web truyện nào trong `lib/`**.
+Thư mục này **chỉ chứa tệp ví dụ cấu trúc** (`example-index.json`) dùng tên miền giả định chuẩn RFC 2606 (`*.invalid`) để minh họa schema và chạy unit test parser.
 
-## Cách nạp vào ứng dụng
+> **Tuân thủ `DISCLAIMER.md` & GPL-3.0:** Kho mã nguồn chính **không tích hợp sẵn bất kỳ tên miền web truyện thực tế nào** (cả trong `lib/` lẫn trong `sources/`). Người dùng tự tạo hoặc nhập kho nguồn công khai bên ngoài theo ý muốn.
+
+## Cách nạp kho nguồn của riêng bạn vào ứng dụng
 1. Mở app → **Cài Đặt** → **Quản lý kho nguồn** (hoặc biểu tượng nguồn ở tab **Khám Phá**).
 2. Chọn một trong hai cách:
-   - **Nạp từ URL ngoài:** dán URL raw của file JSON (ví dụ: `https://raw.githubusercontent.com/Dai-pq/Dai-MTC/main/sources/sample-index.json`, hoặc bất kỳ kho nguồn cộng đồng nào khác).
-   - **Import cục bộ:** dán trực tiếp nội dung JSON từ `sample-index.json`.
-
-> Sau này có thể tách thư mục `sources/` sang một repository riêng mà không cần sửa logic loader trong `lib/`.
+   - **URL Index:** dán URL tệp JSON kho nguồn bên ngoài của bạn.
+   - **Dán JSON:** dán trực tiếp nội dung JSON nguồn tuân thủ [SOURCE_RULE_SCHEMA.md](../docs/SOURCE_RULE_SCHEMA.md).
 
 ## Quy chuẩn kiểm chứng
-- Mọi nguồn đều tuân thủ [SOURCE_RULE_SCHEMA.md](../docs/SOURCE_RULE_SCHEMA.md).
-- Không commit nội dung truyện có bản quyền vào repo; các bài test trong `test/core/source/sample_sources_test.dart` chỉ chạy trên HTML fixture giả lập trong `test/fixtures/`.
+- Mọi mẫu trong `sources/` đều phải dùng tên miền `.invalid` / `example.com` và vượt qua [sample_sources_test.dart](../test/core/source/sample_sources_test.dart).
+- Không commit tên miền web truyện thật hay nội dung truyện có bản quyền vào kho mã nguồn chính.

@@ -1,11 +1,11 @@
 {
-  "repo_name": "OpenNovelAI Sample Sources (VN + CN)",
+  "repo_name": "OpenNovelAI Example Source Schema (RFC example.invalid)",
   "schema_version": 1,
   "sources": [
     {
-      "id": "src_truyenfull_live",
-      "name": "TruyenFull (VN)",
-      "base_url": "https://truyenfull.live",
+      "id": "src_example_vn_utf8",
+      "name": "Example VN Source (UTF-8 Template)",
+      "base_url": "https://vn-example.invalid",
       "mirror_urls": [],
       "lang": "vi",
       "type": "rule",
@@ -100,9 +100,9 @@
       }
     },
     {
-      "id": "src_piaotia_cn",
-      "name": "PiaoTia (CN · GB18030)",
-      "base_url": "https://www.piaotia.com",
+      "id": "src_example_cn_gb18030",
+      "name": "Example CN Source (GB18030 Template)",
+      "base_url": "https://cn-example.invalid",
       "mirror_urls": [],
       "lang": "zh",
       "type": "rule",
@@ -184,9 +184,8 @@
           ],
           "max_pages": 3,
           "ad_line_patterns": [
-            "飘天文学",
+            "示例广告",
             "请收藏本站",
-            "www.piaotia.com",
             "最快更新"
           ]
         }

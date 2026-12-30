@@ -34,9 +34,11 @@ void main() {
     sqfliteFfiInit();
   });
 
-  group('sources/sample-index.json validation & fixture parsing', () {
-    test('imports all sample sources and passes SourceRuleValidator with 0 errors', () async {
-      final rawJson = File('sources/sample-index.json').readAsStringSync();
+  group('sources/example-index.json validation, domain guard & fixture parsing', () {
+    test('contains only RFC .invalid domains and passes SourceRuleValidator with 0 errors', () async {
+      final rawJson = File('sources/example-index.json').readAsStringSync();
+      expect(File('sources/sample-index.json').existsSync(), isFalse);
+
       final db = await AppDatabase.openInMemory();
       addTearDown(db.close);
 
@@ -46,6 +48,12 @@ void main() {
 
       final sources = await manager.listSources();
       for (final src in sources) {
+        final uri = Uri.parse(src.baseUrl);
+        expect(
+          uri.host.endsWith('.invalid'),
+          isTrue,
+          reason: 'Repo chính chỉ được phép chứa tên miền mẫu .invalid: ${src.baseUrl}',
+        );
         final rule = SourceRule.fromJsonString(src.ruleJson);
         final check = SourceRuleValidator.validate(rule);
         expect(
@@ -61,8 +69,8 @@ void main() {
       }
     });
 
-    test('VN sample source rule parses list, detail+TOC and chapter fixtures', () async {
-      final rawJson = File('sources/sample-index.json').readAsStringSync();
+    test('VN UTF-8 template rule parses list, detail+TOC and chapter fixtures', () async {
+      final rawJson = File('sources/example-index.json').readAsStringSync();
       final listHtml = File('test/fixtures/vn_truyenfull_style/list_and_search.html')
           .readAsStringSync();
       final detailHtml = File('test/fixtures/vn_truyenfull_style/detail_and_toc.html')
@@ -74,7 +82,7 @@ void main() {
       addTearDown(db.close);
       final manager = SourceRepoManager(db: db.db);
       await manager.importFromJsonString(rawJson);
-      final vnSource = (await manager.getSourceById('src_truyenfull_live'))!;
+      final vnSource = (await manager.getSourceById('src_example_vn_utf8'))!;
 
       final dio = Dio()
         ..httpClientAdapter = _SampleFixtureAdapter((opts) async {
@@ -120,8 +128,8 @@ void main() {
       expect(ch.rawText, isNot(contains('Quảng cáo rác')));
     });
 
-    test('CN GB18030 sample source rule parses GBK list, detail->TOC redirect, and body chapter', () async {
-      final rawJson = File('sources/sample-index.json').readAsStringSync();
+    test('CN GB18030 template rule parses GBK list, detail->TOC redirect, and body chapter', () async {
+      final rawJson = File('sources/example-index.json').readAsStringSync();
 
       const cnListHtml = '''
       <html><head><meta charset="gbk"></head><body>
@@ -159,7 +167,7 @@ void main() {
         <div class="toplink">顶部链接</div>
         &nbsp;&nbsp;&nbsp;&nbsp;清风拂过青石小路，少年背着竹篓缓步前行。<br><br>
         &nbsp;&nbsp;&nbsp;&nbsp;山门之前云雾缭绕，隐约传来钟声。<br><br>
-        飘天文学最快更新，请收藏本站！
+        示例广告最快更新，请收藏本站！
         <div class="bottomlink">底部链接</div>
       </body></html>
       ''';
@@ -168,7 +176,7 @@ void main() {
       addTearDown(db.close);
       final manager = SourceRepoManager(db: db.db);
       await manager.importFromJsonString(rawJson);
-      final cnSource = (await manager.getSourceById('src_piaotia_cn'))!;
+      final cnSource = (await manager.getSourceById('src_example_cn_gb18030'))!;
 
       final dio = Dio()
         ..httpClientAdapter = _SampleFixtureAdapter((opts) async {
@@ -217,7 +225,7 @@ void main() {
       );
       expect(ch.paragraphs.length, 2);
       expect(ch.rawText, contains('清风拂过青石小路'));
-      expect(ch.rawText, isNot(contains('飘天文学')));
+      expect(ch.rawText, isNot(contains('示例广告')));
       expect(ch.rawText, isNot(contains('导航栏')));
     });
   });
