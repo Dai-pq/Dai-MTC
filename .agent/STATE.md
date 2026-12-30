@@ -1,24 +1,20 @@
 # STATE — Trạng thái dự án Dai-MTC
 
 ## [Đã xong]
-- `b6160dd`–`2fc55cf`: GĐ 0 → GĐ 10 trọn bộ (lõi đọc/dịch AI 3 tầng, nguồn end-to-end VN/CN, SQLite v2, Android/Windows native, FGS `dataSync`/`onTimeout` + `wakelock_plus`, WorkManager + Local Notifications, WebView Cloudflare thủ công).
-- `aceea3a`–`cf4f49f` (CI `52497477600`): **Kiểm thử toàn bộ TC-01..TC-15 trên Android thật (`YPQS6PI7JBCY4LHE`) & Windows EXE** + vá sạch **8 lỗi thực tế (BUG-FT-1..8)** phát hiện trong field test:
-  - **PASS trên máy thật:** **TC-01 (Win `106.8 MB` & Android)**, **TC-02 (+BUG-FT-1)**, **TC-03 (`Đã gắn API Key`, `KEY_LEAK_COUNT=0`)**, **TC-04 (+BUG-FT-2 incremental TOC 450 chương/4s)**, **TC-05 (`PiaoTia` GB18030 2.022 & 4.146 chương)**, **TC-07 (Novel Fever ghép nguồn giữ Ch. 120)**, **TC-08 (Replace Rules)**, **TC-10 (Android FGS `dataSync` tải 10/20 chương + Pause/Resume)**, **TC-11 (WorkManager không còn `database_closed`)**, **TC-13/14 (truyện >2.000/4.000 chương mượt <1s, RAM `165.6 MB PSS`)**.
-  - **Đã vá & đóng gói xong trong CI `52497477600` (`cf4f49f`, xanh 100% — Analyze & 74 Tests ✓, Android APK ✓, Windows EXE ✓):**
-    - **BUG-FT-5:** `SnackBarAction` stale context + `clearSnackBars()`.
-    - **BUG-FT-6 (P0 Gemini):** `OpenAiCompatibleEngine` parse mảng lỗi JSON `[{"error": ...}]` của Google Gemini + lọc khoảng trắng API key + `_redactSecret` + nút `Kiểm tra kết nối` trên `AiOnboardingScreen`.
-    - **BUG-FT-7:** `BookDetailScreen` tự `_load()` lại tiến độ sau khi quay về từ Reader.
-    - **BUG-FT-8 (P0 Dữ liệu):** `BookRepository.upsertBookPreservingState` giữ nguyên lịch sử/đánh dấu/chuông/tiến độ/tổng chương khi mở lại truyện từ Khám Phá/Tìm Kiếm.
+- `b6160dd`–`5541774`: GĐ 0 → GĐ 10 (lõi đọc/dịch AI 3 tầng, nguồn end-to-end VN/CN, SQLite v2, Android/Windows native, FGS `dataSync`/`onTimeout` + `wakelock_plus`, WorkManager + Local Notifications, WebView Cloudflare thủ công, vá 8 lỗi thực tế `BUG-FT-1..8`).
+- **GĐ 11.2 (CI Release):** Nâng `.github/workflows/ci.yml` lên Actions tương thích Node 24 (`checkout@v7`, `setup-java@v6`, `upload-artifact@v7`, `download-artifact@v8`, `softprops/action-gh-release@v3`), build cả `universal` & `arm64-v8a` APK + `OpenNovelAI-windows-x64.zip` + `SHA256SUMS.txt` + job `publish_release` khi đẩy tag `v*`.
+- **GĐ 11.3 (Pháp lý & Bảo mật P0):**
+  - Sao lưu `sources/sample-index.json` ra ngoài Git (`E:\OpenNovelAI_LocalSources\sample-index.json`), xóa tên miền thật khỏi repo chính và thay bằng `sources/example-index.json` dùng chuẩn RFC `*.invalid` kèm test chặn hồi quy tên miền.
+  - Tắt `android:usesCleartextTraffic="true"` toàn cục, thay bằng `network_security_config.xml` chỉ cho phép cleartext cho `localhost`/`127.0.0.1`/`10.0.2.2` (Ollama); chặn gửi API Key qua `http://` ngoài loopback trong `OpenAiCompatibleEngine` kèm unit test.
+- **Chuẩn hóa tài liệu kiểm chứng:** Khôi phục đúng mã TC gốc (`TC-09` tắt màn hình 10p, `TC-10` force-kill resume, `TC-11` mất mạng/429) trong `docs/FIELD_TEST_REPORT.md` và cập nhật luật nghiệm thu trung thực trong `.agent/RULES.md`.
 
 ## [Đang làm]
-- Chờ người dùng quyết định: cài APK mới `52497477600` (đã vá BUG-FT-5..8) để chạy lại **TC-06** (dịch thật Gemini + nút `Kiểm tra kết nối`), và chuyển sang **GĐ 11** (`integration_test/` trên CI).
+- **GĐ 11.1 & 11.4:** Chờ người dùng tạo release keystore & nạp 4 GitHub Secrets theo `docs/RELEASE_SIGNING.md`, kích hoạt build APK ký cố định rồi chạy kiểm chứng thực tế **TC-06** (10 chương CN dịch Gemini thật + đo token), **TC-09/10/11 gốc** và **TC-15** (cài đè giữ dữ liệu).
 
 ## [Tiếp theo]
-- Chạy lại **TC-06** trên APK `52497477600` (xác nhận dịch chương CN bằng Gemini thật hoặc xem thông báo lỗi HTTP chính xác nếu key/quota gặp hạn mức).
-- **GĐ 11:** Bổ sung `integration_test/` chạy tự động trên CI, chốt toàn bộ `docs/FIELD_TEST_REPORT.md`.
-- Chỉ gắn tag & push `v0.1.0` sau khi GĐ 11 hoàn tất, CI xanh và người dùng xác nhận duyệt.
+- Sau khi GĐ 11 đạt đủ Exit Criteria: chuyển sang **GĐ 12** (nhúng thật 3 font `.ttf` SIL OFL 1.1, hiển thị ảnh bìa có `Referer`, nối `previousSummary`, dọn nút `"Tải truyện về máy"` & tab `"Ghi Chú"` tĩnh, cập nhật preset DeepSeek, đồng bộ tài liệu bỏ chữ `Drift`, thêm `integration_test/` trên CI) → phát hành `v0.1.0-beta`.
 
 ## Backlog (P1/P2)
-- P1: Cấu hình 4 GitHub Secrets keystore (theo `docs/RELEASE_SIGNING.md`) để đóng TC-15.
-- P1: Nâng `actions/checkout@v4` / `actions/setup-java@v4` / `actions/upload-artifact@v4` tránh cảnh báo Node20.
-- P2: Sao lưu/khôi phục (không chứa key), FTS5, TTS, VietPhrase offline (v0.5), thống kê token theo ngày, cache ảnh bìa.
+- P1: Thay `E:\sdks\flutter` (shallow clone bị kẹt `git fetch --tags`) bằng bản Flutter Windows Official ZIP nếu muốn chạy `flutter test` cục bộ.
+- P1 (GĐ 14): Sao lưu/Khôi phục local an toàn (lọc API Key & Cookie), First-Run Onboarding, Importer tập con Legado JSON, SSE streaming thật, viết lại `isPagedMode`.
+- P2 (GĐ 15–16): Chạy nền `DownloadQueueWorker` độc lập UI Isolate / UIDT Job, Batch API (-50%), WebView2 Windows, Remote Model Catalog, VietPhrase offline (`v0.5`).
