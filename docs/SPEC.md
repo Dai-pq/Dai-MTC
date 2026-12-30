@@ -1,7 +1,7 @@
 # SPEC — OpenNovelAI (Ứng dụng Đọc truyện & Dịch AI Mã nguồn mở)
 
-> **Phiên bản:** v1.1 (Locked) · **Giấy phép:** GPL-3.0 · **Mô hình:** Open-Source / Local-First / BYOK
-> **Nền tảng:** Android & Windows (Flutter + SQLite/Drift) · **Repo:** `Dai-pq/Dai-MTC`
+> **Phiên bản:** v1.2 (Synced with `sqflite` implementation) · **Giấy phép:** GPL-3.0 · **Mô hình:** Open-Source / Local-First / BYOK
+> **Nền tảng:** Android & Windows (Flutter + SQLite `sqflite` / `sqflite_common_ffi`) · **Repo:** `Dai-pq/Dai-MTC`
 
 ---
 
@@ -65,7 +65,7 @@
 
 ---
 
-## 3. Ánh xạ Giao diện & Schema SQLite (Drift) (P0-3)
+## 3. Ánh xạ Giao diện & Schema SQLite (`sqflite` / `sqflite_common_ffi`) (P0-3)
 
 ### 3.1. Các màn hình chính (từ khảo sát Novel Fever)
 1. **Tủ Truyện (`/library`):** Sub-tab `Lịch sử` \| `Đánh dấu`, trạng thái `pending_match`, menu sách Bottom Sheet (`Tải truyện`, `Xóa`, `Thông báo`, `Glossary`, `Quy tắc thay chữ`), màn `Sắp xếp tủ truyện`, nút **Nhập nhanh kệ sách**.
@@ -76,7 +76,7 @@
 6. **Trình Đọc (`/reader/:chapterId`):** 2 chế độ `Cuộn dọc` / `Lật trang`, thanh tiêu đề mảnh (`< Tên chương ... % ⚙`), Bottom Sheet 2 tab (`Thông tin` / `Cài đặt`: cỡ chữ, 8 màu, 7 font OFL, `Tự động` cuộn, `Nghe` TTS, bôi đen → `Thay thế toàn truyện`).
 7. **Cài Đặt & AI (`/settings`):** Onboarding 3 bước (Gemini mặc định, DeepSeek #2), Kho Nguồn (URL/QR), Hàng đợi Treo máy & Ngân sách, Quy tắc thay chữ toàn cục, Sao lưu/Khôi phục.
 
-### 3.2. Schema SQLite cốt lõi (Drift)
+### 3.2. Schema SQLite cốt lõi (`AppDatabase` v2)
 - `source_repos`, `sources` (có `mirror_urls_json`, `charset`, `headers_json`, `requires_webview_cookie`, `timeout_ms`)
 - `books` (có `book_identity_key`, `match_status`: `matched` | `pending_match`, `in_history`, `in_bookmark`, `notify_enabled`, `last_read_chapter_idx`, `total_chapters`, `latest_chapter_title`, `last_check_at`)
 - `chapters` (`UNIQUE(book_id, url)`, `idx`, `title`, `raw_hash`, `content_status`: `empty` | `raw` | `translated` | `stale`)
