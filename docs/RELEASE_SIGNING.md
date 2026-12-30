@@ -32,14 +32,19 @@ Vào **GitHub Repository → Settings → Secrets and variables → Actions → 
 | `ANDROID_KEY_ALIAS` | Alias của khóa (ví dụ `open_novel_ai`) |
 | `ANDROID_KEY_PASSWORD` | Mật khẩu key (`keyPassword`) |
 
-## 3. Cách CI sử dụng khóa ký
-- Nếu đã cấu hình đủ 4 Secrets trên: `ci.yml` tự động giải mã keystore tạm trong runner, ghi `android/key.properties` tạm và ký `app-release.apk` bằng khóa release.
-- Nếu chưa cấu hình Secrets: `ci.yml` tự động fallback sang khóa debug để vẫn build và smoke test được.
+## 3. Cách CI sử dụng khóa ký & phát hành GitHub Release
+- Nếu đã cấu hình đủ 4 Secrets trên: `ci.yml` tự động giải mã keystore tạm trong runner, ghi `android/key.properties` tạm và ký `OpenNovelAI-android-universal.apk` + `OpenNovelAI-android-arm64-v8a.apk` bằng khóa release.
+- Nếu chưa cấu hình Secrets: `ci.yml` tự động fallback sang khóa debug (kèm cảnh báo) để vẫn build và smoke test được.
+- Khi đẩy tag `v*` (ví dụ `v0.1.0-beta` hoặc `v0.1.0`), job `publish_release` trong `ci.yml` tự động tạo **GitHub Release** đính kèm:
+  - `OpenNovelAI-android-arm64-v8a.apk`
+  - `OpenNovelAI-android-universal.apk`
+  - `OpenNovelAI-windows-x64.zip`
+  - `SHA256SUMS.txt`
 
-## 4. Phát hành tag `v0.1.0`
-Chỉ gắn và push tag sau khi hoàn tất GĐ 11, CI xanh 100% và bạn xác nhận smoke test thực tế đạt yêu cầu:
+## 4. Phát hành tag
+Chỉ gắn và push tag sau khi hoàn tất điều kiện của giai đoạn tương ứng, CI xanh 100% và bạn xác nhận smoke test thực tế đạt yêu cầu:
 
 ```powershell
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.1.0-beta
+git push origin v0.1.0-beta
 ```
