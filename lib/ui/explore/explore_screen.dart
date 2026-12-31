@@ -137,8 +137,36 @@ class _ExploreSourceBody extends ConsumerStatefulWidget {
 
 class _ExploreSourceBodyState extends ConsumerState<_ExploreSourceBody> {
   bool _refreshing = false;
-  int _reloadTick = 0;
   final Set<String> _autoTriedSourceIds = {};
+  Future<List<ExploreCacheEntry?>>? _cacheFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    _cacheFuture = _loadCache();
+  }
+
+  @override
+  void didUpdateWidget(covariant _ExploreSourceBody oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.activeSource.id != widget.activeSource.id) {
+      _cacheFuture = _loadCache();
+    }
+  }
+
+  Future<List<ExploreCacheEntry?>> _loadCache() {
+    final manager = ref.read(sourceRepoManagerProvider);
+    return Future.wait([
+      manager.getExploreSection(
+        sourceId: widget.activeSource.id,
+        section: 'featured',
+      ),
+      manager.getExploreSection(
+        sourceId: widget.activeSource.id,
+        section: 'latest',
+      ),
+    ]);
+  }
 
   Future<void> _refreshExplore({bool showFeedback = true}) async {
     if (_refreshing) return;
@@ -157,7 +185,7 @@ class _ExploreSourceBodyState extends ConsumerState<_ExploreSourceBody> {
         section: 'latest',
       );
       if (mounted) {
-        setState(() => _reloadTick++);
+        setState(() => _cacheFuture = _loadCache());
         if (showFeedback) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
@@ -219,20 +247,8 @@ class _ExploreSourceBodyState extends ConsumerState<_ExploreSourceBody> {
 
   @override
   Widget build(BuildContext context) {
-    final manager = ref.watch(sourceRepoManagerProvider);
-
     return FutureBuilder<List<ExploreCacheEntry?>>(
-      key: ValueKey('${widget.activeSource.id}_$_reloadTick'),
-      future: Future.wait([
-        manager.getExploreSection(
-          sourceId: widget.activeSource.id,
-          section: 'featured',
-        ),
-        manager.getExploreSection(
-          sourceId: widget.activeSource.id,
-          section: 'latest',
-        ),
-      ]),
+      future: _cacheFuture,
       builder: (context, snapshot) {
         final featured = snapshot.data?[0]?.items ?? const <ExploreBookItem>[];
         final latest = snapshot.data?[1]?.items ?? const <ExploreBookItem>[];

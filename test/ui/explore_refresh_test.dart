@@ -133,11 +133,9 @@ void main() {
     await _waitFor(tester, find.text('Truyện Đề Cử Hot'));
     expect(find.text('Truyện Đề Cử Hot'), findsOneWidget);
     expect(find.byType(GridView), findsWidgets);
-    await tester.scrollUntilVisible(
-      find.text('Truyện Mới Cập Nhật'),
-      200,
-      scrollable: find.byType(Scrollable).first,
-    );
+    await tester.drag(find.byType(ListView).first, const Offset(0, -350));
+    await tester.pumpAndSettle();
+    await _waitFor(tester, find.text('Truyện Mới Cập Nhật'));
     expect(find.text('Truyện Mới Cập Nhật'), findsOneWidget);
 
     // Xác minh đã ghi vào explore_cache
