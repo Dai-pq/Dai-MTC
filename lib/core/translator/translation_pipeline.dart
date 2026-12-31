@@ -1,5 +1,6 @@
 import '../ai/openai_compatible_engine.dart';
 import '../ai/translation_engine.dart';
+import 'glossary_matcher.dart';
 
 /// Pipeline dịch 3 tầng theo SPEC.md & P0-4:
 /// 1. Tầng 1: Lọc Glossary chỉ giữ thuật ngữ xuất hiện trong chunk hiện tại (tiết kiệm token).
@@ -40,12 +41,13 @@ class TranslationPipeline {
   }
 
   /// Tầng 1: Chỉ truyền các mục Glossary thực sự có mặt trong văn bản nguồn.
+  /// Sử dụng Aho-Corasick Trie cho độ phức tạp tuyến tính `O(L + matches)` với truyện dài >3.000 chương.
   List<TranslationTerm> filterRelevantGlossary(
     String rawText,
     List<TranslationTerm> allTerms,
   ) {
     if (allTerms.isEmpty || rawText.isEmpty) return const [];
-    return allTerms.where((t) => t.src.isNotEmpty && rawText.contains(t.src)).toList();
+    return GlossaryAhoCorasickMatcher(allTerms).findMatches(rawText);
   }
 
   static final RegExp _preambleRegex = RegExp(

@@ -241,6 +241,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           ),
           const Divider(height: 1),
           ListTile(
+            leading: const Icon(Icons.bar_chart_outlined),
+            title: const Text('Thống kê Token & Chi phí AI'),
+            subtitle: const Text(
+              'Theo dõi token đã dùng theo truyện/ngày & so sánh tiết kiệm Batch (-50%)',
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => context.push('/settings/stats'),
+          ),
+          const Divider(height: 1),
+          ListTile(
             leading: const Icon(Icons.backup_outlined),
             title: const Text('Sao lưu & Khôi phục dữ liệu (JSON)'),
             subtitle: const Text(

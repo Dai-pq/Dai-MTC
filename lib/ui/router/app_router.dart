@@ -17,6 +17,7 @@ import '../settings/download_queue_screen.dart';
 import '../settings/glossary_screen.dart';
 import '../settings/settings_screen.dart';
 import '../settings/source_manager_screen.dart';
+import '../settings/token_stats_screen.dart';
 
 class AppShell extends StatelessWidget {
   const AppShell({required this.navigationShell, super.key});
@@ -117,6 +118,10 @@ GoRouter createAppRouter({String initialLocation = '/library'}) {
                   GoRoute(
                     path: 'backup',
                     builder: (context, state) => const BackupRestoreScreen(),
+                  ),
+                  GoRoute(
+                    path: 'stats',
+                    builder: (context, state) => const TokenStatsScreen(),
                   ),
                 ],
               ),

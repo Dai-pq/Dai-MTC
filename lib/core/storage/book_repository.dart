@@ -893,6 +893,97 @@ class BookRepository {
       );
     });
   }
+
+  /// Thống kê tổng token & phân bổ theo từng truyện / theo ngày từ bảng `translations` (GĐ 15.2).
+  Future<TokenUsageSummary> getTokenUsageSummary({int recentDays = 7}) async {
+    final rows = await db.rawQuery('''
+      SELECT t.tokens_in, t.tokens_out, t.model, t.created_at,
+             c.book_id, COALESCE(b.title, c.book_id) AS book_title
+      FROM translations t
+      INNER JOIN chapters c ON c.id = t.chapter_id
+      LEFT JOIN books b ON b.id = c.book_id
+      ORDER BY t.created_at DESC
+    ''');
+
+    var totalIn = 0;
+    var totalOut = 0;
+    final byBook = <String, _MutableBookTokens>{};
+    final byDay = <String, _MutableDayTokens>{};
+    final byModel = <String, ({int tokensIn, int tokensOut})>{};
+
+    for (final r in rows) {
+      final tIn = (r['tokens_in'] as int?) ?? 0;
+      final tOut = (r['tokens_out'] as int?) ?? 0;
+      final model = ((r['model'] as String?) ?? 'unknown').trim();
+      final createdAt = (r['created_at'] as int?) ?? 0;
+      final bookId = (r['book_id'] as String?) ?? 'unknown';
+      final bookTitle = (r['book_title'] as String?) ?? bookId;
+
+      totalIn += tIn;
+      totalOut += tOut;
+
+      final prevModel = byModel[model] ?? (tokensIn: 0, tokensOut: 0);
+      byModel[model] = (
+        tokensIn: prevModel.tokensIn + tIn,
+        tokensOut: prevModel.tokensOut + tOut,
+      );
+
+      final bookAcc = byBook.putIfAbsent(
+        bookId,
+        () => _MutableBookTokens(bookId: bookId, title: bookTitle),
+      );
+      bookAcc.chapters++;
+      bookAcc.tokensIn += tIn;
+      bookAcc.tokensOut += tOut;
+      bookAcc.lastModel = model;
+
+      if (createdAt > 0) {
+        final dt = DateTime.fromMillisecondsSinceEpoch(createdAt);
+        final dayKey =
+            '${dt.year.toString().padLeft(4, '0')}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
+        final dayAcc =
+            byDay.putIfAbsent(dayKey, () => _MutableDayTokens(dayKey));
+        dayAcc.chapters++;
+        dayAcc.tokensIn += tIn;
+        dayAcc.tokensOut += tOut;
+      }
+    }
+
+    final bookList = byBook.values
+        .map(
+          (b) => BookTokenUsage(
+            bookId: b.bookId,
+            title: b.title,
+            translatedChapters: b.chapters,
+            tokensIn: b.tokensIn,
+            tokensOut: b.tokensOut,
+            lastModel: b.lastModel,
+          ),
+        )
+        .toList()
+      ..sort((a, b) => b.totalTokens.compareTo(a.totalTokens));
+
+    final dayList = byDay.values
+        .map(
+          (d) => DailyTokenUsage(
+            dateKey: d.dateKey,
+            translatedChapters: d.chapters,
+            tokensIn: d.tokensIn,
+            tokensOut: d.tokensOut,
+          ),
+        )
+        .toList()
+      ..sort((a, b) => b.dateKey.compareTo(a.dateKey));
+
+    return TokenUsageSummary(
+      translatedChapters: rows.length,
+      totalTokensIn: totalIn,
+      totalTokensOut: totalOut,
+      byModel: byModel,
+      byBook: bookList,
+      recentDays: dayList.take(recentDays).toList(),
+    );
+  }
 }
 
 class GlossaryTermRecord {
@@ -971,4 +1062,78 @@ class QueueSessionOverview {
 
   bool get hasActiveOrPending => pendingCount > 0 || runningCount > 0;
   bool get hasPausedOrFailed => pausedCount > 0 || failedCount > 0;
+}
+
+class _MutableBookTokens {
+  _MutableBookTokens({required this.bookId, required this.title});
+  final String bookId;
+  final String title;
+  int chapters = 0;
+  int tokensIn = 0;
+  int tokensOut = 0;
+  String lastModel = '';
+}
+
+class _MutableDayTokens {
+  _MutableDayTokens(this.dateKey);
+  final String dateKey;
+  int chapters = 0;
+  int tokensIn = 0;
+  int tokensOut = 0;
+}
+
+class BookTokenUsage {
+  const BookTokenUsage({
+    required this.bookId,
+    required this.title,
+    required this.translatedChapters,
+    required this.tokensIn,
+    required this.tokensOut,
+    required this.lastModel,
+  });
+
+  final String bookId;
+  final String title;
+  final int translatedChapters;
+  final int tokensIn;
+  final int tokensOut;
+  final String lastModel;
+
+  int get totalTokens => tokensIn + tokensOut;
+}
+
+class DailyTokenUsage {
+  const DailyTokenUsage({
+    required this.dateKey,
+    required this.translatedChapters,
+    required this.tokensIn,
+    required this.tokensOut,
+  });
+
+  final String dateKey;
+  final int translatedChapters;
+  final int tokensIn;
+  final int tokensOut;
+
+  int get totalTokens => tokensIn + tokensOut;
+}
+
+class TokenUsageSummary {
+  const TokenUsageSummary({
+    required this.translatedChapters,
+    required this.totalTokensIn,
+    required this.totalTokensOut,
+    required this.byModel,
+    required this.byBook,
+    required this.recentDays,
+  });
+
+  final int translatedChapters;
+  final int totalTokensIn;
+  final int totalTokensOut;
+  final Map<String, ({int tokensIn, int tokensOut})> byModel;
+  final List<BookTokenUsage> byBook;
+  final List<DailyTokenUsage> recentDays;
+
+  int get totalTokens => totalTokensIn + totalTokensOut;
 }
