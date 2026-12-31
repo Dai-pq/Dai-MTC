@@ -325,6 +325,9 @@ void main() {
             },
           },
         ],
+      })}\n\n',
+      'data: ${jsonEncode({
+        'choices': [],
         'usage': {'prompt_tokens': 85, 'completion_tokens': 42},
       })}\n\n',
       'data: [DONE]\n\n',
@@ -370,6 +373,114 @@ void main() {
     expect(result.newTerms.single.vi, 'Lâm Phong');
     expect(result.tokensIn, 85);
     expect(result.tokensOut, 42);
+    final payload = adapter.lastRequest!.data as Map<String, dynamic>;
+    expect(payload['stream'], isTrue);
+    expect(payload['stream_options'], {'include_usage': true});
+  });
+
+  test('retries HTTP 400 without stream_options before emitting any preview',
+      () async {
+    final payloads = <Map<String, dynamic>>[];
+    final previews = <String>[];
+    final adapter = _MockAiAdapter((options) async {
+      payloads.add(options.data as Map<String, dynamic>);
+      if (payloads.length == 1) {
+        return ResponseBody.fromString('Unknown field: stream_options', 400);
+      }
+      expect(previews, isEmpty);
+      return ResponseBody.fromString(
+        'data: ${jsonEncode({
+          'choices': [
+            {
+              'delta': {'content': 'TITLE: Sample\n[1] Translated text.'},
+            },
+          ],
+        })}\n\ndata: [DONE]\n\n',
+        200,
+        headers: {
+          Headers.contentTypeHeader: ['text/event-stream'],
+        },
+      );
+    });
+    final engine = OpenAiCompatibleEngine(
+      preset: AiProviderPreset.onboardingPresets.first,
+      apiKey: 'test-key',
+      dio: Dio()..httpClientAdapter = adapter,
+    );
+
+    final result = await engine.translateWithStream(
+      securityRequest,
+      onDelta: previews.add,
+    );
+
+    expect(payloads, hasLength(2));
+    expect(payloads.first['stream_options'], {'include_usage': true});
+    expect(payloads.last.containsKey('stream_options'), isFalse);
+    expect(payloads.last['messages'], payloads.first['messages']);
+    expect(result.paragraphs, ['Translated text.']);
+    expect(previews, ['Translated text.']);
+  });
+
+  for (final scenario in [
+    (status: 400, message: 'Unknown field: stream_options', attempts: 2),
+    (status: 400, message: 'Quota exhausted', attempts: 1),
+    (status: 401, message: 'Invalid API key', attempts: 1),
+    (status: 500, message: 'Unknown stream_options', attempts: 1),
+  ]) {
+    test('bounds streaming retries for ${scenario.status}: ${scenario.message}',
+        () async {
+      var attempts = 0;
+      final previews = <String>[];
+      final adapter = _MockAiAdapter((options) async {
+        attempts++;
+        return ResponseBody.fromString(
+          jsonEncode({'error': {'message': scenario.message}}),
+          scenario.status,
+        );
+      });
+      final engine = OpenAiCompatibleEngine(
+        preset: AiProviderPreset.onboardingPresets.first,
+        apiKey: 'test-key',
+        dio: Dio()..httpClientAdapter = adapter,
+      );
+
+      await expectLater(
+        engine.translateWithStream(securityRequest, onDelta: previews.add),
+        throwsA(isA<AiEngineException>().having(
+          (error) => error.statusCode,
+          'statusCode',
+          scenario.status,
+        )),
+      );
+      expect(attempts, scenario.attempts);
+      expect(previews, isEmpty);
+    });
+  }
+
+  test('omits stream_options when streaming with Ollama', () async {
+    final adapter = _MockAiAdapter((options) async {
+      expect(
+        (options.data as Map<String, dynamic>).containsKey('stream_options'),
+        isFalse,
+      );
+      return ResponseBody.fromString(
+        jsonEncode({
+          'choices': [
+            {'message': {'content': 'TITLE: Sample\n[1] Local translation.'}},
+          ],
+        }),
+        200,
+      );
+    });
+    final engine = OpenAiCompatibleEngine(
+      preset: AiProviderPreset.onboardingPresets.last,
+      apiKey: '',
+      dio: Dio()..httpClientAdapter = adapter,
+    );
+
+    final result = await engine.translateWithStream(securityRequest);
+
+    expect(result.paragraphs, ['Local translation.']);
   });
 
   test('captures abnormal finish_reason and missing paragraph indices in translate & stream',

@@ -268,40 +268,39 @@ class OpenAiCompatibleEngine implements TranslationEngine {
     final userPrompt = TranslationPromptCodec.buildUserPrompt(request);
 
     try {
-      final response = await _dio.post<ResponseBody>(
-        _endpoint,
-        options: Options(
-          headers: {
-            ..._buildHeaders(),
-            'Accept': 'text/event-stream',
-          },
-          responseType: ResponseType.stream,
-          sendTimeout: const Duration(seconds: 30),
-          receiveTimeout: const Duration(seconds: 120),
-          validateStatus: (_) => true,
-        ),
-        data: {
-          'model': model,
-          'temperature': 0.3,
-          'stream': true,
-          'messages': [
-            {'role': 'system', 'content': systemPrompt},
-            {'role': 'user', 'content': userPrompt},
-          ],
-        },
-      );
-
-      final code = response.statusCode ?? 0;
-      final body = response.data;
-      if (body == null) {
-        throw AiEngineException(
-          'Phản hồi rỗng khi stream AI ($model).',
-          statusCode: code == 0 ? null : code,
+      var includeStreamOptions = preset.kind != AiProviderKind.ollama;
+      late final ResponseBody body;
+      while (true) {
+        final response = await _postStream(
+          systemPrompt,
+          userPrompt,
+          includeStreamOptions: includeStreamOptions,
         );
-      }
+        final code = response.statusCode ?? 0;
+        final streamBody = response.data;
+        if (streamBody == null) {
+          throw AiEngineException(
+            'Phản hồi rỗng khi stream AI ($model).',
+            statusCode: code == 0 ? null : code,
+          );
+        }
+        if (code >= 200 && code < 300) {
+          body = streamBody;
+          break;
+        }
 
-      if (code < 200 || code >= 300) {
-        final rawErrorStr = await utf8.decoder.bind(body.stream).join();
+        final rawErrorStr = await utf8.decoder.bind(streamBody.stream).join();
+        // Chỉ thử lại trước khi đọc SSE/gọi onDelta, tối đa một lần.
+        if (includeStreamOptions &&
+            code == 400 &&
+            RegExp(
+              r'stream_options|include_usage|unknown|unrecognized|'
+              r'additional properties|invalid|extra_forbidden|not supported',
+              caseSensitive: false,
+            ).hasMatch(rawErrorStr)) {
+          includeStreamOptions = false;
+          continue;
+        }
         dynamic decodedErr;
         try {
           decodedErr = jsonDecode(rawErrorStr);
@@ -323,8 +322,10 @@ class OpenAiCompatibleEngine implements TranslationEngine {
       var lastPreview = '';
       String? finishReason;
 
-      final lineStream =
-          body.stream.cast<List<int>>().transform(utf8.decoder).transform(const LineSplitter());
+      final lineStream = body.stream
+          .cast<List<int>>()
+          .transform(utf8.decoder)
+          .transform(const LineSplitter());
 
       await for (final rawLine in lineStream) {
         final line = rawLine.trim();
@@ -417,6 +418,36 @@ class OpenAiCompatibleEngine implements TranslationEngine {
     } on DioException catch (e) {
       throw _networkException(e);
     }
+  }
+
+  Future<Response<ResponseBody>> _postStream(
+    String systemPrompt,
+    String userPrompt, {
+    required bool includeStreamOptions,
+  }) {
+    return _dio.post<ResponseBody>(
+      _endpoint,
+      options: Options(
+        headers: {
+          ..._buildHeaders(),
+          'Accept': 'text/event-stream',
+        },
+        responseType: ResponseType.stream,
+        sendTimeout: const Duration(seconds: 30),
+        receiveTimeout: const Duration(seconds: 120),
+        validateStatus: (_) => true,
+      ),
+      data: {
+        'model': model,
+        'temperature': 0.3,
+        'stream': true,
+        if (includeStreamOptions) 'stream_options': {'include_usage': true},
+        'messages': [
+          {'role': 'system', 'content': systemPrompt},
+          {'role': 'user', 'content': userPrompt},
+        ],
+      },
+    );
   }
 
   @override
