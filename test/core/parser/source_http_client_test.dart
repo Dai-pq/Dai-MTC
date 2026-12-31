@@ -104,13 +104,17 @@ void main() {
     });
 
     test('rejects content-length above 10 MB before reading the body', () async {
-      var readBody = false;
-      Stream<Uint8List> body() async* {
-        readBody = true;
-        yield Uint8List(1);
-      }
+      var cancelled = false;
+      final controller = StreamController<Uint8List>(
+        onCancel: () {
+          cancelled = true;
+        },
+      );
+      addTearDown(() async {
+        if (!controller.isClosed) await controller.close();
+      });
       final adapter = _FakeHttpClientAdapter((_) async {
-        return ResponseBody(body(), 200, headers: {
+        return ResponseBody(controller.stream, 200, headers: {
           Headers.contentLengthHeader: [
             '${SourceHttpClient.maxResponseBytes + 1}',
           ],
@@ -132,7 +136,8 @@ void main() {
           'Phản hồi từ nguồn vượt quá giới hạn 10 MB.',
         )),
       );
-      expect(readBody, isFalse);
+      await Future<void>.delayed(Duration.zero);
+      expect(cancelled, isTrue);
     });
 
     test('cancels chunked response as soon as body exceeds 10 MB', () async {

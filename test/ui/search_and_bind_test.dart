@@ -14,6 +14,7 @@ import 'package:open_novel_ai/core/storage/book_repository.dart';
 import 'package:open_novel_ai/core/storage/providers.dart';
 import 'package:open_novel_ai/ui/book_detail/book_detail_screen.dart';
 import 'package:open_novel_ai/ui/router/app_router.dart';
+import 'package:open_novel_ai/ui/search/search_screen.dart';
 import 'package:open_novel_ai/ui/theme/app_theme.dart';
 
 class _SearchAndDetailAdapter implements HttpClientAdapter {
@@ -184,14 +185,12 @@ void main() {
       // Chạm vào kết quả để ghép nguồn
       await tester.tap(find.text('Ghép'));
       if (failBinding) {
-        await _waitFor(
-          tester,
-          find.text('Không thể lưu truyện. Vui lòng thử lại.'),
+        final errorBanner = find.descendant(
+          of: find.byType(SearchScreen),
+          matching: find.text('Không thể lưu truyện. Vui lòng thử lại.'),
         );
-        expect(
-          find.text('Không thể lưu truyện. Vui lòng thử lại.'),
-          findsOneWidget,
-        );
+        await _waitFor(tester, errorBanner);
+        expect(errorBanner, findsOneWidget);
         expect(find.text('Ghép / Đổi nguồn truyện'), findsOneWidget);
         expect(find.byType(BookDetailScreen), findsNothing);
         final pending = await tester.runAsync(() => repo.getBook('bk_pending_nf'));
