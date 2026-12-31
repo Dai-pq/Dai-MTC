@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -112,22 +110,14 @@ class _AiOnboardingScreenState extends ConsumerState<AiOnboardingScreen> {
     );
     if (confirmed != true || !mounted) return;
     try {
-      String contentToSave = textCtrl.text;
+      final store = VietPhraseDictionaryStore();
       final filePath = pathCtrl.text.trim();
+      final int count;
       if (filePath.isNotEmpty) {
-        final file = File(filePath);
-        if (!await file.exists()) {
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text('Không tìm thấy tệp: $filePath')),
-            );
-          }
-          return;
-        }
-        contentToSave = await file.readAsString();
+        count = await store.saveLayerFile(layer, filePath);
+      } else {
+        count = await store.saveLayerText(layer, textCtrl.text);
       }
-      final count =
-          await VietPhraseDictionaryStore().saveLayerText(layer, contentToSave);
       await _loadVietPhraseStats();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -136,10 +126,20 @@ class _AiOnboardingScreenState extends ConsumerState<AiOnboardingScreen> {
           ),
         );
       }
-    } catch (e) {
+    } on FormatException catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Lỗi đọc tệp từ điển: $e')),
+          SnackBar(content: Text(e.message)),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Không đọc được tệp từ điển. Hãy kiểm tra đường dẫn và bảng mã UTF-8.',
+            ),
+          ),
         );
       }
     }

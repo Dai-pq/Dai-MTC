@@ -993,91 +993,228 @@ class BookRepository {
     return result.renderedText;
   }
 
-  /// Tìm kiếm toàn văn trong các chương đã tải/dịch của 1 bộ truyện (GĐ 16.2, 0 đổi DB).
+  /// Áp `replace_rules` theo lô cho nhiều chương (ví dụ khi xuất EPUB truyện dài),
+  /// chỉ spawn 1 Isolate cho mỗi lô [batchSize] chương thay vì 1 Isolate/chương (SEC-05).
+  Future<Map<String, String>> getRenderedChapterTextsBatch({
+    required Map<String, String> chapterSourceTexts,
+    String? bookId,
+    int batchSize = 250,
+    Duration isolateTimeout = const Duration(seconds: 15),
+    void Function(int batchCount)? onIsolateBatchRun,
+  }) async {
+    if (chapterSourceTexts.isEmpty) return const {};
+    final rules = await listReplaceRules(bookId: bookId);
+    if (rules.isEmpty) return Map<String, String>.from(chapterSourceTexts);
+
+    final version = TextReplacerIsolate.computeRulesVersion(rules);
+    final rendered = <String, String>{};
+    final uncached = <String, String>{};
+    final allIds = chapterSourceTexts.keys.toList();
+
+    // Đọc render_cache theo từng cụm 400 ID để không vượt giới hạn bind parameter SQLite (999).
+    const queryChunkSize = 400;
+    for (var i = 0; i < allIds.length; i += queryChunkSize) {
+      final chunkIds = allIds.sublist(
+        i,
+        min(i + queryChunkSize, allIds.length),
+      );
+      final placeholders = List.filled(chunkIds.length, '?').join(',');
+      final rows = await db.rawQuery(
+        'SELECT chapter_id, rendered_text FROM render_cache '
+        'WHERE rules_version = ? AND chapter_id IN ($placeholders)',
+        [version, ...chunkIds],
+      );
+      for (final row in rows) {
+        rendered[row['chapter_id']! as String] = row['rendered_text']! as String;
+      }
+    }
+
+    for (final entry in chapterSourceTexts.entries) {
+      if (!rendered.containsKey(entry.key)) {
+        uncached[entry.key] = entry.value;
+      }
+    }
+    if (uncached.isEmpty) return rendered;
+
+    final safeBatchSize = batchSize.clamp(1, 500);
+    final uncachedEntries = uncached.entries.toList();
+    var batchesRun = 0;
+    for (var i = 0; i < uncachedEntries.length; i += safeBatchSize) {
+      final slice = Map<String, String>.fromEntries(
+        uncachedEntries.sublist(
+          i,
+          min(i + safeBatchSize, uncachedEntries.length),
+        ),
+      );
+      batchesRun++;
+      final batchRes = await TextReplacerIsolate.applyBatchInIsolate(
+        chapterTexts: slice,
+        rules: rules,
+        bookId: bookId,
+        timeout: isolateTimeout,
+      );
+      rendered.addAll(batchRes.renderedTexts);
+      if (!batchRes.hadTimeoutOrError) {
+        await db.transaction((txn) async {
+          for (final entry in batchRes.renderedTexts.entries) {
+            await txn.insert(
+              'render_cache',
+              {
+                'chapter_id': entry.key,
+                'rules_version': version,
+                'rendered_text': entry.value,
+              },
+              conflictAlgorithm: ConflictAlgorithm.replace,
+            );
+          }
+        });
+      }
+    }
+    onIsolateBatchRun?.call(batchesRun);
+    return rendered;
+  }
+
+  /// Tìm kiếm toàn văn trong các chương đã tải/dịch của 1 bộ truyện (GĐ 16.2 / SEC-05, 0 đổi DB).
+  /// Dùng lọc SQLite `LIKE` cho truy vấn ASCII/CJK không phân biệt hoa-thường Unicode,
+  /// và phân trang theo lô nhỏ (100 chương/lượt) cho truy vấn tiếng Việt có dấu để tránh OOM.
   Future<List<BookChapterSearchHit>> searchChaptersInBook({
     required String bookId,
     required String query,
     int limit = 60,
   }) async {
     final trimmed = query.trim();
-    if (trimmed.isEmpty) return const [];
+    if (trimmed.isEmpty || limit <= 0) return const [];
     final lowerQuery = trimmed.toLowerCase();
 
-    final rows = await db.rawQuery(
-      '''
-      SELECT c.id, c.idx, c.title,
-             t.translated_title, t.paragraphs_json,
-             r.raw_text
-      FROM chapters c
-      LEFT JOIN translations t ON t.chapter_id = c.id
-      LEFT JOIN chapter_raw r ON r.chapter_id = c.id
-      WHERE c.book_id = ?
-        AND (t.chapter_id IS NOT NULL OR r.chapter_id IS NOT NULL)
-      ORDER BY c.idx ASC
-      ''',
-      [bookId],
-    );
+    final isPureAscii = RegExp(r'^[\x00-\x7F]+$').hasMatch(trimmed);
+    final isCaseInvariant = lowerQuery == trimmed.toUpperCase();
+    final hasJsonEscapeRisk = trimmed.contains('"') || trimmed.contains(r'\');
+    final canUseSqliteLike =
+        (isPureAscii || isCaseInvariant) && !hasJsonEscapeRisk;
+
+    final escapedLike = trimmed
+        .replaceAll(r'\', r'\\')
+        .replaceAll('%', r'\%')
+        .replaceAll('_', r'\_');
+    final likePattern = '%$escapedLike%';
 
     final hits = <BookChapterSearchHit>[];
-    for (final row in rows) {
-      if (hits.length >= limit) break;
-      final chapterId = row['id']! as String;
-      final idx = (row['idx'] as int?) ?? 0;
-      final rawTitle = (row['title'] as String?) ?? '';
-      final trTitle = (row['translated_title'] as String?)?.trim();
-      final displayTitle =
-          (trTitle != null && trTitle.isNotEmpty) ? trTitle : rawTitle;
+    const pageSize = 100;
+    var offset = 0;
 
-      String? translatedBody;
-      final paraJson = row['paragraphs_json'] as String?;
-      if (paraJson != null && paraJson.isNotEmpty) {
-        try {
-          final decoded = jsonDecode(paraJson);
-          if (decoded is List) {
-            translatedBody = decoded.map((e) => e.toString()).join('\n');
-          }
-        } catch (_) {}
-      }
-
-      if (translatedBody != null &&
-          translatedBody.toLowerCase().contains(lowerQuery)) {
-        hits.add(
-          BookChapterSearchHit(
-            chapterId: chapterId,
-            chapterIdx: idx,
-            chapterTitle: displayTitle,
-            snippet: _buildSearchSnippet(translatedBody, lowerQuery),
-            isFromTranslation: true,
-          ),
+    while (hits.length < limit) {
+      final List<Map<String, Object?>> rows;
+      if (canUseSqliteLike) {
+        rows = await db.rawQuery(
+          '''
+          SELECT c.id, c.idx, c.title,
+                 t.translated_title, t.paragraphs_json,
+                 r.raw_text
+          FROM chapters c
+          LEFT JOIN translations t ON t.chapter_id = c.id
+          LEFT JOIN chapter_raw r ON r.chapter_id = c.id
+          WHERE c.book_id = ?
+            AND (t.chapter_id IS NOT NULL OR r.chapter_id IS NOT NULL)
+            AND (
+              c.title LIKE ? ESCAPE '\\'
+              OR t.translated_title LIKE ? ESCAPE '\\'
+              OR t.paragraphs_json LIKE ? ESCAPE '\\'
+              OR r.raw_text LIKE ? ESCAPE '\\'
+            )
+          ORDER BY c.idx ASC
+          LIMIT ? OFFSET ?
+          ''',
+          [
+            bookId,
+            likePattern,
+            likePattern,
+            likePattern,
+            likePattern,
+            pageSize,
+            offset,
+          ],
         );
-        continue;
-      }
-
-      final rawBody = (row['raw_text'] as String?) ?? '';
-      if (rawBody.isNotEmpty && rawBody.toLowerCase().contains(lowerQuery)) {
-        hits.add(
-          BookChapterSearchHit(
-            chapterId: chapterId,
-            chapterIdx: idx,
-            chapterTitle: displayTitle,
-            snippet: _buildSearchSnippet(rawBody, lowerQuery),
-            isFromTranslation: false,
-          ),
-        );
-        continue;
-      }
-
-      if (displayTitle.toLowerCase().contains(lowerQuery)) {
-        hits.add(
-          BookChapterSearchHit(
-            chapterId: chapterId,
-            chapterIdx: idx,
-            chapterTitle: displayTitle,
-            snippet: displayTitle,
-            isFromTranslation: trTitle != null && trTitle.isNotEmpty,
-          ),
+      } else {
+        rows = await db.rawQuery(
+          '''
+          SELECT c.id, c.idx, c.title,
+                 t.translated_title, t.paragraphs_json,
+                 r.raw_text
+          FROM chapters c
+          LEFT JOIN translations t ON t.chapter_id = c.id
+          LEFT JOIN chapter_raw r ON r.chapter_id = c.id
+          WHERE c.book_id = ?
+            AND (t.chapter_id IS NOT NULL OR r.chapter_id IS NOT NULL)
+          ORDER BY c.idx ASC
+          LIMIT ? OFFSET ?
+          ''',
+          [bookId, pageSize, offset],
         );
       }
+
+      if (rows.isEmpty) break;
+      for (final row in rows) {
+        if (hits.length >= limit) break;
+        final chapterId = row['id']! as String;
+        final idx = (row['idx'] as int?) ?? 0;
+        final rawTitle = (row['title'] as String?) ?? '';
+        final trTitle = (row['translated_title'] as String?)?.trim();
+        final displayTitle =
+            (trTitle != null && trTitle.isNotEmpty) ? trTitle : rawTitle;
+
+        String? translatedBody;
+        final paraJson = row['paragraphs_json'] as String?;
+        if (paraJson != null && paraJson.isNotEmpty) {
+          try {
+            final decoded = jsonDecode(paraJson);
+            if (decoded is List) {
+              translatedBody = decoded.map((e) => e.toString()).join('\n');
+            }
+          } catch (_) {}
+        }
+
+        if (translatedBody != null &&
+            translatedBody.toLowerCase().contains(lowerQuery)) {
+          hits.add(
+            BookChapterSearchHit(
+              chapterId: chapterId,
+              chapterIdx: idx,
+              chapterTitle: displayTitle,
+              snippet: _buildSearchSnippet(translatedBody, lowerQuery),
+              isFromTranslation: true,
+            ),
+          );
+          continue;
+        }
+
+        final rawBody = (row['raw_text'] as String?) ?? '';
+        if (rawBody.isNotEmpty && rawBody.toLowerCase().contains(lowerQuery)) {
+          hits.add(
+            BookChapterSearchHit(
+              chapterId: chapterId,
+              chapterIdx: idx,
+              chapterTitle: displayTitle,
+              snippet: _buildSearchSnippet(rawBody, lowerQuery),
+              isFromTranslation: false,
+            ),
+          );
+          continue;
+        }
+
+        if (displayTitle.toLowerCase().contains(lowerQuery)) {
+          hits.add(
+            BookChapterSearchHit(
+              chapterId: chapterId,
+              chapterIdx: idx,
+              chapterTitle: displayTitle,
+              snippet: displayTitle,
+              isFromTranslation: trTitle != null && trTitle.isNotEmpty,
+            ),
+          );
+        }
+      }
+      if (rows.length < pageSize) break;
+      offset += pageSize;
     }
     return hits;
   }

@@ -41,6 +41,8 @@ class EpubExporter {
     required BookRepository repo,
     required String bookId,
     bool applyReplaceRules = true,
+    int replaceBatchSize = 250,
+    void Function(int batchCount)? onReplaceIsolateBatchRun,
   }) async {
     final book = await repo.getBook(bookId);
     if (book == null) {
@@ -48,20 +50,32 @@ class EpubExporter {
     }
 
     final chapters = await repo.listChapters(bookId);
-    final epubChapters = <EpubChapterInput>[];
+    final rawItems = <({ChapterRecord chapter, String title, String text})>[];
+    final sourceMap = <String, String>{};
     for (final ch in chapters) {
       final content = await repo.getChapterContent(ch.id);
       if (content == null) continue;
       final baseText = content.displayText.trim();
       if (baseText.isEmpty) continue;
+      final title = content.displayTitle.trim().isNotEmpty
+          ? content.displayTitle.trim()
+          : ch.title;
+      rawItems.add((chapter: ch, title: title, text: baseText));
+      sourceMap[ch.id] = baseText;
+    }
 
-      final finalText = applyReplaceRules
-          ? await repo.getRenderedChapterText(
-              chapterId: ch.id,
-              sourceText: baseText,
-              bookId: bookId,
-            )
-          : baseText;
+    final renderedMap = applyReplaceRules
+        ? await repo.getRenderedChapterTextsBatch(
+            chapterSourceTexts: sourceMap,
+            bookId: bookId,
+            batchSize: replaceBatchSize,
+            onIsolateBatchRun: onReplaceIsolateBatchRun,
+          )
+        : sourceMap;
+
+    final epubChapters = <EpubChapterInput>[];
+    for (final item in rawItems) {
+      final finalText = renderedMap[item.chapter.id] ?? item.text;
       final paras = finalText
           .split(RegExp(r'\r?\n+'))
           .map((e) => e.trim())
@@ -71,9 +85,7 @@ class EpubExporter {
 
       epubChapters.add(
         EpubChapterInput(
-          title: content.displayTitle.trim().isNotEmpty
-              ? content.displayTitle.trim()
-              : ch.title,
+          title: item.title,
           paragraphs: paras,
         ),
       );

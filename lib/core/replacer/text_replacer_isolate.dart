@@ -25,6 +25,16 @@ class BatchReplacePreview {
   final List<String> skippedInvalidRuleIds;
 }
 
+class BatchReplaceApplyResult {
+  const BatchReplaceApplyResult({
+    required this.renderedTexts,
+    required this.hadTimeoutOrError,
+  });
+
+  final Map<String, String> renderedTexts;
+  final bool hadTimeoutOrError;
+}
+
 /// Chạy `TextReplacer` trong `Isolate` riêng kèm timeout chống treo UI/ReDoS (P1-2),
 /// và tính `rules_version` ổn định cho bảng `render_cache`.
 class TextReplacerIsolate {
@@ -75,6 +85,34 @@ class TextReplacerIsolate {
     );
   }
 
+  static Future<BatchReplaceApplyResult> applyBatchInIsolate({
+    required Map<String, String> chapterTexts,
+    required List<ReplaceRule> rules,
+    String? bookId,
+    Duration timeout = const Duration(seconds: 15),
+  }) async {
+    if (rules.isEmpty || chapterTexts.isEmpty) {
+      return BatchReplaceApplyResult(
+        renderedTexts: Map<String, String>.from(chapterTexts),
+        hadTimeoutOrError: false,
+      );
+    }
+
+    return _runWithKillableIsolate<BatchReplaceApplyResult>(
+      entryPoint: _applyBatchEntryPoint,
+      payload: {
+        'chapterTexts': chapterTexts,
+        'rules': rules,
+        'bookId': bookId,
+      },
+      timeout: timeout,
+      onTimeoutOrError: (_) => BatchReplaceApplyResult(
+        renderedTexts: Map<String, String>.from(chapterTexts),
+        hadTimeoutOrError: true,
+      ),
+    );
+  }
+
   static Future<BatchReplacePreview> previewAcrossChaptersInIsolate({
     required Map<String, String> chapterTexts,
     required List<ReplaceRule> rules,
@@ -102,6 +140,33 @@ class TextReplacerIsolate {
         bookId: message.data['bookId'] as String?,
       );
       message.sendPort.send({'ok': true, 'data': result});
+    } catch (e) {
+      message.sendPort.send({'ok': false, 'error': e.toString()});
+    }
+  }
+
+  @pragma('vm:entry-point')
+  static void _applyBatchEntryPoint(_IsolatePayload message) {
+    try {
+      final chapterTexts = message.data['chapterTexts']! as Map<String, String>;
+      final rules = message.data['rules']! as List<ReplaceRule>;
+      final bookId = message.data['bookId'] as String?;
+      final rendered = <String, String>{};
+      for (final entry in chapterTexts.entries) {
+        final res = TextReplacer.apply(
+          sourceText: entry.value,
+          rules: rules,
+          bookId: bookId,
+        );
+        rendered[entry.key] = res.renderedText;
+      }
+      message.sendPort.send({
+        'ok': true,
+        'data': BatchReplaceApplyResult(
+          renderedTexts: rendered,
+          hadTimeoutOrError: false,
+        ),
+      });
     } catch (e) {
       message.sendPort.send({'ok': false, 'error': e.toString()});
     }
