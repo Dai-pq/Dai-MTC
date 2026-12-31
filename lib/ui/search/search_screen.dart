@@ -6,6 +6,7 @@ import '../../core/parser/source_repo_manager.dart';
 import '../../core/source/source_service.dart';
 import '../../core/storage/book_repository.dart';
 import '../../core/storage/providers.dart';
+import '../widgets/book_cover_image.dart';
 
 /// Màn hình Tìm Kiếm đa nguồn + chế độ ghép nguồn cho truyện `pending_match`.
 class SearchScreen extends ConsumerStatefulWidget {
@@ -295,6 +296,13 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                                   final srcName =
                                       _sourceNames[item.sourceId] ?? item.sourceId;
                                   return ListTile(
+                                    leading: BookCoverImage(
+                                      coverUrl: item.coverUrl,
+                                      sourceId: item.sourceId,
+                                      width: 42,
+                                      height: 58,
+                                      iconSize: 20,
+                                    ),
                                     title: Text(
                                       item.title,
                                       maxLines: 1,

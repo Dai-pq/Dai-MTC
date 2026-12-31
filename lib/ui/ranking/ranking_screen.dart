@@ -7,6 +7,7 @@ import '../../core/source/source_service.dart';
 import '../../core/storage/providers.dart';
 import '../explore/explore_screen.dart';
 import '../settings/cloudflare_verify_screen.dart';
+import '../widgets/book_cover_image.dart';
 
 /// Màn hình Xếp Hạng (Tab 3): Đọc nhiều / Đề cử / Hoàn thành từ `explore_cache`.
 class RankingScreen extends ConsumerStatefulWidget {
@@ -219,9 +220,25 @@ class _RankingListTab extends ConsumerWidget {
             itemBuilder: (context, index) {
               final item = items[index];
               return ListTile(
-                leading: CircleAvatar(
-                  radius: 16,
-                  child: Text('#${index + 1}'),
+                leading: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    CircleAvatar(
+                      radius: 14,
+                      child: Text(
+                        '#${index + 1}',
+                        style: const TextStyle(fontSize: 11),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    BookCoverImage(
+                      coverUrl: item.coverUrl,
+                      sourceId: item.sourceId,
+                      width: 36,
+                      height: 50,
+                      iconSize: 18,
+                    ),
+                  ],
                 ),
                 title: Text(item.title),
                 subtitle: Text(

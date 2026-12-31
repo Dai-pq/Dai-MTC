@@ -80,16 +80,13 @@ class ReaderColorTheme {
   }
 }
 
-/// 7 font mở (SIL OFL 1.1) thay thế các font thương mại của app cũ (P0-6).
+/// 3 bộ font mở (SIL OFL 1.1) nhúng `.ttf` thật trong `assets/fonts/` & `pubspec.yaml`
+/// hỗ trợ đầy đủ dấu tiếng Việt (GĐ 12.1).
 class ReaderFonts {
   static const List<String> openVietnameseFonts = [
-    'Noto Sans',
     'Noto Serif',
     'Literata',
-    'Lora',
-    'Merriweather',
-    'Inter',
-    'Roboto',
+    'Noto Sans',
   ];
 }
 
