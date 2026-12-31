@@ -1,6 +1,7 @@
 import '../ai/openai_compatible_engine.dart';
 import '../ai/translation_engine.dart';
 import 'glossary_matcher.dart';
+import 'translation_prompt_codec.dart';
 import 'translation_quality_checker.dart';
 
 /// Pipeline dịch 3 tầng theo SPEC.md & Chặng A3:
@@ -102,6 +103,7 @@ class TranslationPipeline {
     final allParagraphs = <String>[];
     final discoveredTerms = <String, TranslationTerm>{};
     final runningGlossary = List<TranslationTerm>.from(request.glossary);
+    final chapterActiveCharacters = <String, TranslationTerm>{};
     final warnings = <String>[];
     final missingGlobalIndices = <int>[];
     String? lastAbnormalFinishReason;
@@ -116,8 +118,32 @@ class TranslationPipeline {
       final chunkParagraphs = chunks[i];
       final joinedRaw =
           '${i == 0 ? request.rawTitle : ''}\n${chunkParagraphs.join('\n')}';
-      final relevantGlossary =
+      final matchedGlossary =
           filterRelevantGlossary(joinedRaw, runningGlossary);
+
+      // Ghi nhận nhân vật xuất hiện trong chương và giữ xuyên suốt các chunk sau (Chặng C1)
+      // để khi chunk 2 chỉ gọi tên tắt hoặc đại từ "他/她" AI vẫn khóa đúng giới tính.
+      for (final term in matchedGlossary) {
+        if (TranslationPromptCodec.isCharacterGlossaryType(term.type)) {
+          chapterActiveCharacters[term.src] = term;
+        }
+      }
+      final relevantGlossary = <TranslationTerm>[...matchedGlossary];
+      if (i > 0 && chapterActiveCharacters.isNotEmpty) {
+        final seenSrc = relevantGlossary.map((t) => t.src).toSet();
+        for (final chTerm in chapterActiveCharacters.values) {
+          if (seenSrc.add(chTerm.src)) {
+            relevantGlossary.add(chTerm);
+          }
+        }
+      }
+
+      // Chặng C1: truyền tối đa 2 đoạn dịch cuối của chunk trước qua ranh giới chunk.
+      final trailingContext = i > 0 && allParagraphs.isNotEmpty
+          ? (allParagraphs.length <= 2
+              ? List<String>.from(allParagraphs)
+              : allParagraphs.sublist(allParagraphs.length - 2))
+          : request.trailingContextParagraphs;
 
       final chunkReq = TranslationRequest(
         rawTitle: i == 0 ? request.rawTitle : translatedTitle,
@@ -126,6 +152,9 @@ class TranslationPipeline {
         genreHint: request.genreHint,
         previousSummary: runningSummary,
         glossary: relevantGlossary,
+        styleLevel: request.styleLevel,
+        trailingContextParagraphs: trailingContext,
+        customInstruction: request.customInstruction,
       );
 
       final TranslationResult chunkRes;
@@ -220,6 +249,9 @@ class TranslationPipeline {
               genreHint: request.genreHint,
               previousSummary: runningSummary,
               glossary: retryGlossary,
+              styleLevel: request.styleLevel,
+              trailingContextParagraphs: trailingContext,
+              customInstruction: request.customInstruction,
             ),
           );
           totalTokensIn += retryRes.tokensIn;
@@ -331,6 +363,9 @@ class TranslationPipeline {
         if (!discoveredTerms.containsKey(term.src)) {
           discoveredTerms[term.src] = term;
           runningGlossary.add(term);
+          if (TranslationPromptCodec.isCharacterGlossaryType(term.type)) {
+            chapterActiveCharacters[term.src] = term;
+          }
         }
       }
       if (chunkRes.summary.isNotEmpty) {
@@ -351,6 +386,52 @@ class TranslationPipeline {
       finishReason: lastAbnormalFinishReason ?? 'stop',
       missingParagraphIndices: missingGlobalIndices,
       warnings: warnings,
+    );
+  }
+
+  /// Chặng C3: Dịch lại ĐÚNG 1 đoạn văn bản với ±1 đoạn lân cận làm ngữ cảnh
+  /// và tùy chọn ghi chú sửa đại từ/văn phong từ người đọc.
+  Future<TranslationResult> retranslateSingleParagraph({
+    required String rawTitle,
+    required String rawParagraph,
+    required String sourceLang,
+    String? genreHint,
+    int styleLevel = 2,
+    List<TranslationTerm> glossary = const [],
+    String? prevTranslatedParagraph,
+    String? nextTranslatedParagraph,
+    String? userNote,
+  }) async {
+    final contextLines = <String>[
+      if (prevTranslatedParagraph != null &&
+          prevTranslatedParagraph.trim().isNotEmpty)
+        '(Đoạn trước): ${prevTranslatedParagraph.trim()}',
+      if (nextTranslatedParagraph != null &&
+          nextTranslatedParagraph.trim().isNotEmpty)
+        '(Đoạn sau): ${nextTranslatedParagraph.trim()}',
+    ];
+    final relevantGlossary = <TranslationTerm>[
+      ...filterRelevantGlossary(rawParagraph, glossary),
+    ];
+    final seen = relevantGlossary.map((t) => t.src).toSet();
+    for (final term in glossary) {
+      if (TranslationPromptCodec.isGenderedCharacterType(term.type) &&
+          seen.add(term.src)) {
+        relevantGlossary.add(term);
+      }
+    }
+
+    return translateChapter(
+      TranslationRequest(
+        rawTitle: rawTitle,
+        paragraphs: [rawParagraph],
+        sourceLang: sourceLang,
+        genreHint: genreHint,
+        glossary: relevantGlossary,
+        styleLevel: styleLevel,
+        trailingContextParagraphs: contextLines,
+        customInstruction: userNote,
+      ),
     );
   }
 }

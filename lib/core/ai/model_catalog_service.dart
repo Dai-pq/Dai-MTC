@@ -5,7 +5,7 @@ import 'package:dio/dio.dart';
 import '../storage/book_repository.dart';
 import 'translation_engine.dart';
 
-const String kAppVersion = '0.2.1';
+const String kAppVersion = '0.3.0';
 const String kDefaultModelCatalogUrl =
     'https://raw.githubusercontent.com/Dai-pq/Dai-MTC/main/assets/model-catalog.json';
 const String kGithubLatestReleaseApiUrl =

@@ -3,9 +3,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/ai/ai_error_formatter.dart';
+import '../../core/ai/openai_compatible_engine.dart';
+import '../../core/ai/translation_engine.dart';
 import '../../core/source/source_service.dart';
 import '../../core/storage/book_repository.dart';
 import '../../core/storage/providers.dart';
+import '../../core/translator/translation_pipeline.dart';
 import '../settings/cloudflare_verify_screen.dart';
 import '../widgets/book_cover_image.dart';
 
@@ -19,10 +22,17 @@ class BookDetailScreen extends ConsumerStatefulWidget {
 }
 
 class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
+  /// Cache RAM cho bản dịch văn án theo yêu cầu (Chặng B2, 0 đổi DB, 0 đốt token khi mở lại).
+  static final Map<String, String> _introTranslationCache = {};
+
   BookRecord? _book;
   List<ChapterRecord> _chapters = const [];
+  Map<String, String> _translatedTitles = const {};
+  String _sourceLang = 'vi';
   bool _loading = true;
   bool _syncingToc = false;
+  bool _translatingIntro = false;
+  bool _showTranslatedIntro = true;
   String? _syncError;
   bool _reverseToc = false;
   bool _autoSyncedOnce = false;
@@ -39,10 +49,22 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
     final chapters = book != null
         ? await repo.listChapters(widget.bookId)
         : const <ChapterRecord>[];
+    final translatedTitles = book != null
+        ? await repo.listTranslatedTitlesByBookId(widget.bookId)
+        : const <String, String>{};
+    var sourceLang = 'vi';
+    if (book?.sourceId != null) {
+      final src = await ref
+          .read(sourceRepoManagerProvider)
+          .getSourceById(book!.sourceId!);
+      if (src != null) sourceLang = src.lang.toLowerCase();
+    }
     if (!mounted) return;
     setState(() {
       _book = book;
       _chapters = chapters;
+      _translatedTitles = translatedTitles;
+      _sourceLang = sourceLang;
       _loading = false;
     });
 
@@ -60,6 +82,80 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
       if (source != null && mounted) {
         await _syncTocFromSource(showFeedback: false);
       }
+    }
+  }
+
+  String _introCacheKey(BookRecord book) =>
+      '${book.id}_${book.intro.trim().hashCode}';
+
+  Future<void> _translateIntroOnDemand() async {
+    final book = _book;
+    if (book == null || book.intro.trim().isEmpty || _translatingIntro) return;
+    final cacheKey = _introCacheKey(book);
+    if (_introTranslationCache.containsKey(cacheKey)) {
+      setState(() => _showTranslatedIntro = true);
+      return;
+    }
+
+    final aiConfig = await ref.read(secureAiKeyStoreProvider).loadActiveConfig();
+    if (!aiConfig.hasApiKey && aiConfig.providerKind != AiProviderKind.ollama) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text('Chưa thiết lập API Key AI để dịch giới thiệu.'),
+          action: SnackBarAction(
+            label: 'Thiết lập AI',
+            onPressed: () => context.push('/settings/ai-setup'),
+          ),
+        ),
+      );
+      return;
+    }
+
+    setState(() => _translatingIntro = true);
+    try {
+      final repo = ref.read(bookRepositoryProvider);
+      final styleLevel = await repo.getTranslationStyleLevel();
+      final preset = AiProviderPreset.onboardingPresets.firstWhere(
+        (p) => p.kind == aiConfig.providerKind,
+        orElse: () => AiProviderPreset.onboardingPresets.first,
+      );
+      final engine = OpenAiCompatibleEngine(
+        preset: preset,
+        apiKey: aiConfig.apiKey,
+        baseUrlOverride: aiConfig.baseUrl,
+        modelOverride: aiConfig.model,
+      );
+      final pipeline = TranslationPipeline(engine: engine);
+      final introParas = book.intro
+          .split(RegExp(r'\r?\n+'))
+          .where((p) => p.trim().isNotEmpty)
+          .toList();
+      final res = await pipeline.translateChapter(
+        TranslationRequest(
+          rawTitle: book.title,
+          paragraphs: introParas,
+          sourceLang: _sourceLang,
+          genreHint: book.genre.trim().isNotEmpty ? book.genre.trim() : null,
+          styleLevel: styleLevel,
+        ),
+      );
+      final translated = res.paragraphs.join('\n\n').trim();
+      if (translated.isNotEmpty && mounted) {
+        setState(() {
+          _introTranslationCache[cacheKey] = translated;
+          _showTranslatedIntro = true;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        final formatted = AiErrorFormatter.formatAiError(e);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(formatted.message)),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _translatingIntro = false);
     }
   }
 
@@ -484,9 +580,64 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
                       ),
                     ),
                   const SizedBox(height: 8),
+                  if (_sourceLang != 'vi' && book.intro.trim().isNotEmpty) ...[
+                    Builder(
+                      builder: (context) {
+                        final cached = _introTranslationCache[_introCacheKey(book)];
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 10),
+                          child: Row(
+                            children: [
+                              if (cached == null)
+                                FilledButton.tonalIcon(
+                                  onPressed: _translatingIntro
+                                      ? null
+                                      : _translateIntroOnDemand,
+                                  icon: _translatingIntro
+                                      ? const SizedBox(
+                                          width: 14,
+                                          height: 14,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                          ),
+                                        )
+                                      : const Icon(Icons.translate, size: 16),
+                                  label: Text(
+                                    _translatingIntro
+                                        ? 'Đang dịch giới thiệu...'
+                                        : 'Dịch giới thiệu',
+                                  ),
+                                )
+                              else
+                                SegmentedButton<bool>(
+                                  segments: const [
+                                    ButtonSegment(
+                                      value: true,
+                                      label: Text('Bản dịch'),
+                                    ),
+                                    ButtonSegment(
+                                      value: false,
+                                      label: Text('Bản gốc'),
+                                    ),
+                                  ],
+                                  selected: {_showTranslatedIntro},
+                                  onSelectionChanged: (s) => setState(
+                                    () => _showTranslatedIntro = s.first,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                  ],
                   Text(
                     book.intro.isNotEmpty
-                        ? book.intro
+                        ? ((_showTranslatedIntro &&
+                                _introTranslationCache
+                                    .containsKey(_introCacheKey(book)))
+                            ? _introTranslationCache[_introCacheKey(book)]!
+                            : book.intro)
                         : 'Chưa có mô tả cho truyện này.',
                     style: const TextStyle(height: 1.6),
                   ),
@@ -568,10 +719,12 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
                               final ch = displayedChapters[i];
                               final isCurrent =
                                   ch.idx == book.lastReadChapterIdx;
+                              final displayTitle =
+                                  _translatedTitles[ch.id] ?? ch.title;
                               return ListTile(
                                 dense: true,
                                 title: Text(
-                                  ch.title,
+                                  displayTitle,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(

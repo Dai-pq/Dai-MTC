@@ -114,10 +114,11 @@ void main() {
       'Ta gặp tên lỗi dịch trên đường tới thành cổ.',
     );
 
-    // Open Reader Settings sheet: kiểm chứng đủ 3 font SIL OFL nhúng thật & chế độ Lật trang chuẩn TextPainter (GĐ 14.5).
+    // Open Reader Settings sheet: kiểm chứng đủ 3 font SIL OFL nhúng thật, thanh giãn dòng (B4) & chế độ Lật trang chuẩn TextPainter (GĐ 14.5).
     await tester.tap(find.byTooltip('Cài đặt trình đọc'));
     await tester.pumpAndSettle();
     expect(find.text('Lật trang'), findsOneWidget);
+    expect(find.text('Giãn dòng'), findsOneWidget);
     expect(find.text('Noto Serif'), findsOneWidget);
     expect(find.text('Literata'), findsOneWidget);
     expect(find.text('Noto Sans'), findsOneWidget);

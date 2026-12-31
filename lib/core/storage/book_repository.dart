@@ -699,6 +699,88 @@ class BookRepository {
     return result.renderedText;
   }
 
+  Future<Map<String, String>> listTranslatedTitlesByBookId(String bookId) async {
+    final rows = await db.rawQuery(
+      '''
+      SELECT t.chapter_id, t.translated_title
+      FROM translations t
+      INNER JOIN chapters c ON c.id = t.chapter_id
+      WHERE c.book_id = ?
+      ''',
+      [bookId],
+    );
+    final result = <String, String>{};
+    for (final r in rows) {
+      final id = r['chapter_id'] as String?;
+      final title = (r['translated_title'] as String?)?.trim();
+      if (id != null && title != null && title.isNotEmpty) {
+        result[id] = title;
+      }
+    }
+    return result;
+  }
+
+  Future<int> getTranslationStyleLevel() async {
+    final raw = await getSetting('ai.translation_style_level');
+    final parsed = int.tryParse(raw ?? '');
+    if (parsed == null) return 2;
+    return parsed.clamp(1, 3);
+  }
+
+  Future<void> setTranslationStyleLevel(int level) async {
+    await setSetting('ai.translation_style_level', '${level.clamp(1, 3)}');
+  }
+
+  /// Chặng C3: Cập nhật đúng 1 đoạn đã dịch trong `translations.paragraphs_json`
+  /// mà không chạm vào `chapter_raw`, đồng thời xóa `render_cache` chương đó.
+  Future<void> updateTranslatedParagraph({
+    required String chapterId,
+    required int paragraphIndex,
+    required String newParagraphText,
+    int extraTokensIn = 0,
+    int extraTokensOut = 0,
+  }) async {
+    await db.transaction((txn) async {
+      final rows = await txn.query(
+        'translations',
+        columns: ['paragraphs_json', 'tokens_in', 'tokens_out'],
+        where: 'chapter_id = ?',
+        whereArgs: [chapterId],
+        limit: 1,
+      );
+      if (rows.isEmpty) {
+        throw StateError('Chưa có bản dịch cho chương $chapterId.');
+      }
+      final rawJson = rows.first['paragraphs_json']! as String;
+      final decoded = jsonDecode(rawJson);
+      final paras = decoded is List
+          ? decoded.map((e) => e.toString()).toList()
+          : <String>[];
+      if (paragraphIndex < 0 || paragraphIndex >= paras.length) {
+        throw RangeError.index(paragraphIndex, paras, 'paragraphIndex');
+      }
+      paras[paragraphIndex] = newParagraphText.trim();
+      final oldIn = (rows.first['tokens_in'] as int?) ?? 0;
+      final oldOut = (rows.first['tokens_out'] as int?) ?? 0;
+
+      await txn.update(
+        'translations',
+        {
+          'paragraphs_json': jsonEncode(paras),
+          'tokens_in': oldIn + extraTokensIn,
+          'tokens_out': oldOut + extraTokensOut,
+        },
+        where: 'chapter_id = ?',
+        whereArgs: [chapterId],
+      );
+      await txn.delete(
+        'render_cache',
+        where: 'chapter_id = ?',
+        whereArgs: [chapterId],
+      );
+    });
+  }
+
   /// Lưu kết quả dịch AI vào bảng `translations`, cập nhật `glossary_terms` mới phát hiện
   /// và xóa `render_cache` cũ của chương (tuyệt đối giữ nguyên `chapter_raw`).
   Future<void> saveTranslation({
@@ -742,7 +824,7 @@ class BookRepository {
         if (src.isEmpty || vi.isEmpty) continue;
         final existing = await txn.query(
           'glossary_terms',
-          columns: ['id'],
+          columns: ['id', 'type', 'locked'],
           where: 'book_id = ? AND src = ?',
           whereArgs: [bookId, src],
           limit: 1,
@@ -757,6 +839,22 @@ class BookRepository {
             'locked': 0,
             'hits': 1,
           });
+        } else {
+          final isLocked = ((existing.first['locked'] as int?) ?? 0) == 1;
+          final oldType = ((existing.first['type'] as String?) ?? '').toLowerCase();
+          final newType = term.type.trim().toLowerCase();
+          // Nâng cấp từ nhãn chung ('name'/'character'/'term') sang nhãn giới tính cụ thể ('char_m'/'char_f'/'char_n')
+          // nếu người dùng chưa khóa thủ công (Chặng C2, 0 đổi DB).
+          if (!isLocked &&
+              (oldType == 'name' || oldType == 'character' || oldType == 'term') &&
+              (newType == 'char_m' || newType == 'char_f' || newType == 'char_n')) {
+            await txn.update(
+              'glossary_terms',
+              {'type': newType},
+              where: 'id = ?',
+              whereArgs: [existing.first['id']],
+            );
+          }
         }
       }
     });

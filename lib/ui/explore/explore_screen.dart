@@ -138,8 +138,9 @@ class _ExploreSourceBody extends ConsumerStatefulWidget {
 class _ExploreSourceBodyState extends ConsumerState<_ExploreSourceBody> {
   bool _refreshing = false;
   int _reloadTick = 0;
+  final Set<String> _autoTriedSourceIds = {};
 
-  Future<void> _refreshExplore() async {
+  Future<void> _refreshExplore({bool showFeedback = true}) async {
     if (_refreshing) return;
     setState(() => _refreshing = true);
     try {
@@ -157,16 +158,18 @@ class _ExploreSourceBodyState extends ConsumerState<_ExploreSourceBody> {
       );
       if (mounted) {
         setState(() => _reloadTick++);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Đã đồng bộ ${featured.length} đề cử, ${latest.length} mới cập nhật (0 token AI).',
+        if (showFeedback) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'Đã đồng bộ ${featured.length} đề cử, ${latest.length} mới cập nhật (0 token AI).',
+              ),
             ),
-          ),
-        );
+          );
+        }
       }
     } on CloudflareBlockedException catch (e) {
-      if (mounted) {
+      if (mounted && showFeedback) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(e.message),
@@ -179,7 +182,7 @@ class _ExploreSourceBodyState extends ConsumerState<_ExploreSourceBody> {
                   url: e.url.toString(),
                 );
                 if (ok && mounted) {
-                  await _refreshExplore();
+                  await _refreshExplore(showFeedback: true);
                 }
               },
             ),
@@ -187,7 +190,7 @@ class _ExploreSourceBodyState extends ConsumerState<_ExploreSourceBody> {
         );
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && showFeedback) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(AiErrorFormatter.formatSourceError(e))),
         );
@@ -197,6 +200,21 @@ class _ExploreSourceBodyState extends ConsumerState<_ExploreSourceBody> {
         setState(() => _refreshing = false);
       }
     }
+  }
+
+  void _maybeAutoLoadWhenEmpty(
+    bool hasData,
+    List<ExploreBookItem> featured,
+    List<ExploreBookItem> latest,
+  ) {
+    if (!hasData || _refreshing) return;
+    if (featured.isNotEmpty || latest.isNotEmpty) return;
+    if (!_autoTriedSourceIds.add(widget.activeSource.id)) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _refreshExplore(showFeedback: false);
+      }
+    });
   }
 
   @override
@@ -218,9 +236,10 @@ class _ExploreSourceBodyState extends ConsumerState<_ExploreSourceBody> {
       builder: (context, snapshot) {
         final featured = snapshot.data?[0]?.items ?? const <ExploreBookItem>[];
         final latest = snapshot.data?[1]?.items ?? const <ExploreBookItem>[];
+        _maybeAutoLoadWhenEmpty(snapshot.hasData, featured, latest);
 
         return RefreshIndicator(
-          onRefresh: _refreshExplore,
+          onRefresh: () => _refreshExplore(showFeedback: true),
           child: ListView(
             physics: const AlwaysScrollableScrollPhysics(),
             padding: const EdgeInsets.all(16),
@@ -260,24 +279,29 @@ class _ExploreSourceBodyState extends ConsumerState<_ExploreSourceBody> {
                     IconButton(
                       tooltip: 'Đồng bộ metadata',
                       icon: const Icon(Icons.refresh),
-                      onPressed: _refreshExplore,
+                      onPressed: () => _refreshExplore(showFeedback: true),
                     ),
                 ],
               ),
               const SizedBox(height: 12),
               _SectionHeader(title: 'Đề cử', count: featured.length),
+              const SizedBox(height: 8),
               if (featured.isEmpty)
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 12),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text(
-                        'Chưa có cache đề cử cho nguồn này (chỉ tải metadata khi đồng bộ).',
+                      Text(
+                        _refreshing
+                            ? 'Đang tự động tải danh sách đề cử (0 token AI)...'
+                            : 'Chưa có cache đề cử cho nguồn này (chỉ tải metadata khi đồng bộ).',
                       ),
                       const SizedBox(height: 8),
                       OutlinedButton.icon(
-                        onPressed: _refreshing ? null : _refreshExplore,
+                        onPressed: _refreshing
+                            ? null
+                            : () => _refreshExplore(showFeedback: true),
                         icon: const Icon(Icons.sync, size: 18),
                         label: const Text('Đồng bộ ngay'),
                       ),
@@ -285,30 +309,150 @@ class _ExploreSourceBodyState extends ConsumerState<_ExploreSourceBody> {
                   ),
                 )
               else
-                ...featured.map(
-                  (item) => _ExploreBookTile(
-                    item: item,
-                    onTap: () => widget.onTapBook(item),
-                  ),
+                _ExploreCoverGrid(
+                  items: featured,
+                  onTapBook: widget.onTapBook,
                 ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 20),
               _SectionHeader(title: 'Mới cập nhật', count: latest.length),
+              const SizedBox(height: 8),
               if (latest.isEmpty)
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 12),
-                  child: Text('Chưa có cache mục Mới cập nhật.'),
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  child: Text(
+                    _refreshing
+                        ? 'Đang tải mục Mới cập nhật...'
+                        : 'Chưa có cache mục Mới cập nhật.',
+                  ),
                 )
               else
-                ...latest.map(
-                  (item) => _ExploreBookTile(
-                    item: item,
-                    onTap: () => widget.onTapBook(item),
-                  ),
+                _ExploreCoverGrid(
+                  items: latest,
+                  onTapBook: widget.onTapBook,
                 ),
             ],
           ),
         );
       },
+    );
+  }
+}
+
+class _ExploreCoverGrid extends StatelessWidget {
+  const _ExploreCoverGrid({
+    required this.items,
+    required this.onTapBook,
+  });
+
+  final List<ExploreBookItem> items;
+  final ValueChanged<ExploreBookItem> onTapBook;
+
+  @override
+  Widget build(BuildContext context) {
+    return GridView.builder(
+      shrinkWrap: true,
+      physics: const NeverScrollableScrollPhysics(),
+      itemCount: items.length,
+      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: 3,
+        childAspectRatio: 0.56,
+        crossAxisSpacing: 10,
+        mainAxisSpacing: 12,
+      ),
+      itemBuilder: (context, index) {
+        final item = items[index];
+        return _ExploreCoverCard(
+          item: item,
+          onTap: () => onTapBook(item),
+        );
+      },
+    );
+  }
+}
+
+class _ExploreCoverCard extends StatelessWidget {
+  const _ExploreCoverCard({required this.item, required this.onTap});
+
+  final ExploreBookItem item;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final badgeText = item.rating > 0
+        ? item.rating.toStringAsFixed(1)
+        : (item.status == 'completed' ? 'Full' : null);
+
+    return InkWell(
+      borderRadius: BorderRadius.circular(8),
+      onTap: onTap,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                LayoutBuilder(
+                  builder: (context, constraints) => BookCoverImage(
+                    coverUrl: item.coverUrl,
+                    sourceId: item.sourceId,
+                    width: constraints.maxWidth,
+                    height: constraints.maxHeight,
+                    borderRadius: 8,
+                    iconSize: 28,
+                  ),
+                ),
+                if (badgeText != null)
+                  Positioned(
+                    right: 4,
+                    top: 4,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 5,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.72),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: Text(
+                        badgeText,
+                        style: const TextStyle(
+                          color: Colors.amber,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            item.title,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              height: 1.25,
+            ),
+          ),
+          if (item.author.isNotEmpty) ...[
+            const SizedBox(height: 2),
+            Text(
+              item.author,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11,
+                color: Colors.grey.shade400,
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 }
@@ -333,46 +477,6 @@ class _SectionHeader extends StatelessWidget {
           style: Theme.of(context).textTheme.bodySmall,
         ),
       ],
-    );
-  }
-}
-
-class _ExploreBookTile extends StatelessWidget {
-  const _ExploreBookTile({required this.item, required this.onTap});
-
-  final ExploreBookItem item;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Card(
-      margin: const EdgeInsets.symmetric(vertical: 6),
-      child: ListTile(
-        leading: BookCoverImage(
-          coverUrl: item.coverUrl,
-          sourceId: item.sourceId,
-          width: 42,
-          height: 58,
-          iconSize: 20,
-        ),
-        title: Text(item.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-        subtitle: Text(
-          [
-            if (item.author.isNotEmpty) item.author,
-            if (item.genre.isNotEmpty) item.genre,
-            if (item.totalChapters > 0) '${item.totalChapters} chương',
-          ].join(' • '),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
-        trailing: item.rating > 0
-            ? Chip(
-                label: Text(item.rating.toStringAsFixed(1)),
-                visualDensity: VisualDensity.compact,
-              )
-            : const Icon(Icons.chevron_right),
-        onTap: onTap,
-      ),
     );
   }
 }

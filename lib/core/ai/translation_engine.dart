@@ -88,6 +88,9 @@ class TranslationRequest {
     this.genreHint,
     this.previousSummary,
     this.glossary = const [],
+    this.styleLevel = 2,
+    this.trailingContextParagraphs = const [],
+    this.customInstruction,
   });
 
   final String rawTitle;
@@ -96,6 +99,15 @@ class TranslationRequest {
   final String? genreHint;
   final String? previousSummary;
   final List<TranslationTerm> glossary;
+
+  /// Mức văn phong / Hán-Việt (1 = Thuần Việt, 2 = Cân bằng [mặc định Bước 1.0], 3 = Đậm Hán-Việt/Sát gốc).
+  final int styleLevel;
+
+  /// Tối đa 2 đoạn vừa dịch ở chunk trước để nối mạch xưng hô (Chặng C1, không dịch lại).
+  final List<String> trailingContextParagraphs;
+
+  /// Ghi chú chỉnh sửa bổ sung khi người đọc dùng "Dịch lại đoạn này" (Chặng C3).
+  final String? customInstruction;
 }
 
 class TranslationResult {

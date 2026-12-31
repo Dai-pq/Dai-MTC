@@ -104,6 +104,7 @@ class RealQueueExecutor {
     }
 
     final glossary = await bookRepo.listGlossaryTerms(book.id);
+    final styleLevel = await bookRepo.getTranslationStyleLevel();
     final previousSummary = await bookRepo.getPreviousChapterSummary(
       book.id,
       content.chapter.idx,
@@ -123,6 +124,7 @@ class RealQueueExecutor {
         genreHint: book.genre.trim().isNotEmpty ? book.genre.trim() : null,
         previousSummary: previousSummary,
         glossary: glossary,
+        styleLevel: styleLevel,
       ),
     );
 

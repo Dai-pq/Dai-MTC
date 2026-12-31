@@ -156,10 +156,13 @@ void main() {
       ),
     );
 
-    // 1. Đồng bộ Khám Phá (metadata, 0 token AI)
-    await _pumpUntilFound(tester, find.text('Đồng bộ ngay'));
-    await tester.tap(find.text('Đồng bộ ngay'));
+    // 1. Khám Phá tự động tải metadata khi cache rỗng (0 token AI, Chặng B3)
     await _pumpUntilFound(tester, find.text('Hành Trình E2E Mẫu'));
+    if (find.text('Hành Trình E2E Mẫu').evaluate().isEmpty &&
+        find.text('Đồng bộ ngay').evaluate().isNotEmpty) {
+      await tester.tap(find.text('Đồng bộ ngay'));
+      await _pumpUntilFound(tester, find.text('Hành Trình E2E Mẫu'));
+    }
 
     // 2. Mở Chi tiết truyện -> tự tải 2 chương
     await tester.tap(find.text('Hành Trình E2E Mẫu').first);

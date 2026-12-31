@@ -36,17 +36,18 @@
 
 ### 2.3. Pipeline Dịch AI 3 tầng (`TranslationEngine`) (P0-1)
 - **Tiền xử lý:** Giải mã `GB18030 → UTF-8`, chuẩn hóa NFC, Phồn → Giản (tùy chọn), gộp trang con, lọc quảng cáo rác.
-- **Chia nhỏ (Chunking):** Chương > **2.500–3.000 chữ Hán** tự động chia theo ranh giới đoạn để tránh vượt trần `max_output_tokens` (8.192).
+- **Chia nhỏ (Chunking):** Chương > **2.600 ký tự** (`maxCharsPerChunk = 2600`) tự động chia theo ranh giới đoạn để tránh vượt trần `max_output_tokens`, đồng thời truyền tối đa **2 đoạn dịch cuối** + danh sách nhân vật đang xuất hiện qua ranh giới chunk (Chặng C1).
 - **Định dạng đầu ra thống nhất (thay JSON bao toàn văn):**
   ```text
-  [T] Tiêu đề chương
+  TITLE: Tiêu đề chương đã dịch
   [1] Đoạn văn 1...
   [2] Đoạn văn 2...
   <<<META
-  {"terms":[["原文","Tiếng Việt","realm"]],"sum":"Tóm tắt 1-2 câu"}
+  {"summary":"Tóm tắt 1-2 câu diễn biến chương","terms":[{"src":"原文","vi":"Tiếng Việt","type":"char_m|char_f|char_n|skill|org|realm|place|term"}]}
+  META>>>
   ```
-  Vừa hỗ trợ Stream (đọc trực tiếp), vừa dùng được cho Batch API (-50%, treo máy), vừa đối chiếu số đoạn vào = số đoạn ra.
-- **Tầng 1 (Glossary):** Lưu theo `book_id` (và `global`); dùng Aho-Corasick chỉ đính kèm từ xuất hiện trong chương. Sắp xếp prompt chuẩn prefix-caching: `[Cố định] | [Glossary lõi] | [Phần riêng chương]`.
+  Vừa hỗ trợ Stream SSE (đọc trực tiếp), vừa dùng được cho Batch API (-50%, treo máy), vừa đối chiếu số đoạn vào = số đoạn ra, kiểm tra `finish_reason`, chữ ngoại lai sót và âm tiết Việt hỏng (dịch lại đúng đoạn lỗi tối đa 1 lần, không tự xóa ký tự).
+- **Tầng 1 (Glossary & Khóa giới tính):** Lưu theo `book_id` (và `global`); dùng Aho-Corasick lọc thuật ngữ theo chunk. Mã hóa giới tính/đại từ trong cột `type` (`char_m`/`char_f`/`char_n`) mà không đổi schema DB. Hỗ trợ tách quy tắc Trung/Hàn + 3 mức văn phong Hán-Việt (mặc định Mức 2 cân bằng, `temperature = 0.3`).
 - **Tầng 3 (Hậu xử lý):** Xóa lời bình thừa của AI, chuẩn hóa dấu ngoặc, chặn lỗi La Mã theo ngữ cảnh (`(?i)\btu\s+6\b` → `tu vi`).
 
 ### 2.4. Thay thế chữ lỗi toàn truyện (Non-destructive)
@@ -60,8 +61,8 @@
 - **Windows:** `wakelock_plus` chặn tự ngủ khi hàng đợi còn việc. Có giới hạn `max_chapters` và `max_tokens` cho mỗi phiên treo máy.
 
 ### 2.6. Bản quyền Font & Giao diện (P0-6)
-- Thay toàn bộ font thương mại của Novel Fever bằng **7 font mở SIL OFL 1.1** hỗ trợ đầy đủ tiếng Việt: `Noto Sans`, `Noto Serif`, `Literata`, `Lora`, `Merriweather`, `Inter`, `Roboto`.
-- Giữ 8 bảng màu nền trình đọc (Trắng, Xám nhạt, Hồng phấn, Kem Sepia, Nâu giấy cũ, Nâu xám, Xám đen, Đen OLED) và Dark theme xám than (`#1C1C1E` / `#262628`).
+- Thay toàn bộ font thương mại của Novel Fever bằng **3 bộ font mở SIL OFL 1.1** nhúng `.ttf` thật trong `pubspec.yaml`, hỗ trợ đầy đủ tiếng Việt: `Noto Serif`, `Literata`, `Noto Sans` (Regular + Bold).
+- Giữ 8 bảng màu nền trình đọc (Trắng, Xám nhạt, Hồng phấn, Kem Sepia, Nâu giấy cũ, Nâu xám, Xám đen, Đen OLED), thanh kéo giãn dòng (`lineHeight`) và Dark theme xám than (`#1C1C1E` / `#262628`).
 
 ---
 
@@ -90,10 +91,8 @@
 
 ## 4. Lộ trình triển khai
 
-- **GĐ 0:** `LICENSE` (GPL-3.0), `DISCLAIMER.md`, `AGENTS.md`, CI `build-release.yml`.
-- **GĐ 1:** Khung Flutter, Drift schema v1, Riverpod, GoRouter, Theme & 8 bảng màu trình đọc, `TranslationEngine` interface.
-- **GĐ 2 (MVP-1):** `test/fixtures/` (VN + 2 CN), Source Engine (GB18030 + CSS/HTML), Bộ nhập nhanh kệ sách Novel Fever (`pending_match`), Tủ Truyện / Chi Tiết / Mục Lục / Trình Đọc cơ bản + Unit Tests.
-- **GĐ 3:** Bộ máy `replace_rules` (non-destructive, Unicode `whole_word`, Isolate preview) + TTS + FTS5.
-- **GĐ 4:** Adapter AI (Gemini mặc định, DeepSeek #2, OpenAI-compatible), Pipeline dịch 3 tầng, Chunking, Onboarding.
-- **GĐ 5:** Hàng đợi Treo máy (Batch API, Android 15 `onTimeout`/UIDT, Windows wakelock) + Thông báo chương mới.
-- **GĐ 6–7:** QuickJS sandbox, WebView cookie, Remote Source Repo, AI Auto-Parser, VietPhrase offline (`v0.5`), hoàn thiện v1.0.
+> Lộ trình chi tiết cập nhật liên tục (Single Source of Truth) nằm tại [docs/ROADMAP.md](ROADMAP.md).
+
+- **GĐ 0–15 (`v0.1.0-beta` → `v0.2.0` + GĐ 15):** Hoàn tất nền tảng Flutter + `sqflite`/`sqflite_common_ffi` (schema v2), parser GB18030/UTF-8, nhập Novel Fever (`pending_match`), dịch AI SSE + Batch API -50%, Aho-Corasick Glossary, `replace_rules` non-destructive trên `Isolate`, WorkManager + FGS Android 15 `onTimeout`, WebView Cloudflare Android & WebView2 Windows, Remote Model Catalog.
+- **Chặng A–C (`0.3.0`, 0 đổi schema DB):** Hoàn tất kiểm tra chất lượng & dịch lại 1 lần đoạn lỗi (A3), System Prompt tách Trung/Hàn + 3 mức Hán-Việt (A2), vá văn án rỗng & nút dịch giới thiệu theo yêu cầu (B1–B2), Khám phá tự tải lưới 3 cột (B3), giãn dòng Reader (B4), nối mạch 2 đoạn cuối qua chunk & khóa giới tính `char_m`/`char_f`/`char_n` (C1–C2), "Dịch lại đoạn này" ±1 ngữ cảnh trong Reader (C3).
+- **GĐ 16 (`v0.4.0+` / `v0.5.0` — Tạm dừng chờ phản hồi bản `0.3.0`):** Kênh OSS (Obtainium/IzzyOnDroid/F-Droid), VietPhrase offline (`v0.5`), FTS5, TTS & xuất EPUB.

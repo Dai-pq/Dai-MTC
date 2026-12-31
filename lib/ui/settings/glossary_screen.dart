@@ -3,8 +3,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/storage/book_repository.dart';
 import '../../core/storage/providers.dart';
+import '../../core/translator/translation_prompt_codec.dart';
 
-/// Màn hình quản lý Từ điển thuật ngữ AI (Glossary): xem, thêm, khóa/mở khóa và xóa.
+/// Màn hình quản lý Từ điển thuật ngữ AI (Glossary): xem, thêm/sửa giới tính đại từ (`char_m`/`char_f`/`char_n`), khóa và xóa.
 class GlossaryScreen extends ConsumerStatefulWidget {
   const GlossaryScreen({this.bookId, super.key});
 
@@ -15,6 +16,18 @@ class GlossaryScreen extends ConsumerStatefulWidget {
 }
 
 class _GlossaryScreenState extends ConsumerState<GlossaryScreen> {
+  static const List<String> _supportedTypes = [
+    'char_m',
+    'char_f',
+    'char_n',
+    'character',
+    'place',
+    'org',
+    'skill',
+    'realm',
+    'term',
+  ];
+
   List<GlossaryTermRecord> _terms = const [];
   bool _loading = true;
   String _query = '';
@@ -36,17 +49,24 @@ class _GlossaryScreenState extends ConsumerState<GlossaryScreen> {
     });
   }
 
-  Future<void> _showAddTermDialog() async {
-    final srcCtrl = TextEditingController();
-    final viCtrl = TextEditingController();
-    var selectedType = 'character';
-    var locked = true;
+  Future<void> _showTermDialog({GlossaryTermRecord? existing}) async {
+    final srcCtrl = TextEditingController(text: existing?.src ?? '');
+    final viCtrl = TextEditingController(text: existing?.vi ?? '');
+    final initialType = (existing != null && _supportedTypes.contains(existing.type))
+        ? existing.type
+        : 'char_m';
+    var selectedType = initialType;
+    var locked = existing?.locked ?? true;
 
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
-          title: const Text('Thêm thuật ngữ Glossary'),
+          title: Text(
+            existing == null
+                ? 'Thêm thuật ngữ Glossary'
+                : 'Sửa thuật ngữ / giới tính',
+          ),
           content: SizedBox(
             width: 380,
             child: Column(
@@ -55,7 +75,7 @@ class _GlossaryScreenState extends ConsumerState<GlossaryScreen> {
                 TextField(
                   controller: srcCtrl,
                   decoration: const InputDecoration(
-                    labelText: 'Từ gốc (Hán/Anh/...)',
+                    labelText: 'Từ gốc (Hán/Hàn/Anh/...)',
                     border: OutlineInputBorder(),
                   ),
                 ),
@@ -69,17 +89,19 @@ class _GlossaryScreenState extends ConsumerState<GlossaryScreen> {
                 ),
                 const SizedBox(height: 12),
                 DropdownButtonFormField<String>(
-                  value: selectedType,
+                  initialValue: selectedType,
                   decoration: const InputDecoration(
-                    labelText: 'Phân loại',
+                    labelText: 'Phân loại & Khóa giới tính',
                     border: OutlineInputBorder(),
                   ),
-                  items: const [
-                    DropdownMenuItem(value: 'character', child: Text('Nhân vật')),
-                    DropdownMenuItem(value: 'place', child: Text('Địa danh / Tông môn')),
-                    DropdownMenuItem(value: 'skill', child: Text('Công pháp / Cảnh giới')),
-                    DropdownMenuItem(value: 'term', child: Text('Thuật ngữ khác')),
-                  ],
+                  items: _supportedTypes
+                      .map(
+                        (t) => DropdownMenuItem(
+                          value: t,
+                          child: Text(TranslationPromptCodec.genderDisplayLabel(t)),
+                        ),
+                      )
+                      .toList(),
                   onChanged: (v) {
                     if (v != null) setDialogState(() => selectedType = v);
                   },
@@ -115,15 +137,46 @@ class _GlossaryScreenState extends ConsumerState<GlossaryScreen> {
 
     await ref.read(bookRepositoryProvider).upsertGlossaryTermRecord(
           GlossaryTermRecord(
-            id: 'gl_${widget.bookId ?? 'global'}_${DateTime.now().microsecondsSinceEpoch}',
-            bookId: widget.bookId,
+            id: existing?.id ??
+                'gl_${widget.bookId ?? 'global'}_${DateTime.now().microsecondsSinceEpoch}',
+            bookId: existing?.bookId ?? widget.bookId,
             src: src,
             vi: vi,
             type: selectedType,
             locked: locked,
+            hits: existing?.hits ?? 1,
           ),
         );
     await _load();
+  }
+
+  Widget? _buildGenderChip(String type) {
+    switch (type.toLowerCase()) {
+      case 'char_m':
+        return _miniTag('♂ Nam', Colors.lightBlueAccent);
+      case 'char_f':
+        return _miniTag('♀ Nữ', Colors.pinkAccent);
+      case 'char_n':
+        return _miniTag('◈ Phi nhân', Colors.tealAccent);
+      default:
+        return null;
+    }
+  }
+
+  Widget _miniTag(String text, Color color) {
+    return Container(
+      margin: const EdgeInsets.only(left: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.16),
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(color: color.withValues(alpha: 0.45)),
+      ),
+      child: Text(
+        text,
+        style: TextStyle(fontSize: 11, color: color, fontWeight: FontWeight.w600),
+      ),
+    );
   }
 
   @override
@@ -147,7 +200,7 @@ class _GlossaryScreenState extends ConsumerState<GlossaryScreen> {
           IconButton(
             tooltip: 'Thêm thuật ngữ',
             icon: const Icon(Icons.add),
-            onPressed: _showAddTermDialog,
+            onPressed: () => _showTermDialog(),
           ),
         ],
       ),
@@ -186,13 +239,13 @@ class _GlossaryScreenState extends ConsumerState<GlossaryScreen> {
                               ),
                               const SizedBox(height: 8),
                               const Text(
-                                'Tên nhân vật, địa danh, cảnh giới sẽ tự động trích xuất khi dịch AI '
-                                'hoặc bạn có thể thêm thủ công và khóa lại tại đây.',
+                                'Tên nhân vật (kèm giới tính Nam/Nữ/Phi nhân), địa danh, cảnh giới sẽ tự động trích xuất khi dịch AI '
+                                'hoặc bạn có thể thêm/sửa thủ công và khóa lại tại đây.',
                                 textAlign: TextAlign.center,
                               ),
                               const SizedBox(height: 16),
                               FilledButton.icon(
-                                onPressed: _showAddTermDialog,
+                                onPressed: () => _showTermDialog(),
                                 icon: const Icon(Icons.add),
                                 label: const Text('Thêm thuật ngữ'),
                               ),
@@ -205,11 +258,24 @@ class _GlossaryScreenState extends ConsumerState<GlossaryScreen> {
                         separatorBuilder: (_, __) => const Divider(height: 1),
                         itemBuilder: (context, index) {
                           final term = filtered[index];
+                          final genderChip = _buildGenderChip(term.type);
                           return ListTile(
-                            title: Text('${term.src} → ${term.vi}'),
+                            onTap: () => _showTermDialog(existing: term),
+                            title: Row(
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    '${term.src} → ${term.vi}',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                if (genderChip != null) genderChip,
+                              ],
+                            ),
                             subtitle: Text(
-                              'Loại: ${term.type} • Lần gặp: ${term.hits} • '
-                              '${term.locked ? 'Đã khóa' : 'Tự động'}',
+                              'Loại: ${TranslationPromptCodec.genderDisplayLabel(term.type)} • '
+                              'Lần gặp: ${term.hits} • '
+                              '${term.locked ? 'Đã khóa' : 'Tự động'} (chạm để sửa)',
                             ),
                             trailing: Row(
                               mainAxisSize: MainAxisSize.min,

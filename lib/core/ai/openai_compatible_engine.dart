@@ -146,6 +146,7 @@ class OpenAiCompatibleEngine implements TranslationEngine {
     final systemPrompt = TranslationPromptCodec.buildSystemPrompt(
       sourceLang: request.sourceLang,
       genreHint: request.genreHint,
+      styleLevel: request.styleLevel,
     );
     final userPrompt = TranslationPromptCodec.buildUserPrompt(request);
 
@@ -265,6 +266,7 @@ class OpenAiCompatibleEngine implements TranslationEngine {
     final systemPrompt = TranslationPromptCodec.buildSystemPrompt(
       sourceLang: request.sourceLang,
       genreHint: request.genreHint,
+      styleLevel: request.styleLevel,
     );
     final userPrompt = TranslationPromptCodec.buildUserPrompt(request);
 
@@ -437,6 +439,7 @@ class OpenAiCompatibleEngine implements TranslationEngine {
     final systemPrompt = TranslationPromptCodec.buildSystemPrompt(
       sourceLang: request.sourceLang,
       genreHint: request.genreHint,
+      styleLevel: request.styleLevel,
     );
     final userPrompt = TranslationPromptCodec.buildUserPrompt(request);
 

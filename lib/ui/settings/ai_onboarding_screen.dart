@@ -27,6 +27,7 @@ class _AiOnboardingScreenState extends ConsumerState<AiOnboardingScreen> {
   bool _testing = false;
   bool _refreshingCatalog = false;
   ModelCatalog _catalog = ModelCatalog.builtInDefault;
+  int _styleLevel = 2;
   String? _testMessage;
 
   @override
@@ -88,6 +89,10 @@ class _AiOnboardingScreenState extends ConsumerState<AiOnboardingScreen> {
 
   Future<void> _loadExisting() async {
     final cfg = await ref.read(secureAiKeyStoreProvider).loadActiveConfig();
+    var savedStyle = 2;
+    try {
+      savedStyle = await ref.read(bookRepositoryProvider).getTranslationStyleLevel();
+    } catch (_) {}
     if (!mounted) return;
     final preset = AiProviderPreset.onboardingPresets.firstWhere(
       (p) => p.kind == cfg.providerKind,
@@ -98,6 +103,7 @@ class _AiOnboardingScreenState extends ConsumerState<AiOnboardingScreen> {
       _apiKeyCtrl.text = cfg.apiKey;
       _modelCtrl.text = cfg.model;
       _baseUrlCtrl.text = cfg.baseUrl;
+      _styleLevel = savedStyle;
     });
   }
 
@@ -139,6 +145,9 @@ class _AiOnboardingScreenState extends ConsumerState<AiOnboardingScreen> {
             model: _modelCtrl.text,
             baseUrl: _baseUrlCtrl.text,
           );
+      try {
+        await ref.read(bookRepositoryProvider).setTranslationStyleLevel(_styleLevel);
+      } catch (_) {}
       ref.invalidate(savedAiConfigProvider);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -282,6 +291,30 @@ class _AiOnboardingScreenState extends ConsumerState<AiOnboardingScreen> {
               labelText: 'Base URL (chuẩn OpenAI)',
               border: OutlineInputBorder(),
             ),
+          ),
+          const SizedBox(height: 16),
+          Text(
+            'Bước 4: Văn phong & mức Hán-Việt',
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          const SizedBox(height: 8),
+          SegmentedButton<int>(
+            segments: const [
+              ButtonSegment(value: 1, label: Text('Thuần Việt')),
+              ButtonSegment(value: 2, label: Text('Cân bằng')),
+              ButtonSegment(value: 3, label: Text('Đậm Hán-Việt')),
+            ],
+            selected: {_styleLevel},
+            onSelectionChanged: (s) => setState(() => _styleLevel = s.first),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            _styleLevel == 1
+                ? 'Mức 1: Dễ đọc cho người mới, hạn chế từ Hán-Việt cổ.'
+                : (_styleLevel == 3
+                    ? 'Mức 3: Giữ tối đa sắc thái cổ phong (Tiên hiệp) hoặc thuật ngữ gốc (Hunter Hàn).'
+                    : 'Mức 2 (Khuyên dùng): Giữ chất Tiên hiệp/Murim mượt mà, tự động dùng văn phong hiện đại cho Đô thị/Hunter.'),
+            style: TextStyle(fontSize: 12, color: Colors.grey.shade400),
           ),
           const SizedBox(height: 16),
           if (_testMessage != null)

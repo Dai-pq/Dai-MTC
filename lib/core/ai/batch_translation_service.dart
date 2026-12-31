@@ -142,11 +142,13 @@ class BatchTranslationService {
         genreHint: job.request.genreHint,
         previousSummary: job.request.previousSummary,
         glossary: filteredGlossary,
+        styleLevel: job.request.styleLevel,
       );
 
       final sysPrompt = TranslationPromptCodec.buildSystemPrompt(
         sourceLang: slimRequest.sourceLang,
         genreHint: slimRequest.genreHint,
+        styleLevel: slimRequest.styleLevel,
       );
       final userPrompt = TranslationPromptCodec.buildUserPrompt(slimRequest);
 
@@ -391,10 +393,12 @@ class BatchTranslationService {
         genreHint: job.request.genreHint,
         previousSummary: job.request.previousSummary,
         glossary: filteredGlossary,
+        styleLevel: job.request.styleLevel,
       );
       final sysPrompt = TranslationPromptCodec.buildSystemPrompt(
         sourceLang: slim.sourceLang,
         genreHint: slim.genreHint,
+        styleLevel: slim.styleLevel,
       );
       final userPrompt = TranslationPromptCodec.buildUserPrompt(slim);
 
