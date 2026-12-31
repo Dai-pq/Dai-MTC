@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
@@ -95,7 +96,11 @@ class EpubExporter {
       );
     }
 
-    final bytes = buildEpubBytes(
+    // Giải phóng các bản sao trung gian trước khi nén ZIP trên Isolate nền (PERF-14).
+    rawItems.clear();
+    sourceMap.clear();
+
+    final bytes = await buildEpubBytesInIsolate(
       bookId: book.id,
       title: book.title,
       author: book.author.isNotEmpty ? book.author : 'Khuyết danh',
@@ -108,6 +113,27 @@ class EpubExporter {
       bytes: bytes,
       chapterCount: epubChapters.length,
       suggestedFileName: '$safeName.epub',
+    );
+  }
+
+  /// Dựng và nén tệp EPUB 3.0 trong background Isolate (`Isolate.run`) để không khóa UI thread (PERF-14).
+  static Future<Uint8List> buildEpubBytesInIsolate({
+    required String bookId,
+    required String title,
+    required String author,
+    required List<EpubChapterInput> chapters,
+    String description = '',
+    String language = 'vi',
+  }) {
+    return Isolate.run(
+      () => buildEpubBytes(
+        bookId: bookId,
+        title: title,
+        author: author,
+        chapters: chapters,
+        description: description,
+        language: language,
+      ),
     );
   }
 

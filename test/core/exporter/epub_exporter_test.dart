@@ -280,5 +280,32 @@ void main() {
       expect(hitRaw.first.chapterId, 'ch_exp_2');
       expect(hitRaw.first.isFromTranslation, isFalse);
     });
+
+    test('buildEpubBytesInIsolate builds valid EPUB 3.0 off the main isolate (PERF-14)', () async {
+      final chapters = List<EpubChapterInput>.generate(
+        120,
+        (i) => EpubChapterInput(
+          title: 'Chương ${i + 1}: Hành trình',
+          paragraphs: List<String>.filled(
+            12,
+            'Lâm Phong đứng trên đỉnh núi nhìn mây trôi, kiếm khí cuồn cuộn giữa trời đất.',
+          ),
+        ),
+      );
+
+      final bytes = await EpubExporter.buildEpubBytesInIsolate(
+        bookId: 'bk_iso_epub',
+        title: 'Truyện Xuất Isolate',
+        author: 'Tác Giả Isolate',
+        description: 'Kiểm chứng đóng gói EPUB trong background Isolate.',
+        chapters: chapters,
+      );
+
+      final entries = _readEpubTextEntries(bytes);
+      expect(entries['mimetype'], 'application/epub+zip');
+      expect(entries['OEBPS/content.opf'], contains('Truyện Xuất Isolate'));
+      expect(entries['OEBPS/ch_0001.xhtml'], contains('Chương 1: Hành trình'));
+      expect(entries['OEBPS/ch_0120.xhtml'], contains('Chương 120: Hành trình'));
+    });
   });
 }
