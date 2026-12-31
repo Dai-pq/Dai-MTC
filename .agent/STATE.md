@@ -11,7 +11,7 @@
   - `14.5`: `ReaderPaginator` chia trang chuẩn `TextPainter` (khớp kích thước màn hình & cỡ chữ, chạm 3 vùng trái/giữa/phải, lưu/khôi phục vị trí trang) + phím tắt bàn phím đọc trên Windows (`←`/`→`, `Space`, `PageUp`/`PageDown`, `Esc`).
 
 ## [Đang làm]
-- Xác minh CI GitHub Actions toàn diện cho **GĐ 14 (`v0.2.0`)**: `Analyze & Unit Tests`, `Build Windows EXE` (+ Windows E2E `integration_test/app_e2e_test.dart`), `Build Android APK` (ký release cố định).
+- **GĐ 14 (`v0.2.0`) CI ĐÃ XANH 100%** — Full build run `52935281291` (`9b1b2e5`): `Analyze & Unit Tests` (`No issues found`, `89/89` tests PASS), `Build Windows EXE` (+ E2E Windows PASS), `Build Android APK` (ký release cố định PASS). Chờ người dùng duyệt smoke test cài đè / gắn tag **`v0.2.0`**.
 
 ## [Tiếp theo]
 - Sau khi CI GĐ 14 xanh 100%: cài đè smoke test bản `v0.2.0` trên Android thật (kiểm chứng SSE streaming thật với `gemini-3.5-flash`, Lật trang `TextPainter`, Backup/Restore & Legado import) → chờ người dùng duyệt gắn tag **`v0.2.0`** rồi bước sang **GĐ 15 (`v0.3.0`)**.
