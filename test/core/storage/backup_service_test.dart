@@ -14,6 +14,290 @@ void main() {
     sqfliteFfiInit();
   });
 
+  group('SEC-02 backup validation', () {
+    late Database db;
+
+    setUp(() async {
+      final appDb = await AppDatabase.openInMemory();
+      addTearDown(appDb.close);
+      db = appDb.db;
+    });
+
+    for (final multibyte in [false, true]) {
+      test('Rejects oversized backup before decoding (UTF-8=$multibyte)',
+          () async {
+        final rawJson = multibyte
+            ? '山' * (BackupService.maxBackupBytes ~/ 3 + 1)
+            : 'x' * (BackupService.maxBackupBytes + 1);
+        if (multibyte) {
+          expect(rawJson.length, lessThan(BackupService.maxBackupBytes));
+        }
+
+        await expectLater(
+          BackupService.importBackup(db, rawJson),
+          throwsA(isA<FormatException>().having(
+            (error) => error.message,
+            'message',
+            'Tệp sao lưu vượt quá giới hạn 15 MB.',
+          )),
+        );
+        expect(await db.query('books'), isEmpty);
+      });
+    }
+
+    test('Accepts a valid backup at exactly the byte limit', () async {
+      final payload = jsonEncode({'backup_version': 1});
+      final rawJson =
+          payload + ' ' * (BackupService.maxBackupBytes - payload.length);
+
+      final report = await BackupService.importBackup(db, rawJson);
+
+      expect(report.booksRestored, 0);
+    });
+
+    test('Filters unsafe source and repository URLs and malformed mirrors',
+        () async {
+      const unsafeUrls = [
+        'file:///etc/passwd',
+        'javascript:alert(1)',
+        'https:///missing-host',
+        'ftp://example.invalid',
+        '//example.invalid',
+      ];
+      const safeRepoUrls = [
+        'https://example.invalid/index.json',
+        'http://example.invalid/index.json',
+        'local://manual-source',
+      ];
+      const badMirrors = ['[invalid', '{}', 'null', '42'];
+      final report = await BackupService.importBackup(db, jsonEncode({
+        'backup_version': 1,
+        'source_repos': [
+          for (var i = 0; i < unsafeUrls.length; i++)
+            {'id': 'bad_repo_$i', 'name': 'Unsafe', 'url': unsafeUrls[i]},
+          for (var i = 0; i < safeRepoUrls.length; i++)
+            {'id': 'repo_$i', 'name': 'Safe', 'url': safeRepoUrls[i]},
+        ],
+        'sources': [
+          for (var i = 0; i < unsafeUrls.length; i++)
+            {'id': 'bad_source_$i', 'name': 'Unsafe', 'base_url': unsafeUrls[i]},
+          {
+            'id': 'safe_source',
+            'repo_id': 'repo_2',
+            'name': 'Safe',
+            'base_url': 'https://example.invalid',
+            'mirror_urls_json': jsonEncode([
+              'https://ok.example.invalid',
+              'file:///etc/passwd',
+              'javascript:x',
+              42,
+              null,
+            ]),
+          },
+          for (var i = 0; i < badMirrors.length; i++)
+            {
+              'id': 'bad_mirrors_$i',
+              'name': 'Safe base URL',
+              'base_url': 'http://example.invalid',
+              'mirror_urls_json': badMirrors[i],
+            },
+        ],
+      }));
+
+      expect(report.sourcesRestored, 1 + badMirrors.length);
+      expect((await db.query('source_repos')).map((row) => row['url']),
+          unorderedEquals(safeRepoUrls));
+      final sources = await db.query('sources');
+      expect(sources, hasLength(1 + badMirrors.length));
+      final safe = sources.singleWhere((row) => row['id'] == 'safe_source');
+      expect(safe['repo_id'], 'repo_2');
+      expect(safe['mirror_urls_json'], '["https://ok.example.invalid"]');
+      expect(
+        sources
+            .where((row) => row['id'] != 'safe_source')
+            .map((row) => row['mirror_urls_json']),
+        everyElement('[]'),
+      );
+      expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
+    });
+
+    test('Skips orphan children while restoring valid and global rows', () async {
+      final report = await BackupService.importBackup(db, jsonEncode({
+        'backup_version': 1,
+        'books': [
+          {'id': 'valid_book', 'title': 'Valid book'},
+        ],
+        'reading_progress': [
+          {'book_id': 'missing_book'},
+          {'book_id': 'valid_book', 'chapter_id': 'missing_chapter'},
+        ],
+        'glossary_terms': [
+          {'id': 'orphan', 'book_id': 'missing_book', 'src': '山', 'vi': 'núi'},
+          {'id': 'valid', 'book_id': 'valid_book', 'src': '山', 'vi': 'núi'},
+          {'id': 'global', 'book_id': null, 'src': '水', 'vi': 'nước'},
+          {'id': 'empty', 'book_id': '', 'src': '火', 'vi': 'lửa'},
+        ],
+        'replace_rules': [
+          for (final bookId in ['missing_book', '', null])
+            {
+              'id': 'orphan_$bookId',
+              'scope': 'book',
+              'book_id': bookId,
+              'pattern': 'orphan',
+            },
+          {
+            'id': 'valid',
+            'scope': 'unknown',
+            'book_id': 'valid_book',
+            'pattern': 'valid',
+          },
+          {
+            'id': 'global',
+            'scope': 'global',
+            'book_id': 'missing_book',
+            'pattern': 'global',
+          },
+        ],
+        'app_settings': [
+          {'key': 'reader.font_family', 'value': 'Literata'},
+        ],
+      }));
+
+      expect(report.booksRestored, 1);
+      expect(report.progressRestored, 1);
+      expect(report.glossaryRestored, 3);
+      expect(report.replaceRulesRestored, 2);
+      expect(report.settingsRestored, 1);
+      final progress = (await db.query('reading_progress')).single;
+      expect(progress['book_id'], 'valid_book');
+      expect(progress['chapter_id'], isNull);
+      final glossary = await db.query('glossary_terms');
+      expect(glossary, hasLength(3));
+      for (final id in ['global', 'empty']) {
+        expect(glossary.singleWhere((row) => row['id'] == id)['book_id'], isNull);
+      }
+      final rules = await db.query('replace_rules');
+      expect(rules, hasLength(2));
+      final global = rules.singleWhere((row) => row['id'] == 'global');
+      expect(global['book_id'], isNull);
+      expect(global['scope'], 'global');
+      expect(rules.singleWhere((row) => row['id'] == 'valid')['scope'], 'book');
+      expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
+    });
+
+    for (final scope in ['global', 'book']) {
+      test('Merges $scope rules by pattern and skips invalid regex', () async {
+        await db.insert('books', {
+          'id': 'local_book',
+          'title': 'Local',
+          'book_identity_key': 'local',
+        });
+        final bookId = scope == 'global' ? null : 'local_book';
+        await db.insert('replace_rules', {
+          'id': 'local_rule',
+          'scope': scope,
+          'book_id': bookId,
+          'pattern': 'old',
+          'replacement': 'local',
+          'created_at': 1000,
+        });
+        for (final incomingId in ['incoming_a', 'incoming_b', 'incoming_b']) {
+          final report = await BackupService.importBackup(db, jsonEncode({
+            'backup_version': 1,
+            'replace_rules': [
+              {
+                'id': incomingId,
+                'scope': scope,
+                'book_id': bookId,
+                'pattern': 'old',
+                'replacement': incomingId,
+                'is_regex': 1,
+                'whole_word': 0,
+                'case_sensitive': 1,
+                'priority': 7,
+                'is_enabled': 0,
+                'created_at': 9999,
+              },
+              {
+                'id': 'local_rule',
+                'scope': scope,
+                'book_id': bookId,
+                'pattern': '[unclosed',
+                'is_regex': 1,
+              },
+            ],
+          }));
+
+          expect(report.replaceRulesRestored, 1);
+          final rule = (await db.query('replace_rules')).single;
+          expect(rule, {
+            'id': 'local_rule',
+            'scope': scope,
+            'book_id': bookId,
+            'pattern': 'old',
+            'replacement': incomingId,
+            'is_regex': 1,
+            'whole_word': 0,
+            'case_sensitive': 1,
+            'priority': 7,
+            'is_enabled': 0,
+            'created_at': 1000,
+          });
+        }
+      });
+    }
+
+    test('Rule ID collisions preserve unrelated patterns and scopes', () async {
+      await db.insert('books', {
+        'id': 'local_book',
+        'title': 'Local',
+        'book_identity_key': 'local',
+      });
+      await db.insert('replace_rules', {
+        'id': 'shared_id',
+        'scope': 'global',
+        'pattern': 'same',
+        'replacement': 'local',
+        'created_at': 1000,
+      });
+      final before = (await db.query('replace_rules')).single;
+      final backup = jsonEncode({
+        'backup_version': 1,
+        'replace_rules': [
+          {
+            'id': 'shared_id',
+            'scope': 'book',
+            'book_id': 'local_book',
+            'pattern': 'same',
+            'replacement': 'book replacement',
+          },
+          {
+            'id': 'shared_id',
+            'scope': 'global',
+            'pattern': '[unclosed',
+            'is_regex': 0,
+            'replacement': 'literal brackets',
+          },
+        ],
+      });
+
+      await BackupService.importBackup(db, backup);
+      final rows = await db.query('replace_rules', orderBy: 'id');
+      expect(rows, hasLength(3));
+      expect(rows.singleWhere((row) => row['id'] == 'shared_id'), before);
+      final restored = rows.where((row) => row['id'] != 'shared_id');
+      expect(restored.map((row) => row['id']),
+          everyElement(startsWith('rr_restore_')));
+      expect(rows.singleWhere((row) => row['scope'] == 'book')['replacement'],
+          'book replacement');
+      expect(
+          rows.singleWhere((row) => row['pattern'] == '[unclosed')['is_regex'], 0);
+      await BackupService.importBackup(db, backup);
+      expect(await db.query('replace_rules', orderBy: 'id'), rows);
+      expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
+    });
+  });
+
   group('SYNC-02 backup merge', () {
     late Database db;
 
@@ -352,10 +636,17 @@ void main() {
         missingPath = p.join(tempDir.path, 'missing.cover');
       });
 
-      for (final incoming in ['null', 'missing', 'valid']) {
+      for (final incoming in ['null', 'missing', 'valid', 'same', 'traversal']) {
         test('Existing cover survives $incoming backup cover', () async {
           await db.update('books', {'cover_local_path': localPath},
               where: 'id = ?', whereArgs: ['local_book']);
+          final incomingPaths = <String, String?>{
+            'null': null,
+            'missing': missingPath,
+            'valid': incomingPath,
+            'same': localPath,
+            'traversal': '../../secret.txt',
+          };
 
           await BackupService.importBackup(db, jsonEncode({
             'backup_version': 1,
@@ -363,11 +654,7 @@ void main() {
               {
                 'id': 'local_book',
                 'title': 'Restored book',
-                'cover_local_path': incoming == 'valid'
-                    ? incomingPath
-                    : incoming == 'missing'
-                        ? missingPath
-                        : null,
+                'cover_local_path': incomingPaths[incoming],
               },
             ],
           }));
@@ -378,7 +665,7 @@ void main() {
 
       for (final local in ['null', 'empty', 'missing']) {
         for (final incomingExists in [false, true]) {
-          test('Unavailable $local cover validates incoming file '
+          test('Unavailable $local cover discards incoming file '
               '(exists=$incomingExists)', () async {
             await db.update('books', {
               'cover_local_path': local == 'empty'
@@ -400,22 +687,37 @@ void main() {
             }));
 
             expect((await db.query('books')).single['cover_local_path'],
-                incomingExists ? incomingPath : isNull);
+                isNull);
           });
         }
       }
 
-      test('New books discard unavailable incoming cover paths', () async {
+      test('New books discard missing, existing and traversal backup paths',
+          () async {
         await BackupService.importBackup(db, jsonEncode({
           'backup_version': 1,
           'books': [
-            {'id': 'new_book', 'title': 'New book', 'cover_local_path': missingPath},
+            {
+              'id': 'new_book',
+              'title': 'New book',
+              'cover_local_path': missingPath,
+            },
+            {
+              'id': 'existing_file',
+              'title': 'New book',
+              'cover_local_path': incomingPath,
+            },
+            {
+              'id': 'traversal',
+              'title': 'New book',
+              'cover_local_path': '../../secret.txt',
+            },
           ],
         }));
 
-        final book = (await db.query('books',
-            where: 'id = ?', whereArgs: ['new_book'])).single;
-        expect(book['cover_local_path'], isNull);
+        final books = await db.query('books');
+        expect(books, hasLength(4));
+        expect(books.map((row) => row['cover_local_path']), everyElement(isNull));
       });
     });
 

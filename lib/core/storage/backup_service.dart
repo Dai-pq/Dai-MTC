@@ -45,6 +45,7 @@ class BackupRestoreReport {
 /// - Giữ nguyên toàn bộ Tủ Truyện, tiến độ đọc, Glossary, Replace Rules, Kho nguồn & Cài đặt trình đọc.
 class BackupService {
   static const int currentBackupVersion = 1;
+  static const int maxBackupBytes = 15 * 1024 * 1024;
 
   static final RegExp _sensitiveHeaderKey = RegExp(
     r'(cookie|authorization|token|api.?key|secret)',
@@ -132,6 +133,10 @@ class BackupService {
     Database db,
     String rawJson,
   ) async {
+    if (rawJson.length > maxBackupBytes ||
+        utf8.encode(rawJson).length > maxBackupBytes) {
+      throw const FormatException('Tệp sao lưu vượt quá giới hạn 15 MB.');
+    }
     final dynamic decoded = jsonDecode(rawJson);
     if (decoded is! Map<String, dynamic>) {
       throw const FormatException('Tệp sao lưu phải là đối tượng JSON hợp lệ.');
@@ -164,6 +169,7 @@ class BackupService {
         if (r['id'] == null || r['url'] == null || r['name'] == null) continue;
         final id = r['id'].toString();
         final url = r['url'].toString();
+        if (!_isSafeHttpUrl(url) && !url.startsWith('local://')) continue;
         final values = <String, Object?>{
           'url': url,
           'name': r['name'].toString(),
@@ -206,6 +212,8 @@ class BackupService {
         if (s['id'] == null || s['name'] == null || s['base_url'] == null) {
           continue;
         }
+        final baseUrl = s['base_url'].toString();
+        if (!_isSafeHttpUrl(baseUrl)) continue;
         final safeHeaders = sanitizeHeadersJson(
           (s['headers_json'] as String?) ?? '{}',
         );
@@ -224,8 +232,8 @@ class BackupService {
           'id': s['id'].toString(),
           'repo_id': existingRepo.isEmpty ? null : mappedRepoId,
           'name': s['name'].toString(),
-          'base_url': s['base_url'].toString(),
-          'mirror_urls_json': (s['mirror_urls_json'] as String?) ?? '[]',
+          'base_url': baseUrl,
+          'mirror_urls_json': _sanitizeMirrorUrlsJson(s['mirror_urls_json']),
           'lang': (s['lang'] as String?) ?? 'vi',
           'type': (s['type'] as String?) ?? 'rule',
           'charset': (s['charset'] as String?) ?? 'auto',
@@ -319,8 +327,10 @@ class BackupService {
           'title': title,
           'author': (b['author'] as String?) ?? '',
           'cover_url': b['cover_url']?.toString(),
-          'cover_local_path':
-              _validCoverLocalPath(b['cover_local_path']?.toString()),
+          // Backup paths belong to another device and must never be trusted.
+          'cover_local_path': _validCoverLocalPath(
+            existingRow?['cover_local_path'] as String?,
+          ),
           'intro': (b['intro'] as String?) ?? '',
           'genre': (b['genre'] as String?) ?? '',
           'tags_json': (b['tags_json'] as String?) ?? '[]',
@@ -367,10 +377,6 @@ class BackupService {
               values[timestamp] as int?,
             );
           }
-          values['cover_local_path'] = _validCoverLocalPath(
-                existingRow['cover_local_path'] as String?,
-              ) ??
-              values['cover_local_path'];
         }
         // UPDATE trước rồi mới INSERT để không kích hoạt ON DELETE CASCADE trên chapters.
         if (existingId != null) {
@@ -391,6 +397,7 @@ class BackupService {
         final rawBookId = p['book_id']?.toString();
         final bookId = bookIdMap[rawBookId] ?? rawBookId;
         if (bookId == null || bookId.isEmpty) continue;
+        if (!await _bookExists(txn, bookId)) continue;
         final existingRows = await txn.query(
           'reading_progress',
           where: 'book_id = ?',
@@ -440,8 +447,12 @@ class BackupService {
         final src = g['src']?.toString();
         final vi = g['vi']?.toString();
         if (id == null || src == null || vi == null) continue;
-        final bookId = bookIdMap[g['book_id']?.toString()] ??
-            g['book_id']?.toString();
+        final rawBookId = g['book_id']?.toString();
+        final mappedBookId = bookIdMap[rawBookId] ?? rawBookId;
+        final bookId = mappedBookId == null || mappedBookId.isEmpty
+            ? null
+            : mappedBookId;
+        if (bookId != null && !await _bookExists(txn, bookId)) continue;
         final existingRows = await txn.query(
           'glossary_terms',
           where: bookId == null
@@ -500,25 +511,72 @@ class BackupService {
         final id = rr['id']?.toString();
         final pattern = rr['pattern']?.toString();
         if (id == null || pattern == null) continue;
-        await txn.insert(
+        final scope = (rr['scope'] as String?) == 'global' ? 'global' : 'book';
+        final rawBookId = rr['book_id']?.toString();
+        final resolvedBookId = scope == 'global'
+            ? null
+            : bookIdMap[rawBookId] ?? rawBookId;
+        if (scope == 'book' &&
+            (resolvedBookId == null ||
+                resolvedBookId.isEmpty ||
+                !await _bookExists(txn, resolvedBookId))) {
+          continue;
+        }
+        final isRegex = (rr['is_regex'] as num?)?.toInt() ?? 0;
+        if (isRegex == 1) {
+          try {
+            RegExp(pattern, unicode: true);
+          } on FormatException {
+            continue;
+          }
+        }
+        final existingRows = await txn.query(
           'replace_rules',
-          {
-            'id': id,
-            'scope': (rr['scope'] as String?) ?? 'book',
-            'book_id': bookIdMap[rr['book_id']?.toString()] ??
-                rr['book_id']?.toString(),
+          where: scope == 'global'
+              ? "scope = 'global' AND book_id IS NULL AND pattern = ?"
+              : "scope = 'book' AND book_id = ? AND pattern = ?",
+          whereArgs: scope == 'global' ? [pattern] : [resolvedBookId, pattern],
+          limit: 1,
+        );
+        final values = <String, Object?>{
+          'replacement': (rr['replacement'] as String?) ?? '',
+          'is_regex': isRegex,
+          'whole_word': (rr['whole_word'] as num?)?.toInt() ?? 1,
+          'case_sensitive': (rr['case_sensitive'] as num?)?.toInt() ?? 0,
+          'priority': (rr['priority'] as num?)?.toInt() ?? 100,
+          'is_enabled': (rr['is_enabled'] as num?)?.toInt() ?? 1,
+        };
+        if (existingRows.isNotEmpty) {
+          await txn.update(
+            'replace_rules',
+            values,
+            where: 'id = ?',
+            whereArgs: [existingRows.first['id']],
+          );
+        } else {
+          var resolvedId = id;
+          var suffix = 0;
+          while ((await txn.query(
+            'replace_rules',
+            columns: ['id'],
+            where: 'id = ?',
+            whereArgs: [resolvedId],
+            limit: 1,
+          )).isNotEmpty) {
+            final key = jsonEncode([scope, resolvedBookId, pattern, suffix]);
+            resolvedId = 'rr_restore_${stableShortHash(key)}';
+            suffix++;
+          }
+          await txn.insert('replace_rules', {
+            'id': resolvedId,
+            'scope': scope,
+            'book_id': resolvedBookId,
             'pattern': pattern,
-            'replacement': (rr['replacement'] as String?) ?? '',
-            'is_regex': (rr['is_regex'] as num?)?.toInt() ?? 0,
-            'whole_word': (rr['whole_word'] as num?)?.toInt() ?? 1,
-            'case_sensitive': (rr['case_sensitive'] as num?)?.toInt() ?? 0,
-            'priority': (rr['priority'] as num?)?.toInt() ?? 100,
-            'is_enabled': (rr['is_enabled'] as num?)?.toInt() ?? 1,
+            ...values,
             'created_at': (rr['created_at'] as num?)?.toInt() ??
                 DateTime.now().millisecondsSinceEpoch,
-          },
-          conflictAlgorithm: ConflictAlgorithm.replace,
-        );
+          });
+        }
         replaceRulesRestored++;
       }
 
@@ -550,6 +608,36 @@ class BackupService {
       replaceRulesRestored: replaceRulesRestored,
       settingsRestored: settingsRestored,
     );
+  }
+
+  static bool _isSafeHttpUrl(String raw) {
+    final uri = Uri.tryParse(raw.trim());
+    return uri != null &&
+        (uri.scheme == 'http' || uri.scheme == 'https') &&
+        uri.host.isNotEmpty;
+  }
+
+  static String _sanitizeMirrorUrlsJson(Object? raw) {
+    if (raw is! String) return '[]';
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is List) {
+        final safeUrls =
+            decoded.whereType<String>().where(_isSafeHttpUrl).toList();
+        return jsonEncode(safeUrls);
+      }
+    } on FormatException {
+      return '[]';
+    }
+    return '[]';
+  }
+
+  static Future<bool> _bookExists(DatabaseExecutor db, String bookId) async {
+    final rows = await db.rawQuery(
+      'SELECT id FROM books WHERE id = ? LIMIT 1',
+      [bookId],
+    );
+    return rows.isNotEmpty;
   }
 
   static int? _latestTimestamp(int? existing, int? incoming) {
