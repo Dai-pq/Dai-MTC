@@ -9,6 +9,7 @@ import '../../core/storage/book_repository.dart';
 import '../../core/storage/providers.dart';
 import '../settings/cloudflare_verify_screen.dart';
 import '../widgets/book_cover_image.dart';
+import '../widgets/book_filter_sheet.dart';
 
 /// Màn hình Khám Phá (Tab 2): chỉ hiển thị metadata từ `explore_cache` (6–24h TTL),
 /// tiêu tốn 0 token AI khi mở ứng dụng (P0-1). Người dùng kéo xuống hoặc bấm Đồng bộ để làm mới.
@@ -139,6 +140,7 @@ class _ExploreSourceBodyState extends ConsumerState<_ExploreSourceBody> {
   bool _refreshing = false;
   final Set<String> _autoTriedSourceIds = {};
   Future<List<ExploreCacheEntry?>>? _cacheFuture;
+  BookFilterCriteria _filter = const BookFilterCriteria();
 
   @override
   void initState() {
@@ -250,9 +252,13 @@ class _ExploreSourceBodyState extends ConsumerState<_ExploreSourceBody> {
     return FutureBuilder<List<ExploreCacheEntry?>>(
       future: _cacheFuture,
       builder: (context, snapshot) {
-        final featured = snapshot.data?[0]?.items ?? const <ExploreBookItem>[];
-        final latest = snapshot.data?[1]?.items ?? const <ExploreBookItem>[];
-        _maybeAutoLoadWhenEmpty(snapshot.hasData, featured, latest);
+        final rawFeatured =
+            snapshot.data?[0]?.items ?? const <ExploreBookItem>[];
+        final rawLatest =
+            snapshot.data?[1]?.items ?? const <ExploreBookItem>[];
+        _maybeAutoLoadWhenEmpty(snapshot.hasData, rawFeatured, rawLatest);
+        final featured = _filter.apply(rawFeatured);
+        final latest = _filter.apply(rawLatest);
 
         return RefreshIndicator(
           onRefresh: () => _refreshExplore(showFeedback: true),
@@ -284,7 +290,25 @@ class _ExploreSourceBodyState extends ConsumerState<_ExploreSourceBody> {
                       },
                     ),
                   ),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 4),
+                  IconButton(
+                    tooltip: 'Bộ lọc nâng cao',
+                    icon: Badge(
+                      isLabelVisible: _filter.isActive,
+                      label: Text('${_filter.activeCount}'),
+                      child: const Icon(Icons.filter_list),
+                    ),
+                    onPressed: () async {
+                      final next = await BookFilterSheet.show(
+                        context,
+                        initial: _filter,
+                        showSourceLangFilter: false,
+                      );
+                      if (next != null && mounted) {
+                        setState(() => _filter = next);
+                      }
+                    },
+                  ),
                   if (_refreshing)
                     const SizedBox(
                       width: 20,

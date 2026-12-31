@@ -12,6 +12,7 @@ import '../../core/source/source_service.dart';
 import '../../core/storage/book_repository.dart';
 import '../../core/storage/providers.dart';
 import '../../core/translator/translation_pipeline.dart';
+import '../../core/translator/translation_prompt_codec.dart';
 import '../settings/cloudflare_verify_screen.dart';
 import '../theme/app_theme.dart';
 import 'reader_paginator.dart';
@@ -51,6 +52,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   String _sourceLang = 'zh';
   String? _fetchError;
   bool _showOriginal = false;
+  bool _bilingualMode = false;
   bool _loading = true;
   bool _translating = false;
   bool _autoScrolling = false;
@@ -137,10 +139,23 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
         .catchError((_) {});
   }
 
-  Future<void> _toggleOriginalMode() async {
+  Future<void> _cycleDisplayMode() async {
     final content = _content;
     if (content == null || !content.hasTranslation) return;
-    final nextShowOriginal = !_showOriginal;
+    // Chu kỳ 3 chế độ: Dịch -> Song ngữ (Gốc/Dịch từng đoạn) -> Gốc -> Dịch.
+    final bool nextShowOriginal;
+    final bool nextBilingual;
+    if (!_showOriginal && !_bilingualMode) {
+      nextShowOriginal = false;
+      nextBilingual = true;
+    } else if (_bilingualMode) {
+      nextShowOriginal = true;
+      nextBilingual = false;
+    } else {
+      nextShowOriginal = false;
+      nextBilingual = false;
+    }
+
     final sourceText =
         nextShowOriginal ? content.rawText : content.displayText;
     final repo = ref.read(bookRepositoryProvider);
@@ -155,8 +170,32 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     if (!mounted) return;
     setState(() {
       _showOriginal = nextShowOriginal;
+      _bilingualMode = nextBilingual;
       _renderedText = rendered;
     });
+  }
+
+  String _formatPagedText() {
+    if (!_bilingualMode || _showOriginal || _content?.hasTranslation != true) {
+      return _renderedText;
+    }
+    final viParas = _renderedText
+        .split('\n\n')
+        .where((p) => p.trim().isNotEmpty)
+        .toList();
+    final rawParas = (_content?.rawText ?? '')
+        .split(RegExp(r'\r?\n+'))
+        .where((p) => p.trim().isNotEmpty)
+        .toList();
+    final buf = StringBuffer();
+    for (var i = 0; i < viParas.length; i++) {
+      if (i > 0) buf.write('\n\n');
+      buf.write(viParas[i]);
+      if (i < rawParas.length) {
+        buf.write('\n(${rawParas[i]})');
+      }
+    }
+    return buf.toString();
   }
 
   Future<void> _loadChapter(
@@ -304,6 +343,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       _translationStatusText = null;
       _translationWarnings = const [];
       _showOriginal = false;
+      _bilingualMode = false;
     });
     try {
       final repo = ref.read(bookRepositoryProvider);
@@ -498,8 +538,181 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
           Navigator.pop(sheetCtx);
           _openParagraphPickerSheet();
         },
+        onQuickAddReplaceRule: () {
+          Navigator.pop(sheetCtx);
+          _showQuickAddReplaceRuleDialog();
+        },
+        onQuickAddGlossary: () {
+          Navigator.pop(sheetCtx);
+          _showQuickAddGlossaryDialog();
+        },
       ),
     );
+  }
+
+  Future<void> _showQuickAddReplaceRuleDialog() async {
+    final patternCtrl = TextEditingController();
+    final replaceCtrl = TextEditingController();
+    var wholeWord = true;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('Thay chữ toàn truyện (nhanh)'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: patternCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Cụm từ lỗi cần thay',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: replaceCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Thay bằng',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Khớp nguyên từ tiếng Việt'),
+                value: wholeWord,
+                onChanged: (v) => setDialogState(() => wholeWord = v),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Hủy'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Áp dụng ngay'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final pattern = patternCtrl.text.trim();
+    if (pattern.isEmpty) return;
+
+    final repo = ref.read(bookRepositoryProvider);
+    await repo.db.insert('replace_rules', {
+      'id': 'rr_q_${DateTime.now().microsecondsSinceEpoch}',
+      'scope': 'book',
+      'book_id': widget.bookId,
+      'pattern': pattern,
+      'replacement': replaceCtrl.text,
+      'is_regex': 0,
+      'whole_word': wholeWord ? 1 : 0,
+      'case_sensitive': 0,
+      'priority': 10,
+      'is_enabled': 1,
+      'created_at': DateTime.now().millisecondsSinceEpoch,
+    });
+    await _loadChapter(_activeChapterId);
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Đã thêm quy tắc "$pattern" → "${replaceCtrl.text}" (không sửa bản gốc).',
+          ),
+        ),
+      );
+    }
+  }
+
+  Future<void> _showQuickAddGlossaryDialog() async {
+    final srcCtrl = TextEditingController();
+    final viCtrl = TextEditingController();
+    var selectedType = 'char_m';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('Khóa Glossary / Giới tính nhanh'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: srcCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Tên / Từ gốc (Hán/Hàn)',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: viCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Tên tiếng Việt cố định',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 10),
+              DropdownButtonFormField<String>(
+                initialValue: selectedType,
+                decoration: const InputDecoration(
+                  labelText: 'Phân loại & Đại từ',
+                  border: OutlineInputBorder(),
+                ),
+                items: const ['char_m', 'char_f', 'char_n', 'skill', 'org', 'realm', 'term']
+                    .map(
+                      (t) => DropdownMenuItem(
+                        value: t,
+                        child: Text(TranslationPromptCodec.genderDisplayLabel(t)),
+                      ),
+                    )
+                    .toList(),
+                onChanged: (v) {
+                  if (v != null) setDialogState(() => selectedType = v);
+                },
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Hủy'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Khóa lại'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final src = srcCtrl.text.trim();
+    final vi = viCtrl.text.trim();
+    if (src.isEmpty || vi.isEmpty) return;
+
+    await ref.read(bookRepositoryProvider).upsertGlossaryTermRecord(
+          GlossaryTermRecord(
+            id: 'gl_q_${widget.bookId}_${DateTime.now().microsecondsSinceEpoch}',
+            bookId: widget.bookId,
+            src: src,
+            vi: vi,
+            type: selectedType,
+            locked: true,
+          ),
+        );
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Đã khóa "$src" → "$vi" (${TranslationPromptCodec.genderDisplayLabel(selectedType)}).',
+          ),
+        ),
+      );
+    }
   }
 
   Future<void> _openParagraphPickerSheet() async {
@@ -759,13 +972,15 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                   ),
                   if (_content?.hasTranslation == true)
                     TextButton(
-                      onPressed: _toggleOriginalMode,
+                      onPressed: _cycleDisplayMode,
                       style: TextButton.styleFrom(
                         minimumSize: const Size(44, 32),
                         padding: const EdgeInsets.symmetric(horizontal: 6),
                       ),
                       child: Text(
-                        _showOriginal ? 'Gốc' : 'Dịch',
+                        _showOriginal
+                            ? 'Gốc'
+                            : (_bilingualMode ? 'Song ngữ' : 'Dịch'),
                         style: TextStyle(
                           color: Theme.of(context).colorScheme.primary,
                           fontSize: 12,
@@ -890,8 +1105,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     ReaderColorTheme theme,
     String title,
   ) {
-    final textToShow = _renderedText.isNotEmpty
-        ? _renderedText
+    final pagedBody = _formatPagedText();
+    final textToShow = pagedBody.isNotEmpty
+        ? pagedBody
         : (_fetchError ?? '(Chương chưa tải nội dung)');
 
     return LayoutBuilder(
@@ -1109,10 +1325,22 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
         .split('\n\n')
         .where((p) => p.trim().isNotEmpty)
         .toList();
+    final rawParas = _bilingualMode
+        ? (_content?.rawText ?? '')
+            .split(RegExp(r'\r?\n+'))
+            .where((p) => p.trim().isNotEmpty)
+            .toList()
+        : const <String>[];
     final style = TextStyle(
       color: theme.foreground,
       fontSize: settings.fontSize,
       height: settings.lineHeight,
+      fontFamily: settings.fontFamily,
+    );
+    final rawStyle = TextStyle(
+      color: theme.muted,
+      fontSize: (settings.fontSize - 2).clamp(11.0, 28.0),
+      height: settings.lineHeight * 0.92,
       fontFamily: settings.fontFamily,
     );
     return [
@@ -1122,7 +1350,16 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
           onLongPress: () => _promptAndRetranslateParagraph(i),
           child: Padding(
             padding: const EdgeInsets.only(bottom: 14),
-            child: Text(paras[i], style: style),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(paras[i], style: style),
+                if (_bilingualMode && i < rawParas.length) ...[
+                  const SizedBox(height: 4),
+                  Text(rawParas[i], style: rawStyle),
+                ],
+              ],
+            ),
           ),
         ),
     ];
@@ -1143,6 +1380,8 @@ class _ReaderOverlaySheet extends ConsumerWidget {
     required this.onPrev,
     required this.onNext,
     required this.onPickParagraphToRetranslate,
+    required this.onQuickAddReplaceRule,
+    required this.onQuickAddGlossary,
   });
 
   final int initialTab;
@@ -1157,6 +1396,8 @@ class _ReaderOverlaySheet extends ConsumerWidget {
   final VoidCallback onPrev;
   final VoidCallback onNext;
   final VoidCallback onPickParagraphToRetranslate;
+  final VoidCallback onQuickAddReplaceRule;
+  final VoidCallback onQuickAddGlossary;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -1180,12 +1421,10 @@ class _ReaderOverlaySheet extends ConsumerWidget {
               Expanded(
                 child: TabBarView(
                   children: [
-                    // Tab 1: Thông tin & Điều hướng chương
-                    Padding(
+                    // Tab 1: Thông tin, Điều hướng, Tự động cuộn & Công cụ sửa nhanh
+                    ListView(
                       padding: const EdgeInsets.all(16),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
+                      children: [
                           Text(
                             chapterTitle,
                             style: Theme.of(context).textTheme.titleMedium,
@@ -1276,8 +1515,27 @@ class _ReaderOverlaySheet extends ConsumerWidget {
                               ),
                             ),
                           ],
+                          const SizedBox(height: 12),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: OutlinedButton.icon(
+                                  onPressed: onQuickAddReplaceRule,
+                                  icon: const Icon(Icons.find_replace, size: 16),
+                                  label: const Text('Thay chữ nhanh'),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: OutlinedButton.icon(
+                                  onPressed: onQuickAddGlossary,
+                                  icon: const Icon(Icons.book_outlined, size: 16),
+                                  label: const Text('Khóa Glossary'),
+                                ),
+                              ),
+                            ],
+                          ),
                         ],
-                      ),
                     ),
                     // Tab 2: Cài đặt (Cuộn dọc/Lật trang TextPainter, Cỡ chữ, Giãn dòng, 8 màu nền, 3 font SIL OFL 1.1).
                     ListView(

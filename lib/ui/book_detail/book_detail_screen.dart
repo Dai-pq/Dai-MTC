@@ -816,6 +816,19 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
                   ),
                   const Divider(),
                   ListTile(
+                    leading: const Icon(Icons.swap_horiz),
+                    title: const Text('Đổi nguồn truyện (giữ nguyên tiến độ)'),
+                    subtitle: const Text(
+                      'Chuyển sang nguồn khác khi nguồn cũ chết/chậm mà vẫn giữ chương đang đọc & Glossary',
+                    ),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () {
+                      final q = Uri.encodeQueryComponent(book.title);
+                      context.push('/search?q=$q&bindBookId=${book.id}');
+                    },
+                  ),
+                  const Divider(),
+                  ListTile(
                     leading: const Icon(Icons.menu_book_outlined),
                     title: const Text('Xuất tệp EPUB 3.0 offline'),
                     subtitle: const Text(

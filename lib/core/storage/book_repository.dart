@@ -363,8 +363,10 @@ class BookRepository {
     return NovelFeverShelfImporter.savePendingBooks(db, entries);
   }
 
-  /// Ghép truyện `pending_match` (nhập từ Novel Fever) với một nguồn thật,
-  /// giữ nguyên `last_read_chapter_idx`, `in_history`, `in_bookmark`, `notify_enabled`.
+  /// Ghép truyện `pending_match` hoặc đổi sang nguồn khác (`P0-3` / `P2-3`):
+  /// LUÔN giữ nguyên `last_read_chapter_idx`, `in_history`, `in_bookmark`, `notify_enabled`,
+  /// `glossary_terms` và `replace_rules`. Nếu đổi sang nguồn/URL khác, xóa danh sách chương cũ
+  /// của nguồn cũ để `BookDetailScreen` tự đồng bộ mục lục mới sạch sẽ.
   Future<void> bindPendingBook({
     required String bookId,
     required String sourceId,
@@ -378,23 +380,48 @@ class BookRepository {
   }) async {
     final existing = await getBook(bookId);
     if (existing == null) return;
-    await db.update(
-      'books',
-      {
-        'source_id': sourceId,
-        'url': url,
-        'match_status': 'matched',
-        if (title != null && title.trim().isNotEmpty) 'title': title.trim(),
-        if (author != null && author.trim().isNotEmpty) 'author': author.trim(),
-        if (coverUrl != null && coverUrl.trim().isNotEmpty)
-          'cover_url': coverUrl.trim(),
-        if (genre != null && genre.trim().isNotEmpty) 'genre': genre.trim(),
-        if (status != null && status.trim().isNotEmpty) 'status': status.trim(),
-        if (intro != null && intro.trim().isNotEmpty) 'intro': intro.trim(),
-      },
-      where: 'id = ?',
-      whereArgs: [bookId],
-    );
+    final switchedSource = (existing.sourceId != null &&
+            existing.sourceId!.isNotEmpty &&
+            existing.sourceId != sourceId) ||
+        (existing.url != null &&
+            existing.url!.isNotEmpty &&
+            existing.url != url);
+
+    await db.transaction((txn) async {
+      if (switchedSource) {
+        await txn.delete(
+          'chapters',
+          where: 'book_id = ?',
+          whereArgs: [bookId],
+        );
+        await txn.update(
+          'reading_progress',
+          {'chapter_id': null},
+          where: 'book_id = ?',
+          whereArgs: [bookId],
+        );
+      }
+
+      await txn.update(
+        'books',
+        {
+          'source_id': sourceId,
+          'url': url,
+          'match_status': 'matched',
+          if (switchedSource) 'total_chapters': 0,
+          if (switchedSource) 'latest_chapter_title': null,
+          if (title != null && title.trim().isNotEmpty) 'title': title.trim(),
+          if (author != null && author.trim().isNotEmpty) 'author': author.trim(),
+          if (coverUrl != null && coverUrl.trim().isNotEmpty)
+            'cover_url': coverUrl.trim(),
+          if (genre != null && genre.trim().isNotEmpty) 'genre': genre.trim(),
+          if (status != null && status.trim().isNotEmpty) 'status': status.trim(),
+          if (intro != null && intro.trim().isNotEmpty) 'intro': intro.trim(),
+        },
+        where: 'id = ?',
+        whereArgs: [bookId],
+      );
+    });
   }
 
   Future<List<ChapterRecord>> listChapters(String bookId) async {

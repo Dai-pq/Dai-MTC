@@ -78,12 +78,48 @@ class _DownloadQueueScreenState extends ConsumerState<DownloadQueueScreen> {
     });
   }
 
+  void _showBatteryGuide() {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Giữ chạy nền ổn định trên Android'),
+        content: const SingleChildScrollView(
+          child: Text(
+            'Các hãng Android thường tự tắt ứng dụng khi treo máy qua đêm. '
+            'Hãy cấu hình 1 lần cho OpenNovelAI:\n\n'
+            '• Xiaomi (MIUI / HyperOS):\n'
+            '  Cài đặt → Ứng dụng → OpenNovelAI → Tiết kiệm pin → chọn "Không hạn chế" + bật "Tự khởi chạy".\n\n'
+            '• OPPO / Realme (ColorOS) & OnePlus:\n'
+            '  Quản lý ứng dụng → OpenNovelAI → Sử dụng pin → bật "Cho phép hoạt động nền".\n\n'
+            '• Vivo (FuntouchOS / OriginOS):\n'
+            '  Pin → Mức tiêu thụ pin nền cao → bật cho OpenNovelAI.\n\n'
+            '• Samsung (One UI):\n'
+            '  Thông tin ứng dụng → Pin → chọn "Không bị hạn chế".\n\n'
+            'Lưu ý: Android 15 giới hạn dịch vụ nền tối đa 6 giờ/24 giờ; khi hết hạn OpenNovelAI sẽ tự lưu checkpoint an toàn để bạn tiếp tục sau.',
+            style: TextStyle(fontSize: 13, height: 1.45),
+          ),
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Đã hiểu'),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Hàng đợi treo máy'),
         actions: [
+          IconButton(
+            tooltip: 'Hướng dẫn tắt tối ưu pin (MIUI/ColorOS)',
+            icon: const Icon(Icons.battery_saver_outlined),
+            onPressed: _showBatteryGuide,
+          ),
           IconButton(
             tooltip: 'Làm mới',
             icon: const Icon(Icons.refresh),

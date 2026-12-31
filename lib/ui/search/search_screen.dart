@@ -7,6 +7,7 @@ import '../../core/source/source_service.dart';
 import '../../core/storage/book_repository.dart';
 import '../../core/storage/providers.dart';
 import '../widgets/book_cover_image.dart';
+import '../widgets/book_filter_sheet.dart';
 
 /// Màn hình Tìm Kiếm đa nguồn + chế độ ghép nguồn cho truyện `pending_match`.
 class SearchScreen extends ConsumerStatefulWidget {
@@ -26,10 +27,12 @@ class SearchScreen extends ConsumerStatefulWidget {
 class _SearchScreenState extends ConsumerState<SearchScreen> {
   late final TextEditingController _queryController;
   String? _selectedSourceId;
+  BookFilterCriteria _filter = const BookFilterCriteria();
   bool _searching = false;
   bool _hasSearched = false;
   MultiSourceSearchResult _result = const MultiSourceSearchResult(items: []);
   Map<String, String> _sourceNames = const {};
+  Map<String, String> _sourceLangs = const {};
 
   bool get _isBindMode =>
       widget.bindBookId != null && widget.bindBookId!.isNotEmpty;
@@ -67,6 +70,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       _searching = true;
       _hasSearched = true;
       _sourceNames = {for (final s in sources) s.id: s.name};
+      _sourceLangs = {for (final s in sources) s.id: s.lang};
     });
 
     try {
@@ -139,7 +143,26 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(_isBindMode ? 'Ghép nguồn truyện' : 'Tìm kiếm truyện'),
+        title: Text(_isBindMode ? 'Ghép / Đổi nguồn truyện' : 'Tìm kiếm truyện'),
+        actions: [
+          IconButton(
+            tooltip: 'Bộ lọc nâng cao',
+            icon: Badge(
+              isLabelVisible: _filter.isActive,
+              label: Text('${_filter.activeCount}'),
+              child: const Icon(Icons.filter_list),
+            ),
+            onPressed: () async {
+              final next = await BookFilterSheet.show(
+                context,
+                initial: _filter,
+              );
+              if (next != null && mounted) {
+                setState(() => _filter = next);
+              }
+            },
+          ),
+        ],
       ),
       body: sourcesAsync.when(
         loading: () => const Center(child: CircularProgressIndicator()),
@@ -277,62 +300,86 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                 ),
               const Divider(height: 1),
               Expanded(
-                child: _searching
-                    ? const Center(child: CircularProgressIndicator())
-                    : !_hasSearched
-                        ? const Center(
-                            child: Text('Nhập từ khóa và nhấn Tìm để bắt đầu.'),
-                          )
-                        : _result.items.isEmpty
-                            ? const Center(
-                                child: Text('Không tìm thấy truyện phù hợp.'),
-                              )
-                            : ListView.separated(
-                                itemCount: _result.items.length,
-                                separatorBuilder: (_, __) =>
-                                    const Divider(height: 1),
-                                itemBuilder: (context, index) {
-                                  final item = _result.items[index];
-                                  final srcName =
-                                      _sourceNames[item.sourceId] ?? item.sourceId;
-                                  return ListTile(
-                                    leading: BookCoverImage(
-                                      coverUrl: item.coverUrl,
-                                      sourceId: item.sourceId,
-                                      width: 42,
-                                      height: 58,
-                                      iconSize: 20,
-                                    ),
-                                    title: Text(
-                                      item.title,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                    subtitle: Text(
-                                      [
-                                        srcName,
-                                        if (item.author.isNotEmpty) item.author,
-                                        if (item.genre.isNotEmpty) item.genre,
-                                        item.status == 'completed'
-                                            ? 'Hoàn thành'
-                                            : 'Đang ra',
-                                      ].join(' • '),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                    trailing: _isBindMode
-                                        ? const Chip(
-                                            label: Text('Ghép'),
-                                            visualDensity: VisualDensity.compact,
-                                          )
-                                        : const Icon(Icons.chevron_right),
-                                    onTap: () => _selectItem(item),
-                                  );
-                                },
+                child: Builder(
+                  builder: (context) {
+                    final filteredItems = _filter.apply(
+                      _result.items,
+                      sourceLangBySourceId: _sourceLangs,
+                    );
+                    if (_searching) {
+                      return const Center(child: CircularProgressIndicator());
+                    }
+                    if (!_hasSearched) {
+                      return const Center(
+                        child: Text('Nhập từ khóa và nhấn Tìm để bắt đầu.'),
+                      );
+                    }
+                    if (filteredItems.isEmpty) {
+                      return Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Text('Không tìm thấy truyện phù hợp.'),
+                            if (_filter.isActive) ...[
+                              const SizedBox(height: 8),
+                              TextButton(
+                                onPressed: () => setState(
+                                  () => _filter = const BookFilterCriteria(),
+                                ),
+                                child: const Text('Xóa bộ lọc nâng cao'),
                               ),
+                            ],
+                          ],
+                        ),
+                      );
+                    }
+                    return ListView.separated(
+                      itemCount: filteredItems.length,
+                      separatorBuilder: (_, __) => const Divider(height: 1),
+                      itemBuilder: (context, index) {
+                        final item = filteredItems[index];
+                        final srcName =
+                            _sourceNames[item.sourceId] ?? item.sourceId;
+                        return ListTile(
+                          leading: BookCoverImage(
+                            coverUrl: item.coverUrl,
+                            sourceId: item.sourceId,
+                            width: 42,
+                            height: 58,
+                            iconSize: 20,
+                          ),
+                          title: Text(
+                            item.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          subtitle: Text(
+                            [
+                              srcName,
+                              if (item.author.isNotEmpty) item.author,
+                              if (item.genre.isNotEmpty) item.genre,
+                              item.status == 'completed'
+                                  ? 'Hoàn thành'
+                                  : 'Đang ra',
+                            ].join(' • '),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          trailing: _isBindMode
+                              ? const Chip(
+                                  label: Text('Ghép'),
+                                  visualDensity: VisualDensity.compact,
+                                )
+                              : const Icon(Icons.chevron_right),
+                          onTap: () => _selectItem(item),
+                        );
+                      },
+                    );
+                  },
+                ),
               ),
             ],
           );

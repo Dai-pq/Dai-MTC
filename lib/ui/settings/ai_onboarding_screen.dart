@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -56,19 +58,43 @@ class _AiOnboardingScreenState extends ConsumerState<AiOnboardingScreen> {
   }
 
   Future<void> _importVietPhraseLayer(VietPhraseLayer layer) async {
-    final ctrl = TextEditingController();
+    final textCtrl = TextEditingController();
+    final pathCtrl = TextEditingController();
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('Nạp ${layer.displayLabel}'),
         content: SizedBox(
-          width: 420,
-          child: TextField(
-            controller: ctrl,
-            maxLines: 10,
-            decoration: const InputDecoration(
-              hintText: 'Dán nội dung định dạng chuẩn:\n韩立=Hàn Lập\n筑基期=Trúc Cơ kỳ/Trúc Cơ giai đoạn',
-              border: OutlineInputBorder(),
+          width: 440,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextField(
+                  controller: pathCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Đường dẫn tệp .txt cục bộ (dùng cho từ điển lớn)',
+                    hintText: r'Vd: /sdcard/Download/VietPhrase.txt hoặc E:\Dict\VietPhrase.txt',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                const Text(
+                  'Hoặc dán nhanh danh sách từ bên dưới (ưu tiên đọc từ tệp nếu có nhập đường dẫn):',
+                  style: TextStyle(fontSize: 12),
+                ),
+                const SizedBox(height: 6),
+                TextField(
+                  controller: textCtrl,
+                  maxLines: 8,
+                  decoration: const InputDecoration(
+                    hintText: 'Định dạng chuẩn:\n韩立=Hàn Lập\n筑基期=Trúc Cơ kỳ/Trúc Cơ giai đoạn',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ],
             ),
           ),
         ),
@@ -85,15 +111,37 @@ class _AiOnboardingScreenState extends ConsumerState<AiOnboardingScreen> {
       ),
     );
     if (confirmed != true || !mounted) return;
-    final count =
-        await VietPhraseDictionaryStore().saveLayerText(layer, ctrl.text);
-    await _loadVietPhraseStats();
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Đã lưu $count mục vào ${layer.displayLabel}.'),
-        ),
-      );
+    try {
+      String contentToSave = textCtrl.text;
+      final filePath = pathCtrl.text.trim();
+      if (filePath.isNotEmpty) {
+        final file = File(filePath);
+        if (!await file.exists()) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('Không tìm thấy tệp: $filePath')),
+            );
+          }
+          return;
+        }
+        contentToSave = await file.readAsString();
+      }
+      final count =
+          await VietPhraseDictionaryStore().saveLayerText(layer, contentToSave);
+      await _loadVietPhraseStats();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Đã lưu $count mục vào ${layer.displayLabel}.'),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Lỗi đọc tệp từ điển: $e')),
+        );
+      }
     }
   }
 
