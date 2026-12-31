@@ -129,11 +129,16 @@ void main() {
       ),
     );
 
-    // Chặng B3: Tự động tải metadata khi cache rỗng (0 token AI) và hiển thị dạng lưới 3 cột bìa.
+    // Chặng B3: Tự động tải metadata khi cache rỗng (0 token AI) và hiển thị dạng lưới bìa.
     await _waitFor(tester, find.text('Truyện Đề Cử Hot'));
     expect(find.text('Truyện Đề Cử Hot'), findsOneWidget);
-    expect(find.text('Truyện Mới Cập Nhật'), findsOneWidget);
     expect(find.byType(GridView), findsWidgets);
+    await tester.scrollUntilVisible(
+      find.text('Truyện Mới Cập Nhật'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('Truyện Mới Cập Nhật'), findsOneWidget);
 
     // Xác minh đã ghi vào explore_cache
     final cached = await tester.runAsync(
