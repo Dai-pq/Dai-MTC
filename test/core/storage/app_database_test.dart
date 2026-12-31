@@ -105,9 +105,12 @@ void main() {
       expect(AiProviderPreset.onboardingPresets[1].kind, AiProviderKind.deepseek);
     });
 
-    test('Reader has 8 color palettes and 7 open Vietnamese fonts', () {
+    test('Reader has 8 color palettes and 3 bundled SIL OFL Vietnamese fonts', () {
       expect(ReaderColorTheme.presets.length, 8);
-      expect(ReaderFonts.openVietnameseFonts.length, 7);
+      expect(
+        ReaderFonts.openVietnameseFonts,
+        const ['Noto Serif', 'Literata', 'Noto Sans'],
+      );
       expect(ReaderFonts.openVietnameseFonts, isNot(contains('Avenir Next')));
       expect(ReaderFonts.openVietnameseFonts, isNot(contains('Bookerly')));
     });
