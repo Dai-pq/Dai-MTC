@@ -81,9 +81,8 @@ void main() {
         child: StatefulBuilder(
           builder: (context, setState) {
             rebuildParent = setState;
-            return MediaQuery(
-              data: MediaQueryData(textScaler: TextScaler.linear(1.0 + tick * 0.01)),
-              child: const OpenNovelAiApp(),
+            return OpenNovelAiApp(
+              initialLocation: tick >= 0 ? '/library' : '/settings',
             );
           },
         ),
