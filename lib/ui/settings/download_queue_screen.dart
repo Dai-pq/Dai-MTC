@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -57,10 +59,41 @@ class _DownloadQueueScreenState extends ConsumerState<DownloadQueueScreen> {
     await _load();
   }
 
-  Future<void> _runSession(String sessionId, {bool resume = false}) async {
+  Future<void> _runSession(
+    QueueSessionOverview session, {
+    bool resume = false,
+  }) async {
     if (_runningSessionId != null || _schedulingBackground) return;
+    final sessionId = session.id;
     setState(() => _runningSessionId = sessionId);
     try {
+      if (session.wifiOnly || session.chargingOnly) {
+        if (!mounted) return;
+        final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text(
+              'Chạy trực tiếp bỏ qua điều kiện Wi-Fi / Sạc?',
+            ),
+            content: const Text(
+              'Điều kiện Wi-Fi / Sạc chỉ tự động áp dụng khi dùng "Chạy nền" '
+              '(WorkManager Android). Chọn "Vẫn chạy ngay" sẽ chạy trực tiếp '
+              'ngay lập tức, bỏ qua các điều kiện này.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(false),
+                child: const Text('Hủy'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(ctx).pop(true),
+                child: const Text('Vẫn chạy ngay'),
+              ),
+            ],
+          ),
+        );
+        if (confirmed != true || !mounted) return;
+      }
       if (!await _canStartSession(sessionId)) return;
       if (resume) {
         await ref.read(bookRepositoryProvider).resumeQueueSession(sessionId);
@@ -70,7 +103,7 @@ class _DownloadQueueScreenState extends ConsumerState<DownloadQueueScreen> {
       final summary = await coordinator.runSession(
         sessionId,
         onProgress: (_) {
-          if (mounted) _load();
+          if (mounted) unawaited(_load());
         },
       );
       await _load();
@@ -138,7 +171,7 @@ class _DownloadQueueScreenState extends ConsumerState<DownloadQueueScreen> {
   @override
   void initState() {
     super.initState();
-    _load();
+    unawaited(_load());
   }
 
   Future<void> _load() async {
@@ -151,8 +184,8 @@ class _DownloadQueueScreenState extends ConsumerState<DownloadQueueScreen> {
     });
   }
 
-  void _showBatteryGuide() {
-    showDialog<void>(
+  Future<void> _showBatteryGuide() async {
+    await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Giữ chạy nền ổn định trên Android'),
@@ -269,6 +302,15 @@ class _DownloadQueueScreenState extends ConsumerState<DownloadQueueScreen> {
                                       size: 16),
                               ],
                             ),
+                            if (s.wifiOnly || s.chargingOnly)
+                              const Padding(
+                                padding: EdgeInsets.only(top: 8),
+                                child: Text(
+                                  'Lưu ý: điều kiện Wi-Fi/Sạc chỉ tự động áp dụng '
+                                  'khi bấm "Chạy nền" (WorkManager Android).',
+                                  style: TextStyle(fontSize: 12),
+                                ),
+                              ),
                             const SizedBox(height: 10),
                             Text(
                               'Chương: ${s.doneCount} / ${s.maxChapters} '
@@ -323,7 +365,7 @@ class _DownloadQueueScreenState extends ConsumerState<DownloadQueueScreen> {
                                   FilledButton.tonalIcon(
                                     onPressed: _runningSessionId == null &&
                                             !_schedulingBackground
-                                        ? () => _runSession(s.id)
+                                        ? () => _runSession(s)
                                         : null,
                                     icon: const Icon(Icons.bolt, size: 18),
                                     label: const Text('Chạy'),
@@ -364,7 +406,7 @@ class _DownloadQueueScreenState extends ConsumerState<DownloadQueueScreen> {
                                   FilledButton.icon(
                                     onPressed: _runningSessionId == null &&
                                             !_schedulingBackground
-                                        ? () => _runSession(s.id, resume: true)
+                                        ? () => _runSession(s, resume: true)
                                         : null,
                                     icon: Icon(
                                       s.failedCount > 0 && s.pausedCount == 0
