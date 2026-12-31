@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../source/legado_source_importer.dart';
+
 class SourceRepoRecord {
   const SourceRepoRecord({
     required this.id,
@@ -169,11 +171,15 @@ class SourceIndexImportResult {
     required this.repoId,
     required this.repoName,
     required this.importedCount,
+    this.skippedCount = 0,
+    this.skippedReasons = const [],
   });
 
   final String repoId;
   final String repoName;
   final int importedCount;
+  final int skippedCount;
+  final List<String> skippedReasons;
 }
 
 typedef RemoteTextFetcher = Future<String> Function(String url);
@@ -229,8 +235,24 @@ class SourceRepoManager {
 
     String repoName = fallbackRepoName ?? 'Kho nguồn tùy chỉnh';
     List<dynamic> rawSources;
+    var skippedCount = 0;
+    var skippedReasons = const <String>[];
 
-    if (decoded is Map<String, dynamic>) {
+    if (LegadoSourceImporter.isLegadoPayload(decoded)) {
+      final outcome = LegadoSourceImporter.convert(decoded);
+      rawSources = outcome.sources;
+      skippedCount = outcome.skippedCount;
+      skippedReasons = outcome.skippedReasons;
+      repoName = fallbackRepoName ?? 'Legado Book Sources';
+      if (rawSources.isEmpty) {
+        final detail = skippedReasons.isNotEmpty
+            ? skippedReasons.take(3).join('; ')
+            : 'không có nguồn HTML tĩnh tương thích';
+        throw FormatException(
+          'Không thể nhập nguồn Legado nào ($skippedCount bỏ qua: $detail).',
+        );
+      }
+    } else if (decoded is Map<String, dynamic>) {
       if (decoded['sources'] is List<dynamic>) {
         repoName = (decoded['repo_name'] as String?)?.trim().isNotEmpty == true
             ? (decoded['repo_name'] as String).trim()
@@ -336,6 +358,8 @@ class SourceRepoManager {
       repoId: repoId,
       repoName: repoName,
       importedCount: parsedSources.length,
+      skippedCount: skippedCount,
+      skippedReasons: skippedReasons,
     );
   }
 
