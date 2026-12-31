@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -11,6 +14,7 @@ import '../../core/storage/providers.dart';
 import '../../core/translator/translation_pipeline.dart';
 import '../settings/cloudflare_verify_screen.dart';
 import '../theme/app_theme.dart';
+import 'reader_paginator.dart';
 
 /// Màn hình Trình Đọc (MVP-1 / GĐ 2):
 /// - Hỗ trợ `Cuộn dọc` và `Lật trang`.
@@ -32,6 +36,10 @@ class ReaderScreen extends ConsumerStatefulWidget {
 
 class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   final _scrollController = ScrollController();
+  PageController? _pageController;
+  List<ReaderPageSlice> _cachedPages = const [];
+  String _cachedPageKey = '';
+  int _currentPageIndex = 0;
   late String _activeChapterId;
   List<ChapterRecord> _chapters = const [];
   ChapterContentRecord? _content;
@@ -51,13 +59,14 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     super.initState();
     _activeChapterId = widget.chapterId;
     _scrollController.addListener(_onScroll);
-    _loadChapter(_activeChapterId);
+    unawaited(_loadChapter(_activeChapterId));
   }
 
   @override
   void dispose() {
     _persistCurrentScroll(force: true);
     _scrollController.dispose();
+    _pageController?.dispose();
     super.dispose();
   }
 
@@ -347,6 +356,63 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     }
   }
 
+  void _persistPageProgress(int pageIndex, int totalPages) {
+    final content = _content;
+    final repo = _repo;
+    if (content == null || repo == null) return;
+    final pct = totalPages <= 1
+        ? 1.0
+        : (pageIndex / (totalPages - 1)).clamp(0.0, 1.0);
+    setState(() {
+      _currentPageIndex = pageIndex;
+      _progress = pct;
+    });
+    repo
+        .saveReadingProgress(
+          bookId: widget.bookId,
+          chapterId: content.chapter.id,
+          chapterIdx: content.chapter.idx,
+          scrollPercent: pct,
+          scrollOffset: pageIndex.toDouble(),
+        )
+        .catchError((_) {});
+  }
+
+  void _stepPageOrScroll(int delta) {
+    final settings = ref.read(readerSettingsProvider);
+    if (settings.isPagedMode && !_translating) {
+      final ctrl = _pageController;
+      if (ctrl == null || !ctrl.hasClients) return;
+      final next = _currentPageIndex + delta;
+      if (next >= 0 && next < _cachedPages.length) {
+        unawaited(
+          ctrl.animateToPage(
+            next,
+            duration: const Duration(milliseconds: 180),
+            curve: Curves.easeOut,
+          ),
+        );
+      } else if (delta > 0) {
+        _goRelativeChapter(1);
+      } else if (delta < 0) {
+        _goRelativeChapter(-1);
+      }
+      return;
+    }
+    if (_scrollController.hasClients) {
+      final viewport = _scrollController.position.viewportDimension;
+      final target = (_scrollController.offset + delta * viewport * 0.85)
+          .clamp(0.0, _scrollController.position.maxScrollExtent);
+      unawaited(
+        _scrollController.animateTo(
+          target,
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOut,
+        ),
+      );
+    }
+  }
+
   void _openOverlaySheet({int initialTab = 0}) {
     showModalBottomSheet<void>(
       context: context,
@@ -375,10 +441,30 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     final title = _content?.displayTitle ?? 'Đang tải...';
     final percentText = '${(_progress * 100).round()}%';
 
-    return Scaffold(
-      backgroundColor: theme.background,
-      body: SafeArea(
-        child: Column(
+    return CallbackShortcuts(
+      bindings: <ShortcutActivator, VoidCallback>{
+        const SingleActivator(LogicalKeyboardKey.arrowRight): () =>
+            _stepPageOrScroll(1),
+        const SingleActivator(LogicalKeyboardKey.space): () =>
+            _stepPageOrScroll(1),
+        const SingleActivator(LogicalKeyboardKey.pageDown): () =>
+            _stepPageOrScroll(1),
+        const SingleActivator(LogicalKeyboardKey.arrowLeft): () =>
+            _stepPageOrScroll(-1),
+        const SingleActivator(LogicalKeyboardKey.pageUp): () =>
+            _stepPageOrScroll(-1),
+        const SingleActivator(LogicalKeyboardKey.escape): () {
+          if (Navigator.of(context).canPop()) {
+            Navigator.of(context).pop();
+          }
+        },
+      },
+      child: Focus(
+        autofocus: true,
+        child: Scaffold(
+          backgroundColor: theme.background,
+          body: SafeArea(
+            child: Column(
           children: [
             // Header tối giản giống Novel Fever (< Tên chương ... % ⚙)
             Padding(
@@ -461,15 +547,162 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
             Expanded(
               child: _loading
                   ? const Center(child: CircularProgressIndicator())
-                  : GestureDetector(
-                      behavior: HitTestBehavior.translucent,
-                      onTap: () => _openOverlaySheet(initialTab: 0),
-                      child: _buildScrollBody(settings, theme, title),
-                    ),
+                  : (settings.isPagedMode && !_translating)
+                      ? _buildPagedBody(settings, theme, title)
+                      : GestureDetector(
+                          behavior: HitTestBehavior.translucent,
+                          onTap: () => _openOverlaySheet(initialTab: 0),
+                          child: _buildScrollBody(settings, theme, title),
+                        ),
             ),
           ],
         ),
       ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPagedBody(
+    ReaderSettings settings,
+    ReaderColorTheme theme,
+    String title,
+  ) {
+    final textToShow = _renderedText.isNotEmpty
+        ? _renderedText
+        : (_fetchError ?? '(Chương chưa tải nội dung)');
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        const horizontalPad = 20.0;
+        const topPad = 8.0;
+        const bottomFooterHeight = 36.0;
+        final textScaler = MediaQuery.textScalerOf(context);
+        final contentWidth = (constraints.maxWidth - horizontalPad * 2)
+            .clamp(120.0, double.infinity);
+        final contentHeight =
+            (constraints.maxHeight - topPad - bottomFooterHeight - 12.0)
+                .clamp(120.0, double.infinity);
+
+        final titleStyle = TextStyle(
+          color: theme.foreground,
+          fontSize: settings.fontSize + 4,
+          fontWeight: FontWeight.bold,
+          fontFamily: settings.fontFamily,
+        );
+        final bodyStyle = TextStyle(
+          color: theme.foreground,
+          fontSize: settings.fontSize,
+          height: settings.lineHeight,
+          fontFamily: settings.fontFamily,
+        );
+
+        final layoutKey =
+            '$_activeChapterId|${textToShow.hashCode}|${settings.fontSize}|'
+            '${settings.lineHeight}|${settings.fontFamily}|'
+            '${textScaler.scale(16).round()}|'
+            '${contentWidth.round()}x${contentHeight.round()}';
+
+        if (layoutKey != _cachedPageKey) {
+          _cachedPageKey = layoutKey;
+          _cachedPages = ReaderPaginator.paginate(
+            title: title,
+            bodyText: textToShow,
+            titleStyle: titleStyle,
+            bodyStyle: bodyStyle,
+            maxWidth: contentWidth,
+            maxHeight: contentHeight,
+            textScaler: textScaler,
+          );
+          final targetPage = _cachedPages.length <= 1
+              ? 0
+              : (_progress * (_cachedPages.length - 1))
+                  .round()
+                  .clamp(0, _cachedPages.length - 1);
+          _currentPageIndex = targetPage;
+          final oldController = _pageController;
+          _pageController = PageController(initialPage: targetPage);
+          if (oldController != null) {
+            WidgetsBinding.instance.addPostFrameCallback(
+              (_) => oldController.dispose(),
+            );
+          }
+        }
+
+        final pages = _cachedPages;
+        final controller = _pageController ??= PageController();
+
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapUp: (details) {
+            final dx = details.localPosition.dx;
+            final w = constraints.maxWidth;
+            if (dx < w * 0.30) {
+              _stepPageOrScroll(-1);
+            } else if (dx > w * 0.70) {
+              _stepPageOrScroll(1);
+            } else {
+              _openOverlaySheet(initialTab: 0);
+            }
+          },
+          child: Column(
+            children: [
+              Expanded(
+                child: PageView.builder(
+                  key: ValueKey(layoutKey),
+                  controller: controller,
+                  itemCount: pages.length,
+                  onPageChanged: (index) =>
+                      _persistPageProgress(index, pages.length),
+                  itemBuilder: (context, index) {
+                    final slice = pages[index];
+                    return Padding(
+                      padding: const EdgeInsets.fromLTRB(
+                        horizontalPad,
+                        topPad,
+                        horizontalPad,
+                        4,
+                      ),
+                      child: SingleChildScrollView(
+                        physics: const NeverScrollableScrollPhysics(),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            if (slice.isFirstPage) ...[
+                              Text(slice.title, style: titleStyle),
+                              const SizedBox(height: 16),
+                            ],
+                            Text(slice.body, style: bodyStyle),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+              SizedBox(
+                height: bottomFooterHeight,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'Chạm trái/phải hoặc ←/→ để lật trang',
+                        style: TextStyle(color: theme.muted, fontSize: 11),
+                      ),
+                      Text(
+                        'Trang ${(_currentPageIndex + 1).clamp(1, pages.length)} / ${pages.length}',
+                        style: TextStyle(color: theme.muted, fontSize: 12),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 
@@ -569,7 +802,7 @@ class _ReaderOverlaySheet extends ConsumerWidget {
       initialIndex: initialTab,
       child: SafeArea(
         child: SizedBox(
-          height: 360,
+          height: 390,
           child: Column(
             children: [
               const TabBar(
@@ -616,11 +849,26 @@ class _ReaderOverlaySheet extends ConsumerWidget {
                         ],
                       ),
                     ),
-                    // Tab 2: Cài đặt (Cỡ chữ, 8 màu nền, 3 font SIL OFL 1.1 nhúng thật;
-                    // tạm ẩn Lật trang ở v0.1.0-beta cho đến GĐ 14 viết lại chuẩn TextPainter).
+                    // Tab 2: Cài đặt (Chế độ đọc Cuộn dọc/Lật trang TextPainter, Cỡ chữ, 8 màu nền, 3 font SIL OFL 1.1).
                     ListView(
                       padding: const EdgeInsets.all(16),
                       children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Text('Kiểu đọc'),
+                            SegmentedButton<bool>(
+                              segments: const [
+                                ButtonSegment(value: false, label: Text('Cuộn dọc')),
+                                ButtonSegment(value: true, label: Text('Lật trang')),
+                              ],
+                              selected: {settings.isPagedMode},
+                              onSelectionChanged: (s) =>
+                                  notifier.setPagedMode(s.first),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
                         Row(
                           children: [
                             const Text('Cỡ chữ'),

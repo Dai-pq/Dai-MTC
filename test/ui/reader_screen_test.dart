@@ -114,13 +114,19 @@ void main() {
       'Ta gặp tên lỗi dịch trên đường tới thành cổ.',
     );
 
-    // Open Reader Settings sheet: Lật trang bị tạm ẩn ở v0.1.0-beta, chỉ hiển thị 3 font SIL OFL nhúng thật.
+    // Open Reader Settings sheet: kiểm chứng đủ 3 font SIL OFL nhúng thật & chế độ Lật trang chuẩn TextPainter (GĐ 14.5).
     await tester.tap(find.byTooltip('Cài đặt trình đọc'));
     await tester.pumpAndSettle();
-    expect(find.text('Lật trang'), findsNothing);
+    expect(find.text('Lật trang'), findsOneWidget);
     expect(find.text('Noto Serif'), findsOneWidget);
     expect(find.text('Literata'), findsOneWidget);
     expect(find.text('Noto Sans'), findsOneWidget);
+    await tester.tap(find.text('Lật trang'));
+    await tester.pumpAndSettle();
+    Navigator.of(tester.element(find.text('Lật trang'))).pop();
+    await tester.pumpAndSettle();
+    expect(find.byType(PageView), findsOneWidget);
+    expect(find.textContaining('Trang 1 /'), findsOneWidget);
 
     for (final fontFile in const [
       'assets/fonts/NotoSerif-Regular.ttf',
