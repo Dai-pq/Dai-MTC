@@ -31,6 +31,34 @@ void main() {
     await appDb.close();
   });
 
+  testWidgets(
+      'Shows explicit backup scope notice (excludes chapters/translations and API keys)',
+      (tester) async {
+    tester.view.physicalSize = const Size(800, 1200);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          appDatabaseProvider.overrideWithValue(appDb),
+          secretStoreProvider.overrideWithValue(InMemorySecretStore()),
+        ],
+        child: const MaterialApp(home: BackupRestoreScreen()),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.textContaining('Không sao lưu: nội dung chương đã tải/đã dịch'),
+        findsOneWidget);
+    expect(find.textContaining('API Key và Cookie Cloudflare'), findsOneWidget);
+    expect(
+      find.textContaining('cần nhập lại API Key và tải/dịch lại chương'),
+      findsOneWidget,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   for (final stale in [false, true]) {
     testWidgets(
         stale

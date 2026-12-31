@@ -120,10 +120,25 @@ class _BackupRestoreScreenState extends ConsumerState<BackupRestoreScreen> {
                   Icon(Icons.verified_user_outlined, color: Colors.green, size: 20),
                   SizedBox(width: 10),
                   Expanded(
-                    child: Text(
-                      'Bảo mật sao lưu: tệp JSON chỉ chứa Tủ Truyện, tiến độ đọc, kho nguồn, '
-                      'Glossary & quy tắc thay chữ — tuyệt đối KHÔNG chứa API Key và Cookie Cloudflare.',
-                      style: TextStyle(fontSize: 12, height: 1.4),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Phạm vi sao lưu & bảo mật:',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            height: 1.4,
+                          ),
+                        ),
+                        SizedBox(height: 4),
+                        Text(
+                          '• Có sao lưu: Tủ Truyện, tiến độ đọc, kho nguồn, Glossary, quy tắc thay chữ và cài đặt đọc.\n'
+                          '• Không sao lưu: nội dung chương đã tải/đã dịch, API Key và Cookie Cloudflare (để giữ tệp nhẹ, tôn trọng bản quyền & bảo mật).\n'
+                          '• Khi chuyển sang thiết bị mới: cần nhập lại API Key và tải/dịch lại chương (dịch lại chương cũ sẽ dùng thêm token API). Khi khôi phục, app tự gộp tiến độ mới hơn và giữ nguyên Glossary đã khóa.',
+                          style: TextStyle(fontSize: 12, height: 1.4),
+                        ),
+                      ],
                     ),
                   ),
                 ],
