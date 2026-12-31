@@ -163,40 +163,29 @@ class RealQueueExecutor {
           return result;
         },
       );
+    } on PartialTranslationException catch (pe) {
+      final cause = pe.cause;
+      if (cause is AiEngineException) {
+        final mapped = _classifyAiError(
+          cause,
+          activeApiKey: activeApiKey,
+          partialTokensUsed: pe.totalTokens,
+        );
+        if (mapped != null) throw mapped;
+      } else if (cause is TimeoutException) {
+        throw QueueTransientException(
+          SecretRedactor.redact(cause.toString(), activeKey: activeApiKey),
+          partialTokensUsed: pe.totalTokens,
+        );
+      }
+      rethrow;
     } on AiEngineException catch (e) {
-      final safeMsg = SecretRedactor.redact(
-        e.message,
-        activeKey: activeApiKey,
+      final mapped = _classifyAiError(e, activeApiKey: activeApiKey);
+      if (mapped != null) throw mapped;
+      throw AiEngineException(
+        SecretRedactor.redact(e.message, activeKey: activeApiKey),
+        statusCode: e.statusCode,
       );
-      final code = e.statusCode;
-      // Ưu tiên mã HTTP tường minh trước khi xét từ khóa trong thông báo lỗi.
-      if (code == 401 || code == 403 || code == 404) {
-        throw QueueFatalException(safeMsg, statusCode: code);
-      }
-      if (code == 429) {
-        throw QueueRateLimitException(safeMsg);
-      }
-      if (code != null && code >= 500) {
-        throw QueueTransientException(safeMsg);
-      }
-      if (code == null) {
-        final lower = safeMsg.toLowerCase();
-        if (lower.contains('invalid api key') ||
-            lower.contains('thiếu api key')) {
-          throw QueueFatalException(safeMsg);
-        }
-        if (lower.contains('rate limit') ||
-            lower.contains('quota') ||
-            lower.contains('resource_exhausted')) {
-          throw QueueRateLimitException(safeMsg);
-        }
-        if (lower.contains('timeout') ||
-            lower.contains('connection') ||
-            lower.contains('socketexception')) {
-          throw QueueTransientException(safeMsg);
-        }
-      }
-      throw AiEngineException(safeMsg, statusCode: code);
     }
 
     return QueueStepResult(
@@ -204,6 +193,64 @@ class RealQueueExecutor {
           ? 0
           : outcome.result.tokensIn + outcome.result.tokensOut,
     );
+  }
+
+  Exception? _classifyAiError(
+    AiEngineException error, {
+    String? activeApiKey,
+    int partialTokensUsed = 0,
+  }) {
+    final safeMsg = SecretRedactor.redact(
+      error.message,
+      activeKey: activeApiKey,
+    );
+    final code = error.statusCode;
+    // Ưu tiên mã HTTP tường minh trước khi xét từ khóa trong thông báo lỗi.
+    if (code == 401 || code == 403 || code == 404) {
+      return QueueFatalException(
+        safeMsg,
+        statusCode: code,
+        partialTokensUsed: partialTokensUsed,
+      );
+    }
+    if (code == 429) {
+      return QueueRateLimitException(
+        safeMsg,
+        partialTokensUsed: partialTokensUsed,
+      );
+    }
+    if (code == 408 || (code != null && code >= 500)) {
+      return QueueTransientException(
+        safeMsg,
+        partialTokensUsed: partialTokensUsed,
+      );
+    }
+    if (code == null) {
+      final lower = safeMsg.toLowerCase();
+      if (lower.contains('invalid api key') || lower.contains('thiếu api key')) {
+        return QueueFatalException(
+          safeMsg,
+          partialTokensUsed: partialTokensUsed,
+        );
+      }
+      if (lower.contains('rate limit') ||
+          lower.contains('quota') ||
+          lower.contains('resource_exhausted')) {
+        return QueueRateLimitException(
+          safeMsg,
+          partialTokensUsed: partialTokensUsed,
+        );
+      }
+      if (lower.contains('timeout') ||
+          lower.contains('connection') ||
+          lower.contains('socketexception')) {
+        return QueueTransientException(
+          safeMsg,
+          partialTokensUsed: partialTokensUsed,
+        );
+      }
+    }
+    return null;
   }
 }
 

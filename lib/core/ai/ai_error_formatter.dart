@@ -1,3 +1,4 @@
+import '../translator/translation_pipeline.dart';
 import 'openai_compatible_engine.dart';
 
 enum UserErrorAction {
@@ -19,6 +20,9 @@ class FormattedUserError {
 /// Chuyển đổi ngoại lệ kỹ thuật thành thông báo tiếng Việt thân thiện kèm hành động gợi ý (GĐ 12.2).
 class AiErrorFormatter {
   static FormattedUserError formatAiError(Object error) {
+    if (error is PartialTranslationException) {
+      return formatAiError(error.cause);
+    }
     if (error is AiEngineException) {
       final code = error.statusCode;
       final lower = error.message.toLowerCase();

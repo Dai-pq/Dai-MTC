@@ -58,6 +58,111 @@ void main() {
     await appDb.close();
   });
 
+  for (final error in [
+    const QueueTransientException('err', partialTokensUsed: 1200),
+    const QueueRateLimitException('err', partialTokensUsed: 1200),
+    const QueueFatalException('err', partialTokensUsed: 1200),
+  ]) {
+    test('accounts for partial tokens after exhausted $error', () async {
+      final chapterIds = await seedChapters(1);
+      var calls = 0;
+      final worker = DownloadQueueWorker(
+        db: appDb.db,
+        executor: (_) async {
+          calls++;
+          throw error;
+        },
+        delayFn: (_) async {},
+      );
+      final sessionId = await worker.createSession(id: 'qs_partial');
+      await worker.enqueueChapters(sessionId: sessionId, chapterIds: chapterIds);
+
+      final summary = await worker.runSession(sessionId);
+
+      expect(calls, error is QueueFatalException ? 1 : 3);
+      expect(summary.failedInRun, 1);
+      expect(summary.completedInRun, 0);
+      expect(summary.totalUsedTokens, calls * 1200);
+      final sessions = await appDb.db.query('queue_sessions');
+      expect(sessions.single['used_tokens'], calls * 1200);
+      final items = await worker.listSessionItems(sessionId);
+      expect(items.single.status, 'failed');
+    });
+  }
+
+  test('includes failed attempts and the successful attempt in the token budget',
+      () async {
+    final chapterIds = await seedChapters(2);
+    var calls = 0;
+    final worker = DownloadQueueWorker(
+      db: appDb.db,
+      executor: (_) async {
+        calls++;
+        if (calls < 3) {
+          throw const QueueTransientException('err', partialTokensUsed: 1200);
+        }
+        return const QueueStepResult(tokensUsed: 50);
+      },
+      delayFn: (_) async {},
+    );
+    final sessionId = await worker.createSession(
+      id: 'qs_partial_success',
+      maxTokens: 2400,
+    );
+    await worker.enqueueChapters(sessionId: sessionId, chapterIds: chapterIds);
+
+    final summary = await worker.runSession(sessionId);
+
+    expect(calls, 3);
+    expect(summary.completedInRun, 1);
+    expect(summary.totalUsedTokens, 2450);
+    expect(summary.stopReason, QueueStopReason.tokenBudgetReached);
+    final sessions = await appDb.db.query('queue_sessions');
+    expect(sessions.single['used_tokens'], 2450);
+    final items = await worker.listSessionItems(sessionId);
+    expect(items.map((item) => item.status), ['done', 'pending']);
+  });
+
+  for (final timeout in [false, true]) {
+    test('keeps partial tokens when interrupted during backoff (timeout=$timeout)',
+        () async {
+      final chapterIds = await seedChapters(1);
+      var calls = 0;
+      late DownloadQueueWorker worker;
+      worker = DownloadQueueWorker(
+        db: appDb.db,
+        executor: (_) async {
+          calls++;
+          throw const QueueRateLimitException('err', partialTokensUsed: 1200);
+        },
+        delayFn: (_) async {
+          if (timeout) {
+            worker.onSystemTimeout();
+          } else {
+            worker.requestPause();
+          }
+        },
+      );
+      final sessionId = await worker.createSession(id: 'qs_partial_interrupted');
+      await worker.enqueueChapters(sessionId: sessionId, chapterIds: chapterIds);
+
+      final summary = await worker.runSession(sessionId);
+
+      expect(calls, 1);
+      expect(summary.totalUsedTokens, 1200);
+      expect(summary.failedInRun, 0);
+      expect(
+        summary.stopReason,
+        timeout ? QueueStopReason.systemTimeout : QueueStopReason.paused,
+      );
+      final sessions = await appDb.db.query('queue_sessions');
+      expect(sessions.single['used_tokens'], 1200);
+      final items = await worker.listSessionItems(sessionId);
+      expect(items.single.status, 'pending');
+      expect(items.single.attempts, 1);
+    });
+  }
+
   test('stops safely if the session was deleted before starting', () async {
     final wakelock = _SpyWakelock();
     var calls = 0;
