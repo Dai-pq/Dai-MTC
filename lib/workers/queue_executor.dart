@@ -1,7 +1,7 @@
 import 'dart:async';
 
-import '../core/ai/openai_compatible_engine.dart';
 import '../core/ai/translation_engine.dart';
+import '../core/ai/translation_engine_factory.dart';
 import '../core/parser/source_http_client.dart';
 import '../core/parser/source_repo_manager.dart';
 import '../core/source/source_service.dart';
@@ -25,26 +25,13 @@ class RealQueueExecutor {
     required this.sourceService,
     required this.aiKeyStore,
     QueueEngineFactory? engineFactory,
-  }) : _engineFactory = engineFactory ?? _defaultEngineFactory;
+  }) : _engineFactory = engineFactory;
 
   final BookRepository bookRepo;
   final SourceRepoManager sourceRepoManager;
   final SourceService sourceService;
   final SecureAiKeyStore aiKeyStore;
-  final QueueEngineFactory _engineFactory;
-
-  static TranslationEngine _defaultEngineFactory(SavedAiConfig config) {
-    final preset = AiProviderPreset.onboardingPresets.firstWhere(
-      (p) => p.kind == config.providerKind,
-      orElse: () => AiProviderPreset.onboardingPresets.first,
-    );
-    return OpenAiCompatibleEngine(
-      preset: preset,
-      apiKey: config.apiKey,
-      baseUrlOverride: config.baseUrl,
-      modelOverride: config.model,
-    );
-  }
+  final QueueEngineFactory? _engineFactory;
 
   Future<QueueStepResult> execute(QueueItem item) async {
     var content = await bookRepo.getChapterContent(item.chapterId);
@@ -97,9 +84,10 @@ class RealQueueExecutor {
       return const QueueStepResult(tokensUsed: 0);
     }
 
-    // 2. Dịch AI bằng TranslationPipeline 3 tầng.
+    // 2. Dịch AI / VietPhrase offline bằng TranslationPipeline 3 tầng.
     final aiConfig = await aiKeyStore.loadActiveConfig();
-    if (!aiConfig.hasApiKey && aiConfig.providerKind != AiProviderKind.ollama) {
+    if (!aiConfig.hasApiKey &&
+        TranslationEngineFactory.requiresApiKeyFor(aiConfig.providerKind)) {
       throw StateError('Chưa thiết lập API Key AI để dịch nền.');
     }
 
@@ -109,7 +97,9 @@ class RealQueueExecutor {
       book.id,
       content.chapter.idx,
     );
-    final engine = _engineFactory(aiConfig);
+    final engine = _engineFactory != null
+        ? _engineFactory(aiConfig)
+        : await TranslationEngineFactory.create(aiConfig);
     final pipeline = TranslationPipeline(engine: engine);
     final paragraphs = content.rawText
         .split(RegExp(r'\r?\n+'))

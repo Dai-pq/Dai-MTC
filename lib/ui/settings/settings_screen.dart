@@ -152,11 +152,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 (p) => p.kind == cfg.providerKind,
                 orElse: () => AiProviderPreset.onboardingPresets.first,
               );
-              final status = cfg.providerKind == AiProviderKind.ollama
-                  ? 'Chạy cục bộ (${cfg.model})'
-                  : (cfg.hasApiKey
-                      ? 'Đã gắn API Key • ${cfg.model}'
-                      : 'Chưa gắn API Key (Chạm để thiết lập)');
+              final status = cfg.providerKind == AiProviderKind.vietphraseOffline
+                  ? 'Offline miễn phí (0 API Key)'
+                  : (cfg.providerKind == AiProviderKind.ollama
+                      ? 'Chạy cục bộ (${cfg.model})'
+                      : (cfg.hasApiKey
+                          ? 'Đã gắn API Key • ${cfg.model}'
+                          : 'Chưa gắn API Key (Chạm để thiết lập)'));
               return ListTile(
                 leading: const Icon(Icons.auto_awesome),
                 title: Text('AI Dịch thuật: ${preset.displayName}'),

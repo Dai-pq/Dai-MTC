@@ -3,6 +3,7 @@ import '../ai/translation_engine.dart';
 import 'glossary_matcher.dart';
 import 'translation_prompt_codec.dart';
 import 'translation_quality_checker.dart';
+import 'vietphrase_engine.dart';
 
 /// Pipeline dịch 3 tầng theo SPEC.md & Chặng A3:
 /// 1. Tầng 1: Lọc Glossary chỉ giữ thuật ngữ xuất hiện trong chunk hiện tại (tiết kiệm token).
@@ -218,8 +219,9 @@ class TranslationPipeline {
         return bad;
       }
 
-      final defectiveIndices = findDefectiveLocalIndices();
-      var titleIssue = i == 0
+      final defectiveIndices =
+          engine is VietPhraseEngine ? const <int>[] : findDefectiveLocalIndices();
+      var titleIssue = (i == 0 && engine is! VietPhraseEngine)
           ? TranslationQualityChecker.inspectText(translatedTitle)
           : const TextIntegrityIssue();
 
@@ -332,7 +334,9 @@ class TranslationPipeline {
           missingGlobalIndices.add(globalIdx);
           continue;
         }
-        final issue = TranslationQualityChecker.inspectText(text);
+        final issue = engine is VietPhraseEngine
+            ? const TextIntegrityIssue()
+            : TranslationQualityChecker.inspectText(text);
         if (issue.hasIssue) {
           stillCorruptedParas.add(globalIdx);
           for (final tok in issue.allSampleTokens) {

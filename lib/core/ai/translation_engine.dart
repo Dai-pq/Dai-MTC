@@ -4,6 +4,7 @@ enum AiProviderKind {
   deepseek,
   openaiCompatible,
   openRouter,
+  vietphraseOffline,
   ollama,
 }
 
@@ -56,6 +57,14 @@ class AiProviderPreset {
       defaultModel: 'gpt-4o-mini',
       note: 'Chuẩn OpenAI API.',
       supportsBatchDiscount: true,
+    ),
+    AiProviderPreset(
+      kind: AiProviderKind.vietphraseOffline,
+      displayName: 'VietPhrase Offline (Miễn phí, 0 API Key)',
+      defaultBaseUrl: 'offline://vietphrase',
+      defaultModel: 'vietphrase-offline',
+      note: 'Dịch convert cục bộ siêu tốc bằng từ điển VietPhrase/Names/Hán-Việt (không cần mạng hay API Key).',
+      supportsBatchDiscount: false,
     ),
     AiProviderPreset(
       kind: AiProviderKind.ollama,

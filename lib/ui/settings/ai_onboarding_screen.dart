@@ -4,7 +4,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/ai/model_catalog_service.dart';
 import '../../core/ai/openai_compatible_engine.dart';
 import '../../core/ai/translation_engine.dart';
+import '../../core/ai/translation_engine_factory.dart';
 import '../../core/storage/providers.dart';
+import '../../core/translator/vietphrase_dictionary_store.dart';
+import '../../core/translator/vietphrase_engine.dart';
 
 /// Wizard Onboarding 3 bước cho người không biết code:
 /// 1. Chọn nhà cung cấp AI (Google Gemini mặc định #1, DeepSeek #2, OpenRouter, OpenAI, Ollama)
@@ -27,6 +30,11 @@ class _AiOnboardingScreenState extends ConsumerState<AiOnboardingScreen> {
   bool _testing = false;
   bool _refreshingCatalog = false;
   ModelCatalog _catalog = ModelCatalog.builtInDefault;
+  VietPhraseDictionaryStats _vpStats = const VietPhraseDictionaryStats(
+    namesCount: 0,
+    vietPhraseCount: 0,
+    hanVietCount: 0,
+  );
   int _styleLevel = 2;
   String? _testMessage;
 
@@ -36,6 +44,57 @@ class _AiOnboardingScreenState extends ConsumerState<AiOnboardingScreen> {
     _applyPreset(_selected);
     _loadExisting();
     _loadCatalog();
+    _loadVietPhraseStats();
+  }
+
+  Future<void> _loadVietPhraseStats() async {
+    try {
+      final stats = await VietPhraseDictionaryStore().loadStats();
+      if (!mounted) return;
+      setState(() => _vpStats = stats);
+    } catch (_) {}
+  }
+
+  Future<void> _importVietPhraseLayer(VietPhraseLayer layer) async {
+    final ctrl = TextEditingController();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Nạp ${layer.displayLabel}'),
+        content: SizedBox(
+          width: 420,
+          child: TextField(
+            controller: ctrl,
+            maxLines: 10,
+            decoration: const InputDecoration(
+              hintText: 'Dán nội dung định dạng chuẩn:\n韩立=Hàn Lập\n筑基期=Trúc Cơ kỳ/Trúc Cơ giai đoạn',
+              border: OutlineInputBorder(),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Hủy'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Lưu từ điển'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final count =
+        await VietPhraseDictionaryStore().saveLayerText(layer, ctrl.text);
+    await _loadVietPhraseStats();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Đã lưu $count mục vào ${layer.displayLabel}.'),
+        ),
+      );
+    }
   }
 
   Future<void> _loadCatalog() async {
@@ -114,6 +173,23 @@ class _AiOnboardingScreenState extends ConsumerState<AiOnboardingScreen> {
       _testMessage = null;
     });
     try {
+      if (_selected.kind == AiProviderKind.vietphraseOffline) {
+        final dict = await VietPhraseDictionaryStore().loadDictionary();
+        final engine = VietPhraseEngine(dictionary: dict);
+        final sample = await engine.translate(
+          const TranslationRequest(
+            rawTitle: '第一章',
+            paragraphs: ['他冷哼一声，灵力运转。'],
+            sourceLang: 'zh',
+          ),
+        );
+        if (!mounted) return;
+        setState(() {
+          _testMessage =
+              'VietPhrase Offline sẵn sàng! Thử nghiệm: "${sample.paragraphs.first}"';
+        });
+        return;
+      }
       final engine = OpenAiCompatibleEngine(
         preset: _selected,
         apiKey: _apiKeyCtrl.text,
@@ -163,7 +239,9 @@ class _AiOnboardingScreenState extends ConsumerState<AiOnboardingScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final needsKey = _selected.kind != AiProviderKind.ollama;
+    final needsKey =
+        TranslationEngineFactory.requiresApiKeyFor(_selected.kind);
+    final isVietPhrase = _selected.kind == AiProviderKind.vietphraseOffline;
 
     return Scaffold(
       appBar: AppBar(title: const Text('Thiết lập AI Dịch (BYOK)')),
@@ -228,6 +306,45 @@ class _AiOnboardingScreenState extends ConsumerState<AiOnboardingScreen> {
                     _obscureKey ? Icons.visibility : Icons.visibility_off,
                   ),
                   onPressed: () => setState(() => _obscureKey = !_obscureKey),
+                ),
+              ),
+            )
+          else if (isVietPhrase)
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'VietPhrase Offline chạy 100% cục bộ (0 API Key, 0 token). '
+                      'Đã tích hợp sẵn bộ từ khóa cơ bản và hỗ trợ nạp thêm 3 file từ điển cá nhân:',
+                      style: TextStyle(fontSize: 12.5, height: 1.4),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Từ điển đã nạp: Names (${_vpStats.namesCount}) • '
+                      'VietPhrase (${_vpStats.vietPhraseCount}) • '
+                      'Hán-Việt (${_vpStats.hanVietCount})',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: Colors.tealAccent.shade100,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final layer in VietPhraseLayer.values)
+                          OutlinedButton.icon(
+                            onPressed: () => _importVietPhraseLayer(layer),
+                            icon: const Icon(Icons.upload_file, size: 16),
+                            label: Text('Nạp ${layer.fileName}'),
+                          ),
+                      ],
+                    ),
+                  ],
                 ),
               ),
             )
