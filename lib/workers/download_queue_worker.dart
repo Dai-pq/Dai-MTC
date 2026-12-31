@@ -326,31 +326,12 @@ class DownloadQueueWorker {
       var stopReason = QueueStopReason.completed;
 
       while (true) {
-        final currentSession = await db.query(
-          'queue_sessions',
-          columns: ['id'],
-          where: 'id = ?',
-          whereArgs: [sessionId],
-          limit: 1,
-        );
-        if (currentSession.isEmpty) {
-          stopReason = QueueStopReason.paused;
-          break;
-        }
         if (_systemTimeoutRequested) {
           stopReason = QueueStopReason.systemTimeout;
           break;
         }
         if (_pauseRequested) {
           stopReason = QueueStopReason.paused;
-          break;
-        }
-        if (totalCompleted >= maxChapters) {
-          stopReason = QueueStopReason.chapterBudgetReached;
-          break;
-        }
-        if (usedTokens >= maxTokens) {
-          stopReason = QueueStopReason.tokenBudgetReached;
           break;
         }
         if (wifiOnly || chargingOnly) {
@@ -362,29 +343,120 @@ class DownloadQueueWorker {
           }
         }
 
-        final nextRows = await db.query(
-          'download_queue',
-          where: "session_id = ? AND status = 'pending'",
-          whereArgs: [sessionId],
-          orderBy: 'id ASC',
-          limit: 1,
-        );
-        if (nextRows.isEmpty) {
-          stopReason = QueueStopReason.completed;
+        final claimNow = _clock().millisecondsSinceEpoch;
+        final claimStaleCutoff =
+            claimNow - staleRunningThreshold.inMilliseconds;
+        final claimResult = await db.transaction<
+            ({
+              QueueItem? item,
+              QueueStopReason? stopReason,
+              bool retryLoop,
+              int usedTokens,
+              int doneCount,
+            })>((txn) async {
+          final currentSession = await txn.query(
+            'queue_sessions',
+            columns: ['used_tokens'],
+            where: 'id = ?',
+            whereArgs: [sessionId],
+            limit: 1,
+          );
+          if (currentSession.isEmpty) {
+            return (
+              item: null,
+              stopReason: QueueStopReason.paused,
+              retryLoop: false,
+              usedTokens: usedTokens,
+              doneCount: totalCompleted,
+            );
+          }
+
+          final latestUsedTokens =
+              (currentSession.first['used_tokens'] as int?) ?? 0;
+          final doneRows = await txn.rawQuery(
+            "SELECT COUNT(*) AS cnt FROM download_queue WHERE session_id = ? AND status = 'done'",
+            [sessionId],
+          );
+          final doneCount = (doneRows.first['cnt'] as int?) ?? 0;
+          final activeRows = await txn.rawQuery(
+            "SELECT COUNT(*) AS cnt FROM download_queue WHERE session_id = ? AND status = 'running' AND updated_at > ?",
+            [sessionId, claimStaleCutoff],
+          );
+          final activeCount = (activeRows.first['cnt'] as int?) ?? 0;
+
+          if (doneCount + activeCount >= maxChapters) {
+            return (
+              item: null,
+              stopReason: QueueStopReason.chapterBudgetReached,
+              retryLoop: false,
+              usedTokens: latestUsedTokens,
+              doneCount: doneCount,
+            );
+          }
+          if (latestUsedTokens >= maxTokens) {
+            return (
+              item: null,
+              stopReason: QueueStopReason.tokenBudgetReached,
+              retryLoop: false,
+              usedTokens: latestUsedTokens,
+              doneCount: doneCount,
+            );
+          }
+
+          final nextRows = await txn.query(
+            'download_queue',
+            where: "session_id = ? AND status = 'pending'",
+            whereArgs: [sessionId],
+            orderBy: 'id ASC',
+            limit: 1,
+          );
+          if (nextRows.isEmpty) {
+            return (
+              item: null,
+              stopReason: QueueStopReason.completed,
+              retryLoop: false,
+              usedTokens: latestUsedTokens,
+              doneCount: doneCount,
+            );
+          }
+
+          final candidate = QueueItem.fromRow(nextRows.first);
+          final claimed = await txn.update(
+            'download_queue',
+            {
+              'status': 'running',
+              'updated_at': claimNow,
+            },
+            where: "id = ? AND session_id = ? AND status = 'pending'",
+            whereArgs: [candidate.id, sessionId],
+          );
+          if (claimed != 1) {
+            return (
+              item: null,
+              stopReason: null,
+              retryLoop: true,
+              usedTokens: latestUsedTokens,
+              doneCount: doneCount,
+            );
+          }
+
+          return (
+            item: candidate,
+            stopReason: null,
+            retryLoop: false,
+            usedTokens: latestUsedTokens,
+            doneCount: doneCount,
+          );
+        });
+
+        usedTokens = claimResult.usedTokens;
+        totalCompleted = claimResult.doneCount;
+        if (claimResult.retryLoop) continue;
+        final item = claimResult.item;
+        if (item == null) {
+          stopReason = claimResult.stopReason ?? QueueStopReason.completed;
           break;
         }
-
-        final item = QueueItem.fromRow(nextRows.first);
-        final claimed = await db.update(
-          'download_queue',
-          {
-            'status': 'running',
-            'updated_at': _clock().millisecondsSinceEpoch,
-          },
-          where: "id = ? AND session_id = ? AND status = 'pending'",
-          whereArgs: [item.id, sessionId],
-        );
-        if (claimed != 1) continue;
 
         final pendingRemaining = await _countByStatus(sessionId, 'pending');
         onProgress?.call(

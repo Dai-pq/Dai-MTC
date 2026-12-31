@@ -1178,13 +1178,14 @@ class BookRepository {
   }
 
   Future<void> pauseQueueSession(String sessionId) async {
+    // Chỉ tạm dừng các mục chưa chạy để không làm mất dấu executor đang giữ mục `running`.
     await db.update(
       'download_queue',
       {
         'status': 'paused',
         'updated_at': DateTime.now().millisecondsSinceEpoch,
       },
-      where: "session_id = ? AND status IN ('pending', 'running')",
+      where: "session_id = ? AND status = 'pending'",
       whereArgs: [sessionId],
     );
   }
