@@ -75,6 +75,173 @@ void main() {
     expect((await appDb.db.query('render_cache')).single['rendered_text'], 'X');
   });
 
+  group('NET-02 raw content refresh status', () {
+    const result = TranslationResult(
+      translatedTitle: 'Translated sample',
+      paragraphs: ['Sample translation.'],
+      newTerms: [],
+      summary: 'Sample summary.',
+      model: 'test',
+      tokensIn: 10,
+      tokensOut: 20,
+    );
+
+    setUp(() async {
+      await repo.upsertBook(
+        const BookRecord(id: 'book1', bookIdentityKey: 'sample', title: 'Sample'),
+      );
+      await repo.upsertChapters('book1', const [
+        ChapterRecord(
+          id: 'chapter1',
+          bookId: 'book1',
+          idx: 1,
+          title: 'Sample chapter',
+          url: 'https://example.invalid/chapter/1',
+        ),
+      ]);
+      await repo.saveChapterRaw(
+        chapterId: 'chapter1',
+        rawText: 'Sample original.',
+        rawHash: 'original_hash',
+      );
+    });
+
+    test('marks an untranslated chapter as raw', () async {
+      final content = (await repo.getChapterContent('chapter1'))!;
+
+      expect(content.chapter.contentStatus, 'raw');
+      expect(content.chapter.rawHash, 'original_hash');
+      expect(content.rawText, 'Sample original.');
+      expect(await appDb.db.query('translations'), isEmpty);
+    });
+
+    test('keeps translated status and translation when the hash is unchanged',
+        () async {
+      await repo.saveTranslation(
+        bookId: 'book1',
+        chapterId: 'chapter1',
+        result: result,
+      );
+      expect((await repo.getChapterContent('chapter1'))!.chapter.contentStatus,
+          'translated');
+      final translations = await appDb.db.query('translations');
+
+      await repo.saveChapterRaw(
+        chapterId: 'chapter1',
+        rawText: 'Sample original.',
+        rawHash: 'original_hash',
+      );
+
+      final content = (await repo.getChapterContent('chapter1'))!;
+      expect(content.chapter.contentStatus, 'translated');
+      expect(content.chapter.rawHash, 'original_hash');
+      expect(content.translatedTitle, result.translatedTitle);
+      expect(content.translatedParagraphs, result.paragraphs);
+      expect(await appDb.db.query('translations'), translations);
+    });
+
+    test('marks changed raw content stale and preserves the old translation',
+        () async {
+      await repo.saveTranslation(
+        bookId: 'book1',
+        chapterId: 'chapter1',
+        result: result,
+      );
+      final translations = await appDb.db.query('translations');
+
+      await repo.saveChapterRaw(
+        chapterId: 'chapter1',
+        rawText: 'Revised sample original.',
+        rawHash: 'revised_hash',
+      );
+
+      final content = (await repo.getChapterContent('chapter1'))!;
+      expect(content.chapter.contentStatus, 'stale');
+      expect(content.chapter.rawHash, 'revised_hash');
+      expect(content.rawText, 'Revised sample original.');
+      expect(content.translatedTitle, result.translatedTitle);
+      expect(content.translatedParagraphs, result.paragraphs);
+      expect(await appDb.db.query('translations'), translations);
+    });
+
+    test('keeps stale status when refetching the same revised hash', () async {
+      await repo.saveTranslation(
+        bookId: 'book1',
+        chapterId: 'chapter1',
+        result: result,
+      );
+      final translations = await appDb.db.query('translations');
+      await repo.saveChapterRaw(
+        chapterId: 'chapter1',
+        rawText: 'Revised sample original.',
+        rawHash: 'revised_hash',
+      );
+      expect((await repo.getChapterContent('chapter1'))!.chapter.contentStatus,
+          'stale');
+
+      await repo.saveChapterRaw(
+        chapterId: 'chapter1',
+        rawText: 'Revised sample original.',
+        rawHash: 'revised_hash',
+      );
+
+      final content = (await repo.getChapterContent('chapter1'))!;
+      expect(content.chapter.contentStatus, 'stale');
+      expect(content.chapter.rawHash, 'revised_hash');
+      expect(content.rawText, 'Revised sample original.');
+      expect(await appDb.db.query('translations'), translations);
+    });
+
+    test('keeps a legacy translation with a null raw hash translated', () async {
+      await repo.saveTranslation(
+        bookId: 'book1',
+        chapterId: 'chapter1',
+        result: result,
+      );
+      await appDb.db.update(
+        'chapters',
+        {'raw_hash': null},
+        where: 'id = ?',
+        whereArgs: ['chapter1'],
+      );
+      final translations = await appDb.db.query('translations');
+
+      await repo.saveChapterRaw(
+        chapterId: 'chapter1',
+        rawText: 'Sample original.',
+        rawHash: 'original_hash',
+      );
+
+      final content = (await repo.getChapterContent('chapter1'))!;
+      expect(content.chapter.contentStatus, 'translated');
+      expect(content.chapter.rawHash, 'original_hash');
+      expect(await appDb.db.query('translations'), translations);
+    });
+
+    for (final status in ['translated', 'stale']) {
+      test('sets $status to raw when no translation exists', () async {
+        await appDb.db.update(
+          'chapters',
+          {'content_status': status},
+          where: 'id = ?',
+          whereArgs: ['chapter1'],
+        );
+
+        await repo.saveChapterRaw(
+          chapterId: 'chapter1',
+          rawText: 'Revised sample original.',
+          rawHash: 'revised_hash',
+        );
+
+        final content = (await repo.getChapterContent('chapter1'))!;
+        expect(content.chapter.contentStatus, 'raw');
+        expect(content.chapter.rawHash, 'revised_hash');
+        expect(content.rawText, 'Revised sample original.');
+        expect(await appDb.db.query('translations'), isEmpty);
+      });
+    }
+  });
+
   group('CON-04 deleted content and reading lifecycle', () {
     const result = TranslationResult(
       translatedTitle: 'Sample title',

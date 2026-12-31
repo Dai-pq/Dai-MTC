@@ -512,12 +512,33 @@ class BookRepository {
     await db.transaction((txn) async {
       final chapters = await txn.query(
         'chapters',
-        columns: ['id'],
+        columns: ['id', 'raw_hash', 'content_status'],
         where: 'id = ?',
         whereArgs: [chapterId],
         limit: 1,
       );
       if (chapters.isEmpty) return;
+
+      final translations = await txn.query(
+        'translations',
+        columns: ['chapter_id'],
+        where: 'chapter_id = ?',
+        whereArgs: [chapterId],
+        limit: 1,
+      );
+      final hasTranslation = translations.isNotEmpty;
+      final existingRawHash = chapters.first['raw_hash'] as String?;
+      final existingStatus = chapters.first['content_status'] as String;
+      final String nextStatus;
+      if (!hasTranslation) {
+        nextStatus = 'raw';
+      } else if (existingStatus == 'stale' ||
+          (existingRawHash != null && existingRawHash != rawHash)) {
+        // Refetching cannot make an outdated translation current again.
+        nextStatus = 'stale';
+      } else {
+        nextStatus = 'translated';
+      }
 
       await txn.insert(
         'chapter_raw',
@@ -530,7 +551,7 @@ class BookRepository {
       );
       await txn.update(
         'chapters',
-        {'raw_hash': rawHash, 'content_status': 'raw'},
+        {'raw_hash': rawHash, 'content_status': nextStatus},
         where: 'id = ?',
         whereArgs: [chapterId],
       );
