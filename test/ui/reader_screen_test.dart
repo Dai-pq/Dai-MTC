@@ -531,5 +531,6 @@ void main() {
     await tester.pump();
     expect(find.text('0%'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
+    await _drainReaderIo(tester);
   });
 }

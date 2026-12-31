@@ -355,6 +355,12 @@ void main() {
         expect(spyRepo.listChaptersCalls, 3);
 
         await tester.pumpWidget(const SizedBox.shrink());
+        for (var i = 0; i < 10; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump();
+        }
       },
     );
   });
