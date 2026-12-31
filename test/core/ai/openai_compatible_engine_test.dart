@@ -27,6 +27,80 @@ class _MockAiAdapter implements HttpClientAdapter {
 }
 
 void main() {
+  const securityRequest = TranslationRequest(
+    rawTitle: 'Sample',
+    paragraphs: ['Sample text.'],
+    sourceLang: 'en',
+  );
+
+  test('rejects the Android emulator HTTP host outside debug before sending',
+      () async {
+    var sent = false;
+    final dio = Dio()
+      ..httpClientAdapter = _MockAiAdapter((options) async {
+        sent = true;
+        throw StateError('Unexpected request');
+      });
+    final engine = OpenAiCompatibleEngine(
+      preset: AiProviderPreset.onboardingPresets.first,
+      apiKey: 'custom-secret',
+      baseUrlOverride: 'http://10.0.2.2:11434/v1',
+      allowAndroidEmulatorHost: false,
+      dio: dio,
+    );
+
+    await expectLater(
+      engine.translate(securityRequest),
+      throwsA(isA<AiEngineException>()),
+    );
+    await expectLater(
+      engine.translateStream(securityRequest).toList(),
+      throwsA(isA<AiEngineException>()),
+    );
+    expect(sent, isFalse);
+  });
+
+  for (final failDuringStream in [false, true]) {
+    test('redacts DioException in translateStream (body: $failDuringStream)',
+        () async {
+      final dio = Dio()
+        ..httpClientAdapter = _MockAiAdapter((options) async {
+          final error = DioException(
+            requestOptions: options,
+            type: DioExceptionType.connectionError,
+            message: 'Network failed: custom-secret sk-0123456789_example '
+                'AIza0123456789_example Bearer token123 '
+                'x-goog-api-key: header123',
+          );
+          if (!failDuringStream) throw error;
+          return ResponseBody(Stream<Uint8List>.error(error), 200);
+        });
+      final engine = OpenAiCompatibleEngine(
+        preset: AiProviderPreset.onboardingPresets.first,
+        apiKey: ' custom-\nsecret ',
+        dio: dio,
+      );
+
+      await expectLater(
+        engine.translateStream(securityRequest).toList(),
+        throwsA(
+          isA<AiEngineException>().having(
+            (e) => e.message,
+            'redacted message',
+            allOf(
+              contains('[REDACTED]'),
+              isNot(contains('custom-secret')),
+              isNot(contains('sk-0123456789_example')),
+              isNot(contains('AIza0123456789_example')),
+              isNot(contains('token123')),
+              isNot(contains('header123')),
+            ),
+          ),
+        ),
+      );
+    });
+  }
+
   test('OpenAiCompatibleEngine translates using Gemini default preset and tracks tokens',
       () async {
     final adapter = _MockAiAdapter((options) async {

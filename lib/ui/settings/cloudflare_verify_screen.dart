@@ -46,6 +46,11 @@ class CloudflareVerifyScreen extends ConsumerStatefulWidget {
   final String url;
   final bool forceDesktopFallback;
 
+  static bool isAllowedWebUrl(Uri? uri) =>
+      uri != null &&
+      (uri.scheme == 'http' || uri.scheme == 'https') &&
+      uri.host.isNotEmpty;
+
   static Future<bool> open(
     BuildContext context, {
     required String sourceId,
@@ -98,7 +103,7 @@ class _CloudflareVerifyScreenState
     super.initState();
     if (_useMobileWebView) {
       final uri = Uri.tryParse(widget.url);
-      if (uri != null && uri.hasScheme) {
+      if (CloudflareVerifyScreen.isAllowedWebUrl(uri)) {
         final controller = WebViewController()
           ..setJavaScriptMode(JavaScriptMode.unrestricted)
           ..setUserAgent(SourceHttpClient.defaultUserAgent)
@@ -120,11 +125,12 @@ class _CloudflareVerifyScreenState
               },
             ),
           )
-          ..loadRequest(uri);
+          ..loadRequest(uri!);
         _webController = controller;
       } else {
         _pageLoading = false;
-        _error = 'URL không hợp lệ: ${widget.url}';
+        _error = 'URL không hợp lệ (chỉ hỗ trợ http:// hoặc https://): '
+            '${widget.url}';
       }
     } else if (_useWindowsWebView) {
       unawaited(_initWindowsWebView2());
@@ -135,12 +141,13 @@ class _CloudflareVerifyScreenState
 
   Future<void> _initWindowsWebView2() async {
     final uri = Uri.tryParse(widget.url);
-    if (uri == null || !uri.hasScheme) {
+    if (!CloudflareVerifyScreen.isAllowedWebUrl(uri)) {
       if (mounted) {
         setState(() {
           _pageLoading = false;
           _windowsWebViewUnavailable = true;
-          _error = 'URL không hợp lệ: ${widget.url}';
+          _error = 'URL không hợp lệ (chỉ hỗ trợ http:// hoặc https://): '
+              '${widget.url}';
         });
       }
       return;

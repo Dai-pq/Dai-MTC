@@ -6,6 +6,7 @@ import 'package:dio/dio.dart';
 import '../translator/glossary_matcher.dart';
 import '../translator/translation_prompt_codec.dart';
 import 'openai_compatible_engine.dart';
+import 'secret_redactor.dart';
 import 'translation_engine.dart';
 
 class BatchChapterJob {
@@ -109,16 +110,6 @@ class BatchTranslationService {
     }
   }
 
-  String _redact(String input) {
-    var out = input;
-    if (_sanitizedKey.isNotEmpty) {
-      out = out.replaceAll(_sanitizedKey, '[REDACTED]');
-    }
-    out = out.replaceAll(RegExp(r'Bearer\s+\S+'), 'Bearer [REDACTED]');
-    out = out.replaceAll(RegExp(r'AIza[0-9A-Za-z_\-]{10,}'), '[REDACTED]');
-    return out;
-  }
-
   Map<String, String> _authHeaders() => {
         'Authorization': 'Bearer $_sanitizedKey',
       };
@@ -193,56 +184,76 @@ class BatchTranslationService {
       ),
     });
 
-    final uploadRes = await _dio.post<dynamic>(
-      filesUrl,
-      data: formData,
-      options: Options(
-        headers: _authHeaders(),
-        validateStatus: (_) => true,
-      ),
-    );
-    final uploadCode = uploadRes.statusCode ?? 0;
-    if (uploadCode < 200 || uploadCode >= 300 || uploadRes.data is! Map) {
-      throw AiEngineException(
-        'Lỗi tải tệp Batch JSONL (HTTP $uploadCode): ${_redact('${uploadRes.data}')}',
-        statusCode: uploadCode,
+    try {
+      final uploadRes = await _dio.post<dynamic>(
+        filesUrl,
+        data: formData,
+        options: Options(
+          headers: _authHeaders(),
+          validateStatus: (_) => true,
+        ),
       );
-    }
-    final inputFileId =
-        ((uploadRes.data as Map)['id'] ?? '').toString().trim();
-    if (inputFileId.isEmpty) {
-      throw const AiEngineException('Không nhận được input_file_id từ máy chủ Batch.');
-    }
+      final uploadCode = uploadRes.statusCode ?? 0;
+      if (uploadCode < 200 || uploadCode >= 300 || uploadRes.data is! Map) {
+        final detail = SecretRedactor.redact(
+          '${uploadRes.data}',
+          activeKey: apiKey,
+        );
+        throw AiEngineException(
+          'Lỗi tải tệp Batch JSONL (HTTP $uploadCode): $detail',
+          statusCode: uploadCode,
+        );
+      }
+      final inputFileId =
+          ((uploadRes.data as Map)['id'] ?? '').toString().trim();
+      if (inputFileId.isEmpty) {
+        throw const AiEngineException(
+          'Không nhận được input_file_id từ máy chủ Batch.',
+        );
+      }
 
-    final batchRes = await _dio.post<dynamic>(
-      batchesUrl,
-      data: {
-        'input_file_id': inputFileId,
-        'endpoint': '/v1/chat/completions',
-        'completion_window': '24h',
-      },
-      options: Options(
-        headers: {
-          ..._authHeaders(),
-          'Content-Type': 'application/json',
+      final batchRes = await _dio.post<dynamic>(
+        batchesUrl,
+        data: {
+          'input_file_id': inputFileId,
+          'endpoint': '/v1/chat/completions',
+          'completion_window': '24h',
         },
-        validateStatus: (_) => true,
-      ),
-    );
-    final batchCode = batchRes.statusCode ?? 0;
-    if (batchCode < 200 || batchCode >= 300 || batchRes.data is! Map) {
+        options: Options(
+          headers: {
+            ..._authHeaders(),
+            'Content-Type': 'application/json',
+          },
+          validateStatus: (_) => true,
+        ),
+      );
+      final batchCode = batchRes.statusCode ?? 0;
+      if (batchCode < 200 || batchCode >= 300 || batchRes.data is! Map) {
+        final detail = SecretRedactor.redact(
+          '${batchRes.data}',
+          activeKey: apiKey,
+        );
+        throw AiEngineException(
+          'Lỗi khởi tạo Batch job (HTTP $batchCode): $detail',
+          statusCode: batchCode,
+        );
+      }
+      final batchMap = batchRes.data as Map;
+      return BatchSubmitResult(
+        batchId: (batchMap['id'] ?? '').toString(),
+        status: (batchMap['status'] ?? 'validating').toString(),
+        jobCount: jobs.length,
+        inputFileId: inputFileId,
+      );
+    } on DioException catch (e) {
       throw AiEngineException(
-        'Lỗi khởi tạo Batch job (HTTP $batchCode): ${_redact('${batchRes.data}')}',
-        statusCode: batchCode,
+        SecretRedactor.redact(
+          'Lỗi mạng khi gọi Batch API (${e.type.name}): ${e.message ?? ''}',
+          activeKey: apiKey,
+        ),
+        statusCode: e.response?.statusCode,
       );
     }
-    final batchMap = batchRes.data as Map;
-    return BatchSubmitResult(
-      batchId: (batchMap['id'] ?? '').toString(),
-      status: (batchMap['status'] ?? 'validating').toString(),
-      jobCount: jobs.length,
-      inputFileId: inputFileId,
-    );
   }
 
   /// Kiểm tra tiến độ Batch job; nếu `completed` thì tự tải `output_file_id` và giải mã kết quả.
@@ -253,53 +264,64 @@ class BatchTranslationService {
     final pollUrl = '$_normalizedBase/batches/$batchId';
     _ensureSecureHttps(pollUrl);
 
-    final res = await _dio.get<dynamic>(
-      pollUrl,
-      options: Options(
-        headers: _authHeaders(),
-        validateStatus: (_) => true,
-      ),
-    );
-    final code = res.statusCode ?? 0;
-    if (code < 200 || code >= 300 || res.data is! Map) {
-      throw AiEngineException(
-        'Lỗi kiểm tra tiến độ Batch (HTTP $code): ${_redact('${res.data}')}',
-        statusCode: code,
-      );
-    }
-    final data = res.data as Map;
-    final status = (data['status'] ?? '').toString().toLowerCase();
-    final outputFileId = (data['output_file_id'] ?? '').toString().trim();
-    final isFailed =
-        status == 'failed' || status == 'expired' || status == 'cancelled';
-    final isCompleted = status == 'completed';
-
-    var outputs = const <BatchChapterOutput>[];
-    if (isCompleted && outputFileId.isNotEmpty) {
-      final dlRes = await _dio.get<String>(
-        '$_normalizedBase/files/$outputFileId/content',
+    try {
+      final res = await _dio.get<dynamic>(
+        pollUrl,
         options: Options(
           headers: _authHeaders(),
-          responseType: ResponseType.plain,
           validateStatus: (_) => true,
         ),
       );
-      if ((dlRes.statusCode ?? 0) >= 200 && (dlRes.statusCode ?? 0) < 300) {
-        outputs = parseOpenAiBatchOutputJsonl(
-          dlRes.data ?? '',
-          fallbackTitlesByCustomId: fallbackTitlesByCustomId,
+      final code = res.statusCode ?? 0;
+      if (code < 200 || code >= 300 || res.data is! Map) {
+        final detail = SecretRedactor.redact('${res.data}', activeKey: apiKey);
+        throw AiEngineException(
+          'Lỗi kiểm tra tiến độ Batch (HTTP $code): $detail',
+          statusCode: code,
         );
       }
-    }
+      final data = res.data as Map;
+      final status = (data['status'] ?? '').toString().toLowerCase();
+      final outputFileId = (data['output_file_id'] ?? '').toString().trim();
+      final isFailed =
+          status == 'failed' || status == 'expired' || status == 'cancelled';
+      final isCompleted = status == 'completed';
 
-    return BatchPollResult(
-      batchId: batchId,
-      status: status,
-      isCompleted: isCompleted,
-      isFailed: isFailed,
-      outputFileId: outputFileId.isEmpty ? null : outputFileId,
-      outputs: outputs,
-    );
+      var outputs = const <BatchChapterOutput>[];
+      if (isCompleted && outputFileId.isNotEmpty) {
+        final dlRes = await _dio.get<String>(
+          '$_normalizedBase/files/$outputFileId/content',
+          options: Options(
+            headers: _authHeaders(),
+            responseType: ResponseType.plain,
+            validateStatus: (_) => true,
+          ),
+        );
+        if ((dlRes.statusCode ?? 0) >= 200 && (dlRes.statusCode ?? 0) < 300) {
+          outputs = parseOpenAiBatchOutputJsonl(
+            dlRes.data ?? '',
+            fallbackTitlesByCustomId: fallbackTitlesByCustomId,
+          );
+        }
+      }
+
+      return BatchPollResult(
+        batchId: batchId,
+        status: status,
+        isCompleted: isCompleted,
+        isFailed: isFailed,
+        outputFileId: outputFileId.isEmpty ? null : outputFileId,
+        outputs: outputs,
+      );
+    } on DioException catch (e) {
+      throw AiEngineException(
+        SecretRedactor.redact(
+          'Lỗi mạng khi gọi Batch API (${e.type.name}): ${e.message ?? ''}',
+          activeKey: apiKey,
+        ),
+        statusCode: e.response?.statusCode,
+      );
+    }
   }
 
   /// Giải mã JSONL kết quả của OpenAI-compatible Batch API thành danh sách [BatchChapterOutput].
@@ -320,7 +342,7 @@ class BatchTranslationService {
           results.add(
             BatchChapterOutput(
               customId: customId,
-              error: _redact('$err'),
+              error: SecretRedactor.redact('$err', activeKey: apiKey),
             ),
           );
           continue;
@@ -356,7 +378,7 @@ class BatchTranslationService {
         results.add(
           BatchChapterOutput(
             customId: 'unknown',
-            error: _redact('$e'),
+            error: SecretRedactor.redact('$e', activeKey: apiKey),
           ),
         );
       }
@@ -423,37 +445,48 @@ class BatchTranslationService {
       });
     }
 
-    final res = await _dio.post<dynamic>(
-      endpoint,
-      data: {
-        'batch': {
-          'display_name': 'open_novel_ai_${DateTime.now().millisecondsSinceEpoch}',
-          'input_config': {
-            'requests': {'requests': requests},
+    try {
+      final res = await _dio.post<dynamic>(
+        endpoint,
+        data: {
+          'batch': {
+            'display_name': 'open_novel_ai_${DateTime.now().millisecondsSinceEpoch}',
+            'input_config': {
+              'requests': {'requests': requests},
+            },
           },
         },
-      },
-      options: Options(
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': _sanitizedKey,
-        },
-        validateStatus: (_) => true,
-      ),
-    );
-    final code = res.statusCode ?? 0;
-    if (code < 200 || code >= 300 || res.data is! Map) {
+        options: Options(
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': _sanitizedKey,
+          },
+          validateStatus: (_) => true,
+        ),
+      );
+      final code = res.statusCode ?? 0;
+      if (code < 200 || code >= 300 || res.data is! Map) {
+        final detail = SecretRedactor.redact('${res.data}', activeKey: apiKey);
+        throw AiEngineException(
+          'Lỗi gửi Gemini Batch (HTTP $code): $detail',
+          statusCode: code,
+        );
+      }
+      final map = res.data as Map;
+      return BatchSubmitResult(
+        batchId: (map['name'] ?? '').toString(),
+        status: ((map['metadata'] as Map?)?['state'] ?? 'JOB_STATE_PENDING')
+            .toString(),
+        jobCount: jobs.length,
+      );
+    } on DioException catch (e) {
       throw AiEngineException(
-        'Lỗi gửi Gemini Batch (HTTP $code): ${_redact('${res.data}')}',
-        statusCode: code,
+        SecretRedactor.redact(
+          'Lỗi mạng khi gọi Batch API (${e.type.name}): ${e.message ?? ''}',
+          activeKey: apiKey,
+        ),
+        statusCode: e.response?.statusCode,
       );
     }
-    final map = res.data as Map;
-    return BatchSubmitResult(
-      batchId: (map['name'] ?? '').toString(),
-      status: ((map['metadata'] as Map?)?['state'] ?? 'JOB_STATE_PENDING')
-          .toString(),
-      jobCount: jobs.length,
-    );
   }
 }

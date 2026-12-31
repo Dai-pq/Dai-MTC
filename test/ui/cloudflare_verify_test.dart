@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -10,6 +11,51 @@ import 'package:open_novel_ai/ui/settings/cloudflare_verify_screen.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
+  test('Cloudflare WebViews accept only HTTP(S) URLs with a host', () {
+    for (final url in [
+      'file:///etc/hosts',
+      'javascript:alert(1)',
+      'data:text/html,<h1>Sample</h1>',
+      'https:',
+      '/relative/path',
+    ]) {
+      expect(CloudflareVerifyScreen.isAllowedWebUrl(Uri.tryParse(url)), isFalse);
+    }
+    expect(CloudflareVerifyScreen.isAllowedWebUrl(null), isFalse);
+    for (final url in ['https://example.invalid', 'http://example.invalid/path']) {
+      expect(CloudflareVerifyScreen.isAllowedWebUrl(Uri.parse(url)), isTrue);
+    }
+  });
+
+  for (final platform in [TargetPlatform.android, TargetPlatform.windows]) {
+    testWidgets('rejects file URLs before creating a $platform WebView',
+        (tester) async {
+      debugDefaultTargetPlatformOverride = platform;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+      await tester.pumpWidget(
+        const ProviderScope(
+          child: MaterialApp(
+            home: CloudflareVerifyScreen(
+              sourceId: 'sample',
+              url: 'file:///etc/hosts',
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(
+        find.text(
+          'URL không hợp lệ (chỉ hỗ trợ http:// hoặc https://): file:///etc/hosts',
+        ),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   setUpAll(() {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;

@@ -1,9 +1,11 @@
 import 'dart:convert';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:html/dom.dart';
 import 'package:html/parser.dart' as html_parser;
 
+import '../ai/secret_redactor.dart';
 import '../parser/html_rule_parser.dart';
 import 'source_rule.dart';
 
@@ -500,6 +502,7 @@ class AiAutoParser {
     required String model,
     required String apiKey,
     Dio? dio,
+    bool allowAndroidEmulatorHost = kDebugMode,
   }) {
     final normalized = baseUrl.endsWith('/')
         ? baseUrl.substring(0, baseUrl.length - 1)
@@ -507,10 +510,13 @@ class AiAutoParser {
     final endpoint = '$normalized/chat/completions';
     final uri = Uri.tryParse(endpoint);
     if (uri == null ||
+        uri.host.isEmpty ||
         (uri.scheme.toLowerCase() != 'https' &&
             !(uri.scheme.toLowerCase() == 'http' &&
-                const {'localhost', '127.0.0.1', '::1', '10.0.2.2'}
-                    .contains(uri.host.toLowerCase())))) {
+                SecretRedactor.isAllowedLoopbackHost(
+                  uri.host,
+                  allowAndroidEmulatorHost: allowAndroidEmulatorHost,
+                )))) {
       throw const FormatException(
         'Auto-Parser AI chỉ chấp nhận Base URL HTTPS (hoặc HTTP loopback).',
       );
@@ -523,22 +529,32 @@ class AiAutoParser {
       if (cleanKey.isNotEmpty) {
         headers['Authorization'] = 'Bearer $cleanKey';
       }
-      final resp = await client.post<dynamic>(
-        endpoint,
-        options: Options(
-          headers: headers,
-          sendTimeout: const Duration(seconds: 30),
-          receiveTimeout: const Duration(seconds: 60),
-        ),
-        data: {
-          'model': model,
-          'temperature': 0.1,
-          'messages': [
-            {'role': 'system', 'content': systemPrompt},
-            {'role': 'user', 'content': userPrompt},
-          ],
-        },
-      );
+      final Response<dynamic> resp;
+      try {
+        resp = await client.post<dynamic>(
+          endpoint,
+          options: Options(
+            headers: headers,
+            sendTimeout: const Duration(seconds: 30),
+            receiveTimeout: const Duration(seconds: 60),
+          ),
+          data: {
+            'model': model,
+            'temperature': 0.1,
+            'messages': [
+              {'role': 'system', 'content': systemPrompt},
+              {'role': 'user', 'content': userPrompt},
+            ],
+          },
+        );
+      } on DioException catch (e) {
+        throw FormatException(
+          SecretRedactor.redact(
+            'Lỗi mạng AI Auto-Parser (${e.type.name}): ${e.message ?? ''}',
+            activeKey: cleanKey,
+          ),
+        );
+      }
       final data = resp.data;
       if (data is! Map<String, dynamic>) {
         throw const FormatException('Phản hồi AI Auto-Parser không hợp lệ.');
