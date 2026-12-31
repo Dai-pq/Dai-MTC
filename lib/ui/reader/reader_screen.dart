@@ -962,6 +962,16 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     );
     if (confirmed != true) return;
     if (_translating || !mounted || _activeChapterId != targetChapterId) return;
+    if (ref.read(chapterTranslationCoordinatorProvider).isInFlight(targetChapterId)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Chương này đang được dịch toàn bộ. Vui lòng đợi hoàn tất rồi dịch lại đoạn.',
+          ),
+        ),
+      );
+      return;
+    }
 
     try {
       setState(() {
