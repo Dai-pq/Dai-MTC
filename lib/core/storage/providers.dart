@@ -5,6 +5,7 @@ import '../../workers/download_queue_worker.dart';
 import '../../workers/notification_service.dart';
 import '../../workers/platform_wakelock_guard.dart';
 import '../../workers/queue_executor.dart';
+import '../ai/model_catalog_service.dart';
 import '../parser/source_http_client.dart';
 import '../parser/source_repo_manager.dart';
 import '../source/source_service.dart';
@@ -39,6 +40,10 @@ final appDatabaseProvider = Provider<AppDatabase>((ref) {
 final bookRepositoryProvider = Provider<BookRepository>((ref) {
   final database = ref.watch(appDatabaseProvider);
   return BookRepository(database.db);
+});
+
+final modelCatalogServiceProvider = Provider<ModelCatalogService>((ref) {
+  return ModelCatalogService(bookRepo: ref.watch(bookRepositoryProvider));
 });
 
 final sourceRepoManagerProvider = Provider<SourceRepoManager>((ref) {

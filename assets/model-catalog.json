@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-31",
+  "models": [
+    {
+      "provider": "gemini",
+      "model_id": "gemini-3.5-flash",
+      "display_name": "Gemini 3.5 Flash (Khuyên dùng)",
+      "input_price_per_1m_usd": 0.10,
+      "output_price_per_1m_usd": 0.40,
+      "supports_batch_discount": true,
+      "note": "Nhanh, ổn định, hỗ trợ Batch -50%."
+    },
+    {
+      "provider": "gemini",
+      "model_id": "gemini-3.8-flash",
+      "display_name": "Gemini 3.8 Flash",
+      "input_price_per_1m_usd": 0.15,
+      "output_price_per_1m_usd": 0.60,
+      "supports_batch_discount": true,
+      "note": "Đời mới hơn, chất lượng văn phong cao."
+    },
+    {
+      "provider": "gemini",
+      "model_id": "gemini-flash-latest",
+      "display_name": "Gemini Flash Latest (Alias)",
+      "input_price_per_1m_usd": 0.15,
+      "output_price_per_1m_usd": 0.60,
+      "supports_batch_discount": true,
+      "note": "Tự trỏ tới bản Flash mới nhất của Google."
+    },
+    {
+      "provider": "deepseek",
+      "model_id": "deepseek-flash",
+      "display_name": "DeepSeek Flash (Truyện Trung)",
+      "input_price_per_1m_usd": 0.14,
+      "output_price_per_1m_usd": 0.28,
+      "supports_batch_discount": false,
+      "note": "Giá rẻ, hiểu thuật ngữ tiên hiệp/huyền huyễn rất tốt."
+    },
+    {
+      "provider": "deepseek",
+      "model_id": "deepseek-v4-pro",
+      "display_name": "DeepSeek V4 Pro",
+      "input_price_per_1m_usd": 0.55,
+      "output_price_per_1m_usd": 1.65,
+      "supports_batch_discount": false,
+      "note": "Văn phong mượt, giữ xưng hô dài kỳ tốt."
+    },
+    {
+      "provider": "openRouter",
+      "model_id": "google/gemini-3.5-flash",
+      "display_name": "OpenRouter • Gemini 3.5 Flash",
+      "input_price_per_1m_usd": 0.10,
+      "output_price_per_1m_usd": 0.40,
+      "supports_batch_discount": false,
+      "note": "Dùng 1 key cho nhiều nhà cung cấp."
+    },
+    {
+      "provider": "openaiCompatible",
+      "model_id": "gpt-4o-mini",
+      "display_name": "GPT-4o mini",
+      "input_price_per_1m_usd": 0.15,
+      "output_price_per_1m_usd": 0.60,
+      "supports_batch_discount": true,
+      "note": "Chuẩn OpenAI, hỗ trợ Batch -50%."
+    },
+    {
+      "provider": "ollama",
+      "model_id": "qwen2.5:7b",
+      "display_name": "Qwen 2.5 7B (Ollama Local)",
+      "input_price_per_1m_usd": 0.0,
+      "output_price_per_1m_usd": 0.0,
+      "supports_batch_discount": false,
+      "note": "Chạy cục bộ hoàn toàn miễn phí."
+    }
+  ]
+}

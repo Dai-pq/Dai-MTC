@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/ai/model_catalog_service.dart';
 import '../../core/ai/openai_compatible_engine.dart';
 import '../../core/ai/translation_engine.dart';
 import '../../core/storage/providers.dart';
@@ -24,6 +25,8 @@ class _AiOnboardingScreenState extends ConsumerState<AiOnboardingScreen> {
   bool _obscureKey = true;
   bool _saving = false;
   bool _testing = false;
+  bool _refreshingCatalog = false;
+  ModelCatalog _catalog = ModelCatalog.builtInDefault;
   String? _testMessage;
 
   @override
@@ -31,6 +34,42 @@ class _AiOnboardingScreenState extends ConsumerState<AiOnboardingScreen> {
     super.initState();
     _applyPreset(_selected);
     _loadExisting();
+    _loadCatalog();
+  }
+
+  Future<void> _loadCatalog() async {
+    try {
+      final loaded =
+          await ref.read(modelCatalogServiceProvider).loadCachedOrDefault();
+      if (!mounted) return;
+      setState(() => _catalog = loaded);
+    } catch (_) {}
+  }
+
+  Future<void> _refreshCatalog() async {
+    if (_refreshingCatalog) return;
+    setState(() => _refreshingCatalog = true);
+    try {
+      final remote =
+          await ref.read(modelCatalogServiceProvider).refreshFromRemote();
+      if (!mounted) return;
+      setState(() => _catalog = remote);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Đã cập nhật ${remote.entries.length} model AI (bản ${remote.updatedAt}).',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Không tải được danh mục model: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _refreshingCatalog = false);
+    }
   }
 
   @override
@@ -186,10 +225,43 @@ class _AiOnboardingScreenState extends ConsumerState<AiOnboardingScreen> {
           else
             const Text('Ollama chạy cục bộ trên máy tính, không cần API Key.'),
           const SizedBox(height: 16),
-          Text(
-            'Bước 3: Model & Endpoint',
-            style: Theme.of(context).textTheme.titleMedium,
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'Bước 3: Model & Endpoint',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              TextButton.icon(
+                onPressed: _refreshingCatalog ? null : _refreshCatalog,
+                icon: _refreshingCatalog
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.cloud_sync_outlined, size: 18),
+                label: const Text('Cập nhật model'),
+              ),
+            ],
           ),
+          if (_catalog.forProvider(_selected.kind).isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                for (final entry in _catalog.forProvider(_selected.kind))
+                  ChoiceChip(
+                    label: Text(entry.modelId),
+                    selected: _modelCtrl.text.trim() == entry.modelId,
+                    onSelected: (_) {
+                      setState(() => _modelCtrl.text = entry.modelId);
+                    },
+                  ),
+              ],
+            ),
+          ],
           const SizedBox(height: 8),
           TextField(
             controller: _modelCtrl,

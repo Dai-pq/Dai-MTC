@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/ai/model_catalog_service.dart';
 import '../../core/ai/translation_engine.dart';
 import '../../core/storage/providers.dart';
 import '../../workers/notification_service.dart';
@@ -17,6 +19,7 @@ class SettingsScreen extends ConsumerStatefulWidget {
 class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   bool _autoCheckEnabled = true;
   bool _checkingNow = false;
+  bool _checkingUpdate = false;
 
   @override
   void initState() {
@@ -73,6 +76,57 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       }
     } finally {
       if (mounted) setState(() => _checkingNow = false);
+    }
+  }
+
+  Future<void> _checkAppUpdate() async {
+    if (_checkingUpdate) return;
+    setState(() => _checkingUpdate = true);
+    try {
+      final result = await AppUpdateChecker().checkLatestRelease();
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(
+            result.hasUpdate
+                ? 'Có phiên bản mới v${result.latestVersion}'
+                : 'Đang dùng bản mới nhất (v${result.currentVersion})',
+          ),
+          content: SelectableText(
+            result.hasUpdate
+                ? '${result.releaseName}\n\nLink tải GitHub Releases:\n${result.releaseUrl}'
+                : 'Phiên bản hiện tại v${result.currentVersion} đã là bản mới nhất trên GitHub Releases.',
+          ),
+          actions: [
+            if (result.hasUpdate)
+              TextButton(
+                onPressed: () {
+                  Clipboard.setData(ClipboardData(text: result.releaseUrl));
+                  Navigator.pop(ctx);
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Đã sao chép link GitHub Releases.'),
+                    ),
+                  );
+                },
+                child: const Text('Sao chép link'),
+              ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Đóng'),
+            ),
+          ],
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Không kiểm tra được cập nhật: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _checkingUpdate = false);
     }
   }
 
@@ -194,6 +248,22 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             ),
             trailing: const Icon(Icons.chevron_right),
             onTap: () => context.push('/settings/backup'),
+          ),
+          const Divider(height: 1),
+          ListTile(
+            leading: const Icon(Icons.system_update_outlined),
+            title: const Text('Kiểm tra cập nhật ứng dụng (v$kAppVersion)'),
+            subtitle: const Text(
+              'Đối chiếu bản phát hành mới nhất trên GitHub Releases',
+            ),
+            trailing: _checkingUpdate
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.chevron_right),
+            onTap: _checkingUpdate ? null : _checkAppUpdate,
           ),
           const Divider(height: 1),
           const ListTile(
