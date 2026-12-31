@@ -13,6 +13,9 @@
     - **Đổi nguồn truyện (giữ nguyên tiến độ đọc, bookmark, chuông, Glossary & Replace Rules)** trong `BookRepository.bindPendingBook` + `BookDetailScreen`.
     - **Bộ lọc nâng cao dạng Bottom Sheet** (`BookFilterSheet`: Trạng thái, Thể loại, Ngôn ngữ nguồn, Sắp xếp) trên cả `SearchScreen` & `ExploreScreen`.
     - **Hướng dẫn tắt tối ưu pin Android (MIUI / HyperOS / ColorOS / FuntouchOS / One UI)** trên `DownloadQueueScreen`.
+  - **16.4 AI Auto-Parser & Kiểm thử hồi quy UI Windows EXE (`0.3.0`):**
+    - `AiAutoParser` (`lib/core/source/ai_auto_parser.dart` + `test/core/source/ai_auto_parser_test.dart`): tiền kiểm SPA/JS rỗng (0 token, P1-4), Readability Heuristic (0 token), rút gọn DOM skeleton + tối đa 2 vòng AI tự sửa có chạy thử trên HTML thật & xác thực `SourceRuleValidator`, tích hợp UI tạo nguồn tự động trên `SourceManagerScreen`.
+    - Chạy thực tế Windows EXE `0.3.0` (`build_artifacts/v030_final/windows_app/open_novel_ai.exe`, `114.3 MB` RAM, kiểm tra 4 tab qua ảnh chụp thật → `docs/WINDOWS_UI_AUDIT_0_3_0.md`); vá bố cục desktop (`ConstrainedBox` cho empty state `LibraryScreen`, `ExploreScreen`, `SourceManagerScreen`) và nhận diện `vietphraseOffline` trong `hasAi` của `LibraryScreen`.
 
 ## [Đang làm]
 - Giữ toàn bộ code mới gọn sạch trên nhánh cục bộ `feat/phase-16-offline-epub-search` (chưa merge `main`, chưa push CI, chưa gọi ADB) chờ người dùng báo khi sẵn sàng test trên điện thoại.

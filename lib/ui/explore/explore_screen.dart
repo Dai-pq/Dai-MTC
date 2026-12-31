@@ -72,30 +72,33 @@ class ExploreScreen extends ConsumerWidget {
         data: (sources) {
           if (sources.isEmpty) {
             return Center(
-              child: Padding(
-                padding: const EdgeInsets.all(24),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(Icons.explore_outlined, size: 56),
-                    const SizedBox(height: 12),
-                    const Text(
-                      'Chưa có nguồn truyện nào được bật',
-                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-                    ),
-                    const SizedBox(height: 8),
-                    const Text(
-                      'Thêm kho nguồn JSON để xem danh sách Đề cử và Mới cập nhật. '
-                      'Màn Khám Phá chỉ tải metadata (0 token AI khi mở app).',
-                      textAlign: TextAlign.center,
-                    ),
-                    const SizedBox(height: 16),
-                    FilledButton.icon(
-                      onPressed: () => context.push('/settings/sources'),
-                      icon: const Icon(Icons.add),
-                      label: const Text('Thêm kho nguồn (JSON)'),
-                    ),
-                  ],
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 520),
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.explore_outlined, size: 56),
+                      const SizedBox(height: 12),
+                      const Text(
+                        'Chưa có nguồn truyện nào được bật',
+                        style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                      ),
+                      const SizedBox(height: 8),
+                      const Text(
+                        'Thêm kho nguồn JSON để xem danh sách Đề cử và Mới cập nhật. '
+                        'Màn Khám Phá chỉ tải metadata (0 token AI khi mở app).',
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: 16),
+                      FilledButton.icon(
+                        onPressed: () => context.push('/settings/sources'),
+                        icon: const Icon(Icons.add),
+                        label: const Text('Thêm kho nguồn (JSON)'),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             );
