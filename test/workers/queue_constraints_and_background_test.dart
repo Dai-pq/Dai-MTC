@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:open_novel_ai/core/storage/app_database.dart';
+import 'package:open_novel_ai/core/storage/book_repository.dart';
 import 'package:open_novel_ai/workers/download_queue_worker.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -11,12 +12,37 @@ class _DynamicConstraintChecker implements QueueConstraintChecker {
   Future<QueueEnvironmentState> check() async => state;
 }
 
+Future<void> _seedBookAndChapters(AppDatabase db, List<String> chapterIds) async {
+  final repo = BookRepository(db.db);
+  await repo.upsertBook(
+    const BookRecord(
+      id: 'b_queue',
+      bookIdentityKey: 'book_queue',
+      title: 'Truyện Hàng Đợi',
+    ),
+  );
+  await repo.upsertChapters(
+    'b_queue',
+    [
+      for (var i = 0; i < chapterIds.length; i++)
+        ChapterRecord(
+          id: chapterIds[i],
+          bookId: 'b_queue',
+          idx: i + 1,
+          title: 'Chương ${i + 1}',
+          url: 'https://queue.invalid/${chapterIds[i]}',
+        ),
+    ],
+  );
+}
+
 void main() {
   setUpAll(() => sqfliteFfiInit());
 
   test('DownloadQueueWorker stops cleanly with constraintsNotMet when wifiOnly is violated', () async {
     final db = await AppDatabase.openInMemory();
     addTearDown(db.close);
+    await _seedBookAndChapters(db, const ['ch_1', 'ch_2']);
 
     final checker = _DynamicConstraintChecker(
       const QueueEnvironmentState(isUnmeteredWifi: false, isCharging: true),
@@ -56,6 +82,7 @@ void main() {
   test('DownloadQueueWorker checkpoints mid-run when chargingOnly drops after chapter 1', () async {
     final db = await AppDatabase.openInMemory();
     addTearDown(db.close);
+    await _seedBookAndChapters(db, const ['ch_1', 'ch_2', 'ch_3']);
 
     final checker = _DynamicConstraintChecker(
       const QueueEnvironmentState(isUnmeteredWifi: true, isCharging: true),

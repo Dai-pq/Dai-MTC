@@ -22,7 +22,7 @@ void main() {
     final terms = List.generate(
       3200,
       (i) => TranslationTerm(
-        src: '宗门秘境$i',
+        src: '宗门秘境${i.toString().padLeft(4, '0')}',
         vi: 'Tông Môn Bí Cảnh $i',
         type: 'location',
       ),
@@ -31,14 +31,14 @@ void main() {
     for (var i = 0; i < 40; i++) {
       chapter.write('少年踏入云雾缭绕的山谷，探寻远古遗迹中的灵石与功法。');
     }
-    chapter.write('传说中的宗门秘境42与宗门秘境3199在此现世。');
+    chapter.write('传说中的宗门秘境0042与宗门秘境3199在此现世。');
 
     final sw = Stopwatch()..start();
     final matcher = GlossaryAhoCorasickMatcher(terms);
     final found = matcher.findMatches(chapter.toString());
     sw.stop();
 
-    expect(found.map((t) => t.src).toList(), ['宗门秘境42', '宗门秘境3199']);
+    expect(found.map((t) => t.src).toList(), ['宗门秘境0042', '宗门秘境3199']);
     expect(sw.elapsedMilliseconds, lessThan(500));
   });
 }
