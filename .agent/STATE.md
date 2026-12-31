@@ -11,7 +11,7 @@
   - `15.4`: Nhúng Microsoft Edge WebView2 (`webview_windows: ^0.4.0`, MIT) trong `CloudflareVerifyScreen` cho Windows, tự fallback mượt sang dán Cookie tay nếu thiếu WebView2 Runtime.
 
 ## [Đang làm]
-- Xác minh CI GitHub Actions toàn diện cho **tag `v0.2.0`** (GitHub Release) và **GĐ 15 (`15.1 → 15.4`)** (`Analyze & Unit Tests`, `Build Windows EXE` có `webview_windows` + E2E, `Build Android APK`).
+- **Release `v0.2.0` ĐÃ XUẤT BẢN (4/4 jobs PASS, run `52939084735`)** & **GĐ 15 (`v0.3.0`) CI ĐÃ XANH 100%** — Full build run `52941235435` (`3490d14`): `Analyze & Unit Tests` (`No issues found`, `99/99` tests PASS), `Build Windows EXE` (`webview_windows` + E2E PASS), `Build Android APK` (ký release cố định PASS). Chờ người dùng duyệt smoke test / gắn tag **`v0.3.0`** hoặc chuyển sang **GĐ 16**.
 
 ## [Tiếp theo]
 - Chốt xanh 100% CI GĐ 15 → báo cáo người dùng kết quả GitHub Release **`v0.2.0`** & kiểm chứng GĐ 15 (tùy chọn smoke test / gắn tag **`v0.3.0`** trước khi bước sang **GĐ 16**).
