@@ -292,7 +292,14 @@ class DownloadQueueWorker {
         limit: 1,
       );
       if (sessionRows.isEmpty) {
-        throw StateError('Queue session not found: $sessionId');
+        return QueueRunSummary(
+          sessionId: sessionId,
+          stopReason: QueueStopReason.paused,
+          completedInRun: 0,
+          failedInRun: 0,
+          totalCompletedInSession: 0,
+          totalUsedTokens: 0,
+        );
       }
 
       final session = sessionRows.first;
@@ -319,6 +326,17 @@ class DownloadQueueWorker {
       var stopReason = QueueStopReason.completed;
 
       while (true) {
+        final currentSession = await db.query(
+          'queue_sessions',
+          columns: ['id'],
+          where: 'id = ?',
+          whereArgs: [sessionId],
+          limit: 1,
+        );
+        if (currentSession.isEmpty) {
+          stopReason = QueueStopReason.paused;
+          break;
+        }
         if (_systemTimeoutRequested) {
           stopReason = QueueStopReason.systemTimeout;
           break;
@@ -363,8 +381,8 @@ class DownloadQueueWorker {
             'status': 'running',
             'updated_at': _clock().millisecondsSinceEpoch,
           },
-          where: "id = ? AND status = 'pending'",
-          whereArgs: [item.id],
+          where: "id = ? AND session_id = ? AND status = 'pending'",
+          whereArgs: [item.id, sessionId],
         );
         if (claimed != 1) continue;
 
@@ -402,9 +420,8 @@ class DownloadQueueWorker {
         }
 
         if (outcome.succeeded) {
-          completedInRun++;
           final ts = _clock().millisecondsSinceEpoch;
-          await db.transaction((txn) async {
+          final sessionExists = await db.transaction((txn) async {
             await txn.update(
               'download_queue',
               {
@@ -428,8 +445,15 @@ class DownloadQueueWorker {
               where: 'id = ?',
               whereArgs: [sessionId],
             );
+            if (rows.isEmpty) return false;
             usedTokens = rows.first['used_tokens'] as int;
+            return true;
           });
+          if (!sessionExists) {
+            stopReason = QueueStopReason.paused;
+            break;
+          }
+          completedInRun++;
           totalCompleted = await _countByStatus(sessionId, 'done');
         } else {
           failedInRun++;

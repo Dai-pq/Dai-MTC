@@ -58,6 +58,76 @@ void main() {
     await appDb.close();
   });
 
+  test('stops safely if the session was deleted before starting', () async {
+    final wakelock = _SpyWakelock();
+    var calls = 0;
+    final worker = DownloadQueueWorker(
+      db: appDb.db,
+      wakelock: wakelock,
+      executor: (_) async {
+        calls++;
+        return const QueueStepResult();
+      },
+    );
+    final sessionId = await worker.createSession(id: 'qs_deleted');
+    await repo.deleteQueueSession(sessionId);
+
+    final summary = await worker.runSession(sessionId);
+
+    expect(summary.stopReason, QueueStopReason.paused);
+    expect(summary.completedInRun, 0);
+    expect(summary.failedInRun, 0);
+    expect(summary.totalUsedTokens, 0);
+    expect(calls, 0);
+    expect(wakelock.acquireCount, 1);
+    expect(wakelock.releaseCount, 1);
+  });
+
+  for (final fail in [false, true]) {
+    test('stops when the session is deleted during item 1, fail=$fail',
+        () async {
+      final chapterIds = await seedChapters(2);
+      final processed = <String>[];
+      final wakelock = _SpyWakelock();
+      final worker = DownloadQueueWorker(
+        db: appDb.db,
+        wakelock: wakelock,
+        executor: (item) async {
+          processed.add(item.chapterId);
+          // Simulate deletion while the first in-flight executor is awaiting I/O.
+          await appDb.db.delete(
+            'queue_sessions',
+            where: 'id = ?',
+            whereArgs: [item.sessionId],
+          );
+          if (fail) throw StateError('executor failed after deletion');
+          return const QueueStepResult(tokensUsed: 100);
+        },
+      );
+      final sessionId = await worker.createSession(id: 'qs_deleted_in_flight');
+      await worker.enqueueChapters(
+        sessionId: sessionId,
+        chapterIds: chapterIds,
+      );
+
+      final summary = await worker.runSession(sessionId);
+
+      expect(summary.stopReason, QueueStopReason.paused);
+      expect(summary.totalUsedTokens, 0);
+      expect(processed, [chapterIds.first]);
+      expect(await appDb.db.query('queue_sessions'), isEmpty);
+      final secondItem = (await appDb.db.query(
+        'download_queue',
+        where: 'chapter_id = ?',
+        whereArgs: [chapterIds.last],
+      )).single;
+      expect(secondItem['status'], 'pending');
+      expect(secondItem['attempts'], 0);
+      expect(wakelock.acquireCount, 1);
+      expect(wakelock.releaseCount, 1);
+    });
+  }
+
   test('two file connections claim each chapter once without SQLITE_BUSY',
       () async {
     final directory = Directory.systemTemp.createTempSync('queue_claim_');

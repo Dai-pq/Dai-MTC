@@ -38,6 +38,25 @@ class _DownloadQueueScreenState extends ConsumerState<DownloadQueueScreen> {
     return !freshRunning;
   }
 
+  Future<void> _deleteSession(String sessionId) async {
+    final repo = ref.read(bookRepositoryProvider);
+    final freshRunning = await DownloadQueueWorker.hasFreshRunningItems(
+      repo.db,
+      sessionId: sessionId,
+    );
+    if (!mounted) return;
+    if (_runningSessionId == sessionId || freshRunning) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Hãy tạm dừng phiên trước khi xóa.'),
+        ),
+      );
+      return;
+    }
+    await repo.deleteQueueSession(sessionId);
+    await _load();
+  }
+
   Future<void> _runSession(String sessionId, {bool resume = false}) async {
     if (_runningSessionId != null || _schedulingBackground) return;
     setState(() => _runningSessionId = sessionId);
@@ -362,12 +381,9 @@ class _DownloadQueueScreenState extends ConsumerState<DownloadQueueScreen> {
                                 IconButton(
                                   tooltip: 'Xóa phiên',
                                   icon: const Icon(Icons.delete_outline),
-                                  onPressed: () async {
-                                    await ref
-                                        .read(bookRepositoryProvider)
-                                        .deleteQueueSession(s.id);
-                                    await _load();
-                                  },
+                                  onPressed: _runningSessionId == s.id
+                                      ? null
+                                      : () => _deleteSession(s.id),
                                 ),
                               ],
                             ),

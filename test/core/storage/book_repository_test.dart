@@ -17,6 +17,149 @@ void main() {
     await appDb.close();
   });
 
+  group('CON-04 deleted content and reading lifecycle', () {
+    const result = TranslationResult(
+      translatedTitle: 'Sample title',
+      paragraphs: ['Sample translation.'],
+      newTerms: [TranslationTerm(src: '术语', vi: 'Thuật ngữ', type: 'term')],
+      summary: '',
+      model: 'test',
+      tokensIn: 10,
+      tokensOut: 20,
+    );
+
+    setUp(() async {
+      await repo.upsertBook(
+        const BookRecord(
+          id: 'book1',
+          bookIdentityKey: 'sample',
+          title: 'Sample',
+          inHistory: true,
+        ),
+      );
+      await repo.upsertChapters('book1', const [
+        ChapterRecord(
+          id: 'chapter1',
+          bookId: 'book1',
+          idx: 1,
+          title: 'Sample chapter',
+          url: '/sample/1',
+        ),
+      ]);
+    });
+
+    for (final table in ['chapters', 'books']) {
+      test('ignores late raw content and translation after deleting $table',
+          () async {
+        await appDb.db.delete(table);
+
+        await repo.saveChapterRaw(
+          chapterId: 'chapter1',
+          rawText: 'Sample original.',
+          rawHash: 'sample_hash',
+        );
+        await repo.saveTranslation(
+          bookId: 'book1',
+          chapterId: 'chapter1',
+          result: result,
+        );
+
+        expect(await appDb.db.query('chapter_raw'), isEmpty);
+        expect(await appDb.db.query('translations'), isEmpty);
+        expect(await appDb.db.query('glossary_terms'), isEmpty);
+        expect(await appDb.db.query('chapters'), isEmpty);
+      });
+    }
+
+    test('ignores a translation whose chapter belongs to another book',
+        () async {
+      await repo.upsertBook(
+        const BookRecord(
+          id: 'book2',
+          bookIdentityKey: 'other',
+          title: 'Other book',
+        ),
+      );
+
+      await repo.saveTranslation(
+        bookId: 'book2',
+        chapterId: 'chapter1',
+        result: result,
+      );
+
+      expect(await appDb.db.query('translations'), isEmpty);
+      expect(await appDb.db.query('glossary_terms'), isEmpty);
+      expect((await appDb.db.query('chapters')).single['content_status'], 'empty');
+    });
+
+    test('saves final scroll without restoring a removed shelf entry', () async {
+      await repo.removeFromShelf('book1');
+
+      await repo.saveReadingProgress(
+        bookId: 'book1',
+        chapterId: 'chapter1',
+        chapterIdx: 1,
+        scrollPercent: 0.75,
+        scrollOffset: 240,
+        markInHistory: false,
+      );
+
+      final book = (await appDb.db.query('books')).single;
+      expect(book['in_history'], 0);
+      expect(book['last_read_chapter_idx'], 1);
+      expect(book['last_read_at'], isNotNull);
+      final progress = (await repo.getReadingProgress('book1'))!;
+      expect(progress.chapterId, 'chapter1');
+      expect(progress.scrollPercent, 0.75);
+      expect(progress.scrollOffset, 240);
+    });
+
+    test('marks history by default for existing callers', () async {
+      await repo.removeFromShelf('book1');
+
+      await repo.saveReadingProgress(
+        bookId: 'book1',
+        chapterId: 'chapter1',
+        chapterIdx: 1,
+        scrollPercent: 0.25,
+      );
+
+      expect((await repo.getBook('book1'))!.inHistory, isTrue);
+      expect((await repo.getReadingProgress('book1'))!.scrollPercent, 0.25);
+    });
+
+    test('ignores reading progress after deleting the book', () async {
+      await appDb.db.delete('books');
+
+      await repo.saveReadingProgress(
+        bookId: 'book1',
+        chapterId: 'chapter1',
+        chapterIdx: 1,
+        scrollPercent: 0.5,
+      );
+
+      expect(await appDb.db.query('reading_progress'), isEmpty);
+      expect(await appDb.db.query('books'), isEmpty);
+    });
+
+    test('saves scroll with a null chapter after deleting the chapter', () async {
+      await appDb.db.delete('chapters');
+
+      await repo.saveReadingProgress(
+        bookId: 'book1',
+        chapterId: 'chapter1',
+        chapterIdx: 1,
+        scrollPercent: 0.5,
+        markInHistory: false,
+      );
+
+      final progress = (await repo.getReadingProgress('book1'))!;
+      expect(progress.chapterId, isNull);
+      expect(progress.scrollPercent, 0.5);
+      expect((await repo.getBook('book1'))!.inHistory, isTrue);
+    });
+  });
+
   group('upsertBookPreservingState', () {
     setUp(() async {
       for (final sourceId in ['s1', 's2']) {

@@ -72,7 +72,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   @override
   void dispose() {
     _stopAutoScroll(updateState: false);
-    _persistCurrentScroll(force: true);
+    _persistCurrentScroll(force: true, markInHistory: false);
     _scrollController.dispose();
     _pageController?.dispose();
     super.dispose();
@@ -118,7 +118,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     }
   }
 
-  void _persistCurrentScroll({bool force = false}) {
+  void _persistCurrentScroll({bool force = false, bool markInHistory = true}) {
     final content = _content;
     final repo = _repo;
     if (content == null || repo == null || !_scrollController.hasClients) return;
@@ -131,6 +131,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     repo
         .saveReadingProgress(
           bookId: widget.bookId,
+          markInHistory: markInHistory,
           chapterId: content.chapter.id,
           chapterIdx: content.chapter.idx,
           scrollPercent: pct,

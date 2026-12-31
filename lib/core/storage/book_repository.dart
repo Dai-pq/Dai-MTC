@@ -509,21 +509,32 @@ class BookRepository {
     required String rawHash,
   }) async {
     final now = DateTime.now().millisecondsSinceEpoch;
-    await db.insert(
-      'chapter_raw',
-      {
-        'chapter_id': chapterId,
-        'raw_text': rawText,
-        'fetched_at': now,
-      },
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
-    await db.update(
-      'chapters',
-      {'raw_hash': rawHash, 'content_status': 'raw'},
-      where: 'id = ?',
-      whereArgs: [chapterId],
-    );
+    await db.transaction((txn) async {
+      final chapters = await txn.query(
+        'chapters',
+        columns: ['id'],
+        where: 'id = ?',
+        whereArgs: [chapterId],
+        limit: 1,
+      );
+      if (chapters.isEmpty) return;
+
+      await txn.insert(
+        'chapter_raw',
+        {
+          'chapter_id': chapterId,
+          'raw_text': rawText,
+          'fetched_at': now,
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+      await txn.update(
+        'chapters',
+        {'raw_hash': rawHash, 'content_status': 'raw'},
+        where: 'id = ?',
+        whereArgs: [chapterId],
+      );
+    });
   }
 
   Future<ChapterContentRecord?> getChapterContent(String chapterId) async {
@@ -654,29 +665,48 @@ class BookRepository {
     required int chapterIdx,
     required double scrollPercent,
     double scrollOffset = 0.0,
+    bool markInHistory = true,
   }) async {
     final now = DateTime.now().millisecondsSinceEpoch;
-    await db.insert(
-      'reading_progress',
-      {
-        'book_id': bookId,
-        'chapter_id': chapterId,
-        'scroll_percent': scrollPercent,
-        'scroll_offset': scrollOffset,
-        'updated_at': now,
-      },
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
-    await db.update(
-      'books',
-      {
-        'in_history': 1,
-        'last_read_chapter_idx': chapterIdx,
-        'last_read_at': now,
-      },
-      where: 'id = ?',
-      whereArgs: [bookId],
-    );
+    await db.transaction((txn) async {
+      final books = await txn.query(
+        'books',
+        columns: ['id'],
+        where: 'id = ?',
+        whereArgs: [bookId],
+        limit: 1,
+      );
+      if (books.isEmpty) return;
+
+      final chapters = await txn.query(
+        'chapters',
+        columns: ['id'],
+        where: 'id = ? AND book_id = ?',
+        whereArgs: [chapterId, bookId],
+        limit: 1,
+      );
+      await txn.insert(
+        'reading_progress',
+        {
+          'book_id': bookId,
+          'chapter_id': chapters.isEmpty ? null : chapterId,
+          'scroll_percent': scrollPercent,
+          'scroll_offset': scrollOffset,
+          'updated_at': now,
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+      await txn.update(
+        'books',
+        {
+          if (markInHistory) 'in_history': 1,
+          'last_read_chapter_idx': chapterIdx,
+          'last_read_at': now,
+        },
+        where: 'id = ?',
+        whereArgs: [bookId],
+      );
+    });
   }
 
   Future<List<ReplaceRule>> listReplaceRules({String? bookId}) async {
@@ -971,6 +1001,15 @@ class BookRepository {
   }) async {
     final now = DateTime.now().millisecondsSinceEpoch;
     await db.transaction((txn) async {
+      final chapters = await txn.query(
+        'chapters',
+        columns: ['id'],
+        where: 'id = ? AND book_id = ?',
+        whereArgs: [chapterId, bookId],
+        limit: 1,
+      );
+      if (chapters.isEmpty) return;
+
       await txn.insert(
         'translations',
         {

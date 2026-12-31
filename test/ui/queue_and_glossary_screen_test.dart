@@ -125,6 +125,72 @@ void main() {
     expect(find.text('Tiếp tục'), findsOneWidget);
   });
 
+  testWidgets('DownloadQueueScreen blocks deleting a fresh running session',
+      (tester) async {
+    await tester.runAsync(() async {
+      await repo.upsertBook(
+        const BookRecord(
+          id: 'b_running',
+          bookIdentityKey: 'running|author',
+          title: 'Sample queue book',
+        ),
+      );
+      await repo.upsertChapters('b_running', const [
+        ChapterRecord(
+          id: 'c_running',
+          bookId: 'b_running',
+          idx: 1,
+          title: 'Sample chapter',
+          url: '/sample/1',
+        ),
+      ]);
+      final worker = DownloadQueueWorker(
+        db: appDb.db,
+        executor: (_) async => const QueueStepResult(),
+      );
+      await worker.createSession(id: 'qs_running');
+      await worker.enqueueChapters(
+        sessionId: 'qs_running',
+        chapterIds: const ['c_running'],
+      );
+      await appDb.db.update(
+        'download_queue',
+        {
+          'status': 'running',
+          'updated_at': DateTime.now().millisecondsSinceEpoch,
+        },
+        where: 'session_id = ?',
+        whereArgs: ['qs_running'],
+      );
+    });
+
+    final router = createAppRouter(initialLocation: '/queue');
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          appDatabaseProvider.overrideWithValue(appDb),
+          secretStoreProvider.overrideWithValue(InMemorySecretStore()),
+        ],
+        child: MaterialApp.router(routerConfig: router),
+      ),
+    );
+    await _waitFor(tester, find.text('Phiên qs_running'));
+    expect(find.text('Đang chạy: 1'), findsOneWidget);
+
+    await tester.tap(find.byIcon(Icons.delete_outline));
+    await _waitFor(tester, find.text('Hãy tạm dừng phiên trước khi xóa.'));
+
+    expect(find.text('Hãy tạm dừng phiên trước khi xóa.'), findsOneWidget);
+    expect(find.text('Phiên qs_running'), findsOneWidget);
+    await tester.runAsync(() async {
+      expect(await appDb.db.query('queue_sessions'), hasLength(1));
+      final items = await appDb.db.query('download_queue');
+      expect(items.single['session_id'], 'qs_running');
+      expect(items.single['status'], 'running');
+    });
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('DownloadQueueScreen displays "Thử lại lỗi" button for failed items (BUG-FT-9)',
       (tester) async {
     await tester.runAsync(() async {
