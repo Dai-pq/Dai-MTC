@@ -189,19 +189,20 @@ class _CloudflareVerifyScreenState
     required String cookie,
     required String userAgent,
   }) async {
-    final headers = <String, String>{
-      'Cookie': cookie,
-      if (userAgent.isNotEmpty) 'User-Agent': userAgent,
-    };
+    await ref.read(secureSourceCookieStoreProvider).saveSessionCookie(
+          widget.sourceId,
+          cookie: cookie,
+          userAgent: userAgent,
+        );
     await ref
         .read(sourceRepoManagerProvider)
-        .updateSourceHeaders(widget.sourceId, headers);
+        .markRequiresWebviewCookieStrippingPlainCookies(widget.sourceId);
     ref.invalidate(allSourcesProvider);
     ref.invalidate(enabledSourcesProvider);
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
-        content: Text('Đã lưu phiên xác minh cho nguồn. Đang thử tải lại...'),
+        content: Text('Đã lưu phiên xác minh an toàn cho nguồn. Đang thử tải lại...'),
       ),
     );
     Navigator.of(context).pop(true);

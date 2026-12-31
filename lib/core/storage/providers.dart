@@ -11,6 +11,7 @@ import '../source/source_service.dart';
 import 'app_database.dart';
 import 'book_repository.dart';
 import 'secure_ai_key_store.dart';
+import 'secure_source_cookie_store.dart';
 
 /// Provider kho bí mật `flutter_secure_storage` (override bằng `InMemorySecretStore` trong test).
 final secretStoreProvider = Provider<SecretStore>((ref) {
@@ -19,6 +20,11 @@ final secretStoreProvider = Provider<SecretStore>((ref) {
 
 final secureAiKeyStoreProvider = Provider<SecureAiKeyStore>((ref) {
   return SecureAiKeyStore(ref.watch(secretStoreProvider));
+});
+
+final secureSourceCookieStoreProvider =
+    Provider<SecureSourceCookieStore>((ref) {
+  return SecureSourceCookieStore(ref.watch(secretStoreProvider));
 });
 
 final savedAiConfigProvider = FutureProvider<SavedAiConfig>((ref) async {
@@ -45,7 +51,10 @@ final sourceHttpClientProvider = Provider<SourceHttpClient>((ref) {
 });
 
 final sourceServiceProvider = Provider<SourceService>((ref) {
-  return SourceService(httpClient: ref.watch(sourceHttpClientProvider));
+  return SourceService(
+    httpClient: ref.watch(sourceHttpClientProvider),
+    cookieStore: ref.watch(secureSourceCookieStoreProvider),
+  );
 });
 
 final notificationDriverProvider = Provider<AppNotificationDriver>((ref) {

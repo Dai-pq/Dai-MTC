@@ -8,6 +8,7 @@ import '../parser/html_rule_parser.dart';
 import '../parser/source_http_client.dart';
 import '../parser/source_repo_manager.dart';
 import '../storage/book_repository.dart';
+import '../storage/secure_source_cookie_store.dart';
 import 'source_rule.dart';
 
 class SourceServiceException implements Exception {
@@ -71,16 +72,30 @@ class MultiSourceSearchResult {
 /// Search, Explore/Ranking, BookDetail + TOC pagination, Chapter multi-page fetching.
 /// Không hardcode tên miền nguồn; tôn trọng rate-limit và không tự vượt Cloudflare.
 class SourceService {
-  SourceService({SourceHttpClient? httpClient})
-      : _httpClient = httpClient ?? SourceHttpClient();
+  SourceService({
+    SourceHttpClient? httpClient,
+    SecureSourceCookieStore? cookieStore,
+  })  : _httpClient = httpClient ?? SourceHttpClient(),
+        _cookieStore = cookieStore;
 
   final SourceHttpClient _httpClient;
+  final SecureSourceCookieStore? _cookieStore;
 
-  SourceEndpointConfig _endpointOf(SourcePluginRecord source) {
+  Future<SourceEndpointConfig> _endpointOf(SourcePluginRecord source) async {
+    final mergedHeaders = <String, String>{...source.headers};
+    final store = _cookieStore;
+    if (store != null) {
+      try {
+        final secureHeaders = await store.loadSessionHeaders(source.id);
+        mergedHeaders.addAll(secureHeaders);
+      } catch (_) {
+        // Không làm gãy yêu cầu tải nếu secure storage không khả dụng trong test.
+      }
+    }
     return SourceEndpointConfig(
       baseUrl: source.baseUrl,
       mirrorUrls: source.mirrorUrls,
-      headers: source.headers,
+      headers: mergedHeaders,
       charset: source.charset,
       timeoutMs: source.timeoutMs,
     );
@@ -109,7 +124,8 @@ class SourceService {
     SourcePluginRecord source,
     String pathOrUrl,
   ) async {
-    final res = await _httpClient.fetch(_endpointOf(source), pathOrUrl);
+    final endpoint = await _endpointOf(source);
+    final res = await _httpClient.fetch(endpoint, pathOrUrl);
     if (res.isCloudflareBlocked) {
       throw CloudflareBlockedException(
         sourceId: source.id,

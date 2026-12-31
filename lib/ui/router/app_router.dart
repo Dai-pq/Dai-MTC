@@ -11,6 +11,7 @@ import '../reader/reader_screen.dart';
 import '../reader/replace_rules_screen.dart';
 import '../search/search_screen.dart';
 import '../settings/ai_onboarding_screen.dart';
+import '../settings/backup_restore_screen.dart';
 import '../settings/cloudflare_verify_screen.dart';
 import '../settings/download_queue_screen.dart';
 import '../settings/glossary_screen.dart';
@@ -112,6 +113,10 @@ GoRouter createAppRouter({String initialLocation = '/library'}) {
                   GoRoute(
                     path: 'sources',
                     builder: (context, state) => const SourceManagerScreen(),
+                  ),
+                  GoRoute(
+                    path: 'backup',
+                    builder: (context, state) => const BackupRestoreScreen(),
                   ),
                 ],
               ),

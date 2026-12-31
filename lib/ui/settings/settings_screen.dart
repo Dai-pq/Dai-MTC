@@ -186,6 +186,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             onTap: () => context.push('/library/import'),
           ),
           const Divider(height: 1),
+          ListTile(
+            leading: const Icon(Icons.backup_outlined),
+            title: const Text('Sao lưu & Khôi phục dữ liệu (JSON)'),
+            subtitle: const Text(
+              'Xuất/nhập Tủ Truyện, Glossary, Replace Rules (không chứa API Key & Cookie)',
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => context.push('/settings/backup'),
+          ),
+          const Divider(height: 1),
           const ListTile(
             leading: Icon(Icons.gavel_outlined),
             title: Text('Giấy phép mã nguồn mở: GNU GPL-3.0'),

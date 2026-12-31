@@ -4,6 +4,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:open_novel_ai/core/parser/source_repo_manager.dart';
 import 'package:open_novel_ai/core/storage/app_database.dart';
 import 'package:open_novel_ai/core/storage/providers.dart';
+import 'package:open_novel_ai/core/storage/secure_ai_key_store.dart';
+import 'package:open_novel_ai/core/storage/secure_source_cookie_store.dart';
 import 'package:open_novel_ai/ui/settings/cloudflare_verify_screen.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -69,10 +71,14 @@ void main() {
         ''');
       });
 
+      final secretStore = InMemorySecretStore();
       bool? popResult;
       await tester.pumpWidget(
         ProviderScope(
-          overrides: [appDatabaseProvider.overrideWithValue(db)],
+          overrides: [
+            appDatabaseProvider.overrideWithValue(db),
+            secretStoreProvider.overrideWithValue(secretStore),
+          ],
           child: MaterialApp(
             home: Builder(
               builder: (context) => Scaffold(
@@ -110,10 +116,16 @@ void main() {
 
       expect(popResult, isTrue);
       SourcePluginRecord? updated;
+      Map<String, String>? secureHeaders;
       await tester.runAsync(() async {
         updated = await manager.getSourceById('src_cf_ui');
+        secureHeaders = await SecureSourceCookieStore(secretStore)
+            .loadSessionHeaders('src_cf_ui');
       });
-      expect(updated?.headers['Cookie'], 'cf_clearance=manual_session_ok');
+      // Cookie phải nằm trong SecureSourceCookieStore, KHÔNG lưu plain-text trong SQLite (GĐ 14.4).
+      expect(secureHeaders?['Cookie'], 'cf_clearance=manual_session_ok');
+      expect(updated?.requiresWebviewCookie, isTrue);
+      expect(updated?.headers.containsKey('Cookie'), isFalse);
 
       // Xóa cây widget & xả timer SnackBar trước khi đóng DB.
       await tester.pumpWidget(const SizedBox.shrink());

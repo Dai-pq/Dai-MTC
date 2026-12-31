@@ -435,6 +435,32 @@ class SourceRepoManager {
     );
   }
 
+  /// Đánh dấu nguồn cần cookie xác minh Cloudflare và xóa mọi `Cookie` plain-text cũ khỏi
+  /// `sources.headers_json` (Cookie thật được lưu mã hóa trong `SecureSourceCookieStore`, GĐ 14.4).
+  Future<void> markRequiresWebviewCookieStrippingPlainCookies(
+    String sourceId,
+  ) async {
+    final existing = await getSourceById(sourceId);
+    if (existing == null) {
+      throw StateError('Không tìm thấy nguồn $sourceId.');
+    }
+    final sanitized = <String, String>{};
+    for (final entry in existing.headers.entries) {
+      if (entry.key.toLowerCase() != 'cookie') {
+        sanitized[entry.key] = entry.value;
+      }
+    }
+    await db.update(
+      'sources',
+      {
+        'headers_json': jsonEncode(sanitized),
+        'requires_webview_cookie': 1,
+      },
+      where: 'id = ?',
+      whereArgs: [sourceId],
+    );
+  }
+
   Future<void> deleteSource(String sourceId) async {
     await db.delete('sources', where: 'id = ?', whereArgs: [sourceId]);
   }
