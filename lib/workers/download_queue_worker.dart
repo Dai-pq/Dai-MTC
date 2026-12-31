@@ -153,11 +153,14 @@ typedef QueueDelayFn = Future<void> Function(Duration duration);
 
 /// Worker hàng đợi treo máy tải & dịch nền (P0-5):
 /// - Lưu checkpoint SQLite sau từng chương (`download_queue`, `queue_sessions`).
-/// - Tự khôi phục các mục `running` bị gián đoạn khi khởi chạy lại.
+/// - Khôi phục `running` quá hạn, giữ heartbeat cho các mục đang xử lý.
 /// - Chặn ngân sách `max_chapters` và `max_tokens`.
 /// - Retry với exponential backoff cho HTTP 429 và lỗi mạng tạm thời.
 /// - Hỗ trợ `onSystemTimeout()` cho giới hạn 6h/24h `onTimeout` của Android 15.
 class DownloadQueueWorker {
+  static const Duration defaultStaleRunningThreshold = Duration(seconds: 120);
+  static const Duration defaultHeartbeatInterval = Duration(seconds: 30);
+
   DownloadQueueWorker({
     required this.db,
     required this.executor,
@@ -165,8 +168,12 @@ class DownloadQueueWorker {
     this.constraintChecker = const AlwaysAllowConstraintChecker(),
     this.maxAttempts = 3,
     this.baseBackoff = const Duration(seconds: 2),
+    this.staleRunningThreshold = defaultStaleRunningThreshold,
+    this.heartbeatInterval = defaultHeartbeatInterval,
+    DateTime Function()? clock,
     QueueDelayFn? delayFn,
-  }) : _delay = delayFn ?? Future<void>.delayed;
+  }) : _clock = clock ?? DateTime.now,
+        _delay = delayFn ?? Future<void>.delayed;
 
   final Database db;
   final QueueChapterExecutor executor;
@@ -174,10 +181,33 @@ class DownloadQueueWorker {
   final QueueConstraintChecker constraintChecker;
   final int maxAttempts;
   final Duration baseBackoff;
+  final Duration staleRunningThreshold;
+  final Duration heartbeatInterval;
+  final DateTime Function() _clock;
   final QueueDelayFn _delay;
 
   bool _pauseRequested = false;
   bool _systemTimeoutRequested = false;
+
+  static Future<bool> hasFreshRunningItems(
+    Database db, {
+    String? sessionId,
+    Duration staleThreshold = defaultStaleRunningThreshold,
+    DateTime Function()? clock,
+  }) async {
+    final cutoff = (clock ?? DateTime.now)().millisecondsSinceEpoch -
+        staleThreshold.inMilliseconds;
+    final rows = await db.query(
+      'download_queue',
+      columns: ['id'],
+      where: sessionId == null
+          ? "status = 'running' AND updated_at > ?"
+          : "status = 'running' AND updated_at > ? AND session_id = ?",
+      whereArgs: [cutoff, if (sessionId != null) sessionId],
+      limit: 1,
+    );
+    return rows.isNotEmpty;
+  }
 
   void requestPause() {
     _pauseRequested = true;
@@ -200,7 +230,7 @@ class DownloadQueueWorker {
     bool wifiOnly = true,
     bool chargingOnly = false,
   }) async {
-    final now = DateTime.now().millisecondsSinceEpoch;
+    final now = _clock().millisecondsSinceEpoch;
     final sessionId = id ?? 'qs_$now';
     await db.insert('queue_sessions', {
       'id': sessionId,
@@ -219,7 +249,7 @@ class DownloadQueueWorker {
     required List<String> chapterIds,
     String action = 'fetch',
   }) async {
-    final now = DateTime.now().millisecondsSinceEpoch;
+    final now = _clock().millisecondsSinceEpoch;
     final batch = db.batch();
     for (var i = 0; i < chapterIds.length; i++) {
       final padded = i.toString().padLeft(6, '0');
@@ -272,13 +302,15 @@ class DownloadQueueWorker {
       final chargingOnly = ((session['charging_only'] as int?) ?? 0) == 1;
       var usedTokens = (session['used_tokens'] as int?) ?? 0;
 
-      // Khôi phục checkpoint: mọi mục còn kẹt trạng thái `running` hoặc `paused` quay về `pending`.
-      final now = DateTime.now().millisecondsSinceEpoch;
+      // Chỉ thu hồi running đã hết hạn; worker khác có thể vẫn đang xử lý.
+      final now = _clock().millisecondsSinceEpoch;
+      final staleCutoff = now - staleRunningThreshold.inMilliseconds;
       await db.update(
         'download_queue',
         {'status': 'pending', 'updated_at': now},
-        where: "session_id = ? AND status IN ('running', 'paused')",
-        whereArgs: [sessionId],
+        where: "session_id = ? AND (status = 'paused' OR "
+            "(status = 'running' AND updated_at <= ?))",
+        whereArgs: [sessionId, staleCutoff],
       );
 
       var totalCompleted = await _countByStatus(sessionId, 'done');
@@ -325,6 +357,17 @@ class DownloadQueueWorker {
         }
 
         final item = QueueItem.fromRow(nextRows.first);
+        final claimed = await db.update(
+          'download_queue',
+          {
+            'status': 'running',
+            'updated_at': _clock().millisecondsSinceEpoch,
+          },
+          where: "id = ? AND status = 'pending'",
+          whereArgs: [item.id],
+        );
+        if (claimed != 1) continue;
+
         final pendingRemaining = await _countByStatus(sessionId, 'pending');
         onProgress?.call(
           QueueRunProgress(
@@ -339,17 +382,7 @@ class DownloadQueueWorker {
           ),
         );
 
-        await db.update(
-          'download_queue',
-          {
-            'status': 'running',
-            'updated_at': DateTime.now().millisecondsSinceEpoch,
-          },
-          where: 'id = ?',
-          whereArgs: [item.id],
-        );
-
-        final outcome = await _executeWithRetry(item);
+        final outcome = await _executeWithHeartbeat(item);
         if (outcome.interruptedByTimeout || outcome.interruptedByPause) {
           // Hoàn trả item về pending để lần sau resume không mất chương.
           await db.update(
@@ -357,7 +390,7 @@ class DownloadQueueWorker {
             {
               'status': 'pending',
               'attempts': outcome.attempts,
-              'updated_at': DateTime.now().millisecondsSinceEpoch,
+              'updated_at': _clock().millisecondsSinceEpoch,
             },
             where: 'id = ?',
             whereArgs: [item.id],
@@ -369,10 +402,8 @@ class DownloadQueueWorker {
         }
 
         if (outcome.succeeded) {
-          usedTokens += outcome.tokensUsed;
-          totalCompleted++;
           completedInRun++;
-          final ts = DateTime.now().millisecondsSinceEpoch;
+          final ts = _clock().millisecondsSinceEpoch;
           await db.transaction((txn) async {
             await txn.update(
               'download_queue',
@@ -385,13 +416,21 @@ class DownloadQueueWorker {
               where: 'id = ?',
               whereArgs: [item.id],
             );
-            await txn.update(
+            // Cộng nguyên tử để hai worker không ghi đè token của nhau.
+            await txn.rawUpdate(
+              'UPDATE queue_sessions SET used_tokens = used_tokens + ? '
+              'WHERE id = ?',
+              [outcome.tokensUsed, sessionId],
+            );
+            final rows = await txn.query(
               'queue_sessions',
-              {'used_tokens': usedTokens},
+              columns: ['used_tokens'],
               where: 'id = ?',
               whereArgs: [sessionId],
             );
+            usedTokens = rows.first['used_tokens'] as int;
           });
+          totalCompleted = await _countByStatus(sessionId, 'done');
         } else {
           failedInRun++;
           await db.update(
@@ -400,7 +439,7 @@ class DownloadQueueWorker {
               'status': 'failed',
               'attempts': outcome.attempts,
               'error': outcome.error,
-              'updated_at': DateTime.now().millisecondsSinceEpoch,
+              'updated_at': _clock().millisecondsSinceEpoch,
             },
             where: 'id = ?',
             whereArgs: [item.id],
@@ -418,6 +457,42 @@ class DownloadQueueWorker {
       );
     } finally {
       await wakelock.release();
+    }
+  }
+
+  Future<_AttemptOutcome> _executeWithHeartbeat(QueueItem item) async {
+    Timer? heartbeatTimer;
+    Future<void>? heartbeatUpdate;
+    try {
+      if (heartbeatInterval > Duration.zero) {
+        heartbeatTimer = Timer.periodic(heartbeatInterval, (_) {
+          if (heartbeatUpdate != null) return;
+          final update = _refreshHeartbeat(item.id).whenComplete(() {
+            heartbeatUpdate = null;
+          });
+          heartbeatUpdate = update;
+          unawaited(update);
+        });
+      }
+      return await _executeWithRetry(item);
+    } finally {
+      heartbeatTimer?.cancel();
+      // Chờ ghi đang chạy xong trước checkpoint cuối và trước khi đóng DB.
+      final update = heartbeatUpdate;
+      if (update != null) await update;
+    }
+  }
+
+  Future<void> _refreshHeartbeat(String itemId) async {
+    try {
+      await db.update(
+        'download_queue',
+        {'updated_at': _clock().millisecondsSinceEpoch},
+        where: "id = ? AND status = 'running'",
+        whereArgs: [itemId],
+      );
+    } catch (_) {
+      // Lỗi heartbeat tạm thời không được làm hỏng kết quả executor.
     }
   }
 

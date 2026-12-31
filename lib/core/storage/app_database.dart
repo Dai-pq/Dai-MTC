@@ -27,9 +27,7 @@ class AppDatabase {
       p.join(dir, 'open_novel_ai.db'),
       version: schemaVersion,
       singleInstance: singleInstance,
-      onConfigure: (db) async {
-        await db.execute('PRAGMA foreign_keys = ON;');
-      },
+      onConfigure: (db) => _configureDatabase(db, enableWal: true),
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -43,9 +41,7 @@ class AppDatabase {
       inMemoryDatabasePath,
       options: OpenDatabaseOptions(
         version: schemaVersion,
-        onConfigure: (db) async {
-          await db.execute('PRAGMA foreign_keys = ON;');
-        },
+        onConfigure: (db) => _configureDatabase(db, enableWal: false),
         onCreate: _onCreate,
         onUpgrade: _onUpgrade,
       ),
@@ -64,14 +60,30 @@ class AppDatabase {
       options: OpenDatabaseOptions(
         version: schemaVersion,
         singleInstance: singleInstance,
-        onConfigure: (db) async {
-          await db.execute('PRAGMA foreign_keys = ON;');
-        },
+        onConfigure: (db) => _configureDatabase(
+          db,
+          enableWal: path != inMemoryDatabasePath,
+        ),
         onCreate: _onCreate,
         onUpgrade: _onUpgrade,
       ),
     );
     return AppDatabase._(db);
+  }
+
+  static Future<void> _configureDatabase(
+    Database db, {
+    required bool enableWal,
+  }) async {
+    await db.execute('PRAGMA foreign_keys = ON;');
+    await db.rawQuery('PRAGMA busy_timeout = 5000;');
+    if (enableWal) {
+      try {
+        await db.rawQuery('PRAGMA journal_mode = WAL;');
+      } catch (_) {
+        // Some environments cannot enable WAL; keep the busy timeout in place.
+      }
+    }
   }
 
   static Future<void> _onUpgrade(

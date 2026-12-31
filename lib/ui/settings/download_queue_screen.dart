@@ -20,11 +20,33 @@ class _DownloadQueueScreenState extends ConsumerState<DownloadQueueScreen> {
   List<QueueSessionOverview> _sessions = const [];
   bool _loading = true;
   String? _runningSessionId;
+  bool _schedulingBackground = false;
 
-  Future<void> _runSession(String sessionId) async {
-    if (_runningSessionId != null) return;
+  Future<bool> _canStartSession(String sessionId) async {
+    final freshRunning = await DownloadQueueWorker.hasFreshRunningItems(
+      ref.read(bookRepositoryProvider).db,
+      sessionId: sessionId,
+    );
+    if (!mounted) return false;
+    if (freshRunning) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Phiên này đang được xử lý ở tiến trình nền khác.'),
+        ),
+      );
+    }
+    return !freshRunning;
+  }
+
+  Future<void> _runSession(String sessionId, {bool resume = false}) async {
+    if (_runningSessionId != null || _schedulingBackground) return;
     setState(() => _runningSessionId = sessionId);
     try {
+      if (!await _canStartSession(sessionId)) return;
+      if (resume) {
+        await ref.read(bookRepositoryProvider).resumeQueueSession(sessionId);
+        if (!mounted) return;
+      }
       final coordinator = ref.read(queueCoordinatorProvider);
       final summary = await coordinator.runSession(
         sessionId,
@@ -59,6 +81,38 @@ class _DownloadQueueScreenState extends ConsumerState<DownloadQueueScreen> {
       }
     } finally {
       if (mounted) setState(() => _runningSessionId = null);
+    }
+  }
+
+  Future<void> _scheduleBackgroundSession(QueueSessionOverview session) async {
+    if (_runningSessionId != null || _schedulingBackground) return;
+    setState(() => _schedulingBackground = true);
+    try {
+      if (!await _canStartSession(session.id)) return;
+      final ok =
+          await NewChapterBackgroundScheduler.scheduleBackgroundQueueSession(
+        sessionId: session.id,
+        wifiOnly: session.wifiOnly,
+        chargingOnly: session.chargingOnly,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            ok
+                ? 'Đã giao phiên cho WorkManager chạy nền (độc lập UI).'
+                : 'Không thể đăng ký chạy nền trên thiết bị này.',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Lỗi đăng ký chạy nền: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _schedulingBackground = false);
     }
   }
 
@@ -248,7 +302,8 @@ class _DownloadQueueScreenState extends ConsumerState<DownloadQueueScreen> {
                                 if (s.hasActiveOrPending &&
                                     _runningSessionId != s.id)
                                   FilledButton.tonalIcon(
-                                    onPressed: _runningSessionId == null
+                                    onPressed: _runningSessionId == null &&
+                                            !_schedulingBackground
                                         ? () => _runSession(s.id)
                                         : null,
                                     icon: const Icon(Icons.bolt, size: 18),
@@ -260,26 +315,10 @@ class _DownloadQueueScreenState extends ConsumerState<DownloadQueueScreen> {
                                         TargetPlatform.android &&
                                     _runningSessionId != s.id)
                                   OutlinedButton.icon(
-                                    onPressed: () async {
-                                      final ok =
-                                          await NewChapterBackgroundScheduler
-                                              .scheduleBackgroundQueueSession(
-                                        sessionId: s.id,
-                                        wifiOnly: s.wifiOnly,
-                                        chargingOnly: s.chargingOnly,
-                                      );
-                                      if (!context.mounted) return;
-                                      ScaffoldMessenger.of(context)
-                                          .showSnackBar(
-                                        SnackBar(
-                                          content: Text(
-                                            ok
-                                                ? 'Đã giao phiên cho WorkManager chạy nền (độc lập UI).'
-                                                : 'Không thể đăng ký chạy nền trên thiết bị này.',
-                                          ),
-                                        ),
-                                      );
-                                    },
+                                    onPressed: _runningSessionId == null &&
+                                            !_schedulingBackground
+                                        ? () => _scheduleBackgroundSession(s)
+                                        : null,
                                     icon: const Icon(
                                       Icons.schedule_send_outlined,
                                       size: 18,
@@ -304,16 +343,9 @@ class _DownloadQueueScreenState extends ConsumerState<DownloadQueueScreen> {
                                   ),
                                 if (s.hasPausedOrFailed)
                                   FilledButton.icon(
-                                    onPressed: _runningSessionId == null
-                                        ? () async {
-                                            await ref
-                                                .read(bookRepositoryProvider)
-                                                .resumeQueueSession(s.id);
-                                            await _load();
-                                            if (mounted) {
-                                              await _runSession(s.id);
-                                            }
-                                          }
+                                    onPressed: _runningSessionId == null &&
+                                            !_schedulingBackground
+                                        ? () => _runSession(s.id, resume: true)
                                         : null,
                                     icon: Icon(
                                       s.failedCount > 0 && s.pausedCount == 0

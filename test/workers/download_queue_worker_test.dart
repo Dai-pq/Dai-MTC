@@ -1,7 +1,11 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:open_novel_ai/core/storage/app_database.dart';
 import 'package:open_novel_ai/core/storage/book_repository.dart';
 import 'package:open_novel_ai/workers/download_queue_worker.dart';
+import 'package:path/path.dart' as p;
 
 class _SpyWakelock implements WakelockGuard {
   int acquireCount = 0;
@@ -53,6 +57,248 @@ void main() {
   tearDown(() async {
     await appDb.close();
   });
+
+  test('two file connections claim each chapter once without SQLITE_BUSY',
+      () async {
+    final directory = Directory.systemTemp.createTempSync('queue_claim_');
+    addTearDown(() async {
+      await directory.delete(recursive: true);
+    });
+    final path = p.join(directory.path, 'queue.db');
+    final firstDb = await AppDatabase.openAtPath(path, singleInstance: false);
+    addTearDown(firstDb.close);
+    final secondDb = await AppDatabase.openAtPath(path, singleInstance: false);
+    addTearDown(secondDb.close);
+    expect(identical(firstDb.db, secondDb.db), isFalse);
+
+    repo = BookRepository(firstDb.db);
+    final chapterIds = await seedChapters(4);
+    final calls = <String, int>{};
+    Future<QueueStepResult> execute(QueueItem item) async {
+      calls.update(item.chapterId, (count) => count + 1, ifAbsent: () => 1);
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      return const QueueStepResult(tokensUsed: 10);
+    }
+
+    final firstWorker = DownloadQueueWorker(db: firstDb.db, executor: execute);
+    final secondWorker = DownloadQueueWorker(db: secondDb.db, executor: execute);
+    final sessionId = await firstWorker.createSession(id: 'qs_parallel');
+    await firstWorker.enqueueChapters(
+      sessionId: sessionId,
+      chapterIds: chapterIds,
+      action: 'translate',
+    );
+
+    // Future.wait must complete without a database-is-locked exception.
+    final summaries = await Future.wait([
+      firstWorker.runSession(sessionId),
+      secondWorker.runSession(sessionId),
+    ]);
+    expect(
+      summaries.every((s) => s.stopReason == QueueStopReason.completed),
+      isTrue,
+    );
+    expect(summaries.fold<int>(0, (sum, s) => sum + s.completedInRun), 4);
+    expect(summaries.fold<int>(0, (sum, s) => sum + s.failedInRun), 0);
+    expect(calls, {for (final id in chapterIds) id: 1});
+    final items = await firstWorker.listSessionItems(sessionId);
+    expect(items.every((item) => item.status == 'done'), isTrue);
+    expect(items.every((item) => item.error == null), isTrue);
+    final sessions = await firstDb.db.query('queue_sessions');
+    expect(sessions.single['used_tokens'], 40);
+  });
+
+  test('does not reclaim fresh running items from another worker', () async {
+    final chapterIds = await seedChapters(1);
+    final now = DateTime.utc(2026);
+    const threshold = Duration(seconds: 5);
+    final freshTimestamp =
+        now.millisecondsSinceEpoch - threshold.inMilliseconds + 1;
+    var calls = 0;
+    final worker = DownloadQueueWorker(
+      db: appDb.db,
+      clock: () => now,
+      staleRunningThreshold: threshold,
+      executor: (_) async {
+        calls++;
+        return const QueueStepResult();
+      },
+    );
+    final sessionId = await worker.createSession(id: 'qs_fresh');
+    await worker.enqueueChapters(sessionId: sessionId, chapterIds: chapterIds);
+    await appDb.db.update('download_queue', {
+      'status': 'running',
+      'updated_at': freshTimestamp,
+    });
+
+    final summary = await worker.runSession(sessionId);
+    expect(summary.stopReason, QueueStopReason.completed);
+    expect(summary.completedInRun, 0);
+    expect(calls, 0);
+    final items = await appDb.db.query('download_queue');
+    expect(items.single['status'], 'running');
+    expect(items.single['updated_at'], freshTimestamp);
+    expect(
+      await DownloadQueueWorker.hasFreshRunningItems(
+        appDb.db,
+        sessionId: sessionId,
+        staleThreshold: threshold,
+        clock: () => now,
+      ),
+      isTrue,
+    );
+    expect(
+      await DownloadQueueWorker.hasFreshRunningItems(
+        appDb.db,
+        staleThreshold: threshold,
+        clock: () => now,
+      ),
+      isTrue,
+    );
+    expect(
+      await DownloadQueueWorker.hasFreshRunningItems(
+        appDb.db,
+        sessionId: 'another_session',
+        staleThreshold: threshold,
+        clock: () => now,
+      ),
+      isFalse,
+    );
+  });
+
+  for (final ageOffset in [0, 1]) {
+    test('reclaims running items at stale cutoff minus ${ageOffset}ms', () async {
+      final chapterIds = await seedChapters(1);
+      final now = DateTime.utc(2026);
+      final cutoff = now.millisecondsSinceEpoch -
+          DownloadQueueWorker.defaultStaleRunningThreshold.inMilliseconds;
+      final processed = <String>[];
+      final worker = DownloadQueueWorker(
+        db: appDb.db,
+        clock: () => now,
+        executor: (item) async {
+          processed.add(item.chapterId);
+          return const QueueStepResult();
+        },
+      );
+      final sessionId = await worker.createSession(id: 'qs_stale');
+      await worker.enqueueChapters(sessionId: sessionId, chapterIds: chapterIds);
+      await appDb.db.update('download_queue', {
+        'status': 'running',
+        'updated_at': cutoff - ageOffset,
+      });
+      expect(
+        await DownloadQueueWorker.hasFreshRunningItems(
+          appDb.db,
+          clock: () => now,
+        ),
+        isFalse,
+      );
+
+      final summary = await worker.runSession(sessionId);
+      expect(summary.completedInRun, 1);
+      expect(processed, chapterIds);
+      final items = await worker.listSessionItems(sessionId);
+      expect(items.single.status, 'done');
+    });
+  }
+
+  test('recovers paused checkpoints even when their timestamp is fresh',
+      () async {
+    final chapterIds = await seedChapters(1);
+    final worker = DownloadQueueWorker(
+      db: appDb.db,
+      executor: (_) async => const QueueStepResult(),
+    );
+    final sessionId = await worker.createSession(id: 'qs_paused');
+    await worker.enqueueChapters(sessionId: sessionId, chapterIds: chapterIds);
+    await appDb.db.update('download_queue', {'status': 'paused'});
+
+    final summary = await worker.runSession(sessionId);
+    expect(summary.completedInRun, 1);
+    expect((await worker.listSessionItems(sessionId)).single.status, 'done');
+  });
+
+  for (final fail in [false, true]) {
+    test('heartbeat refreshes running item and stops after fail=$fail', () async {
+      final chapterIds = await seedChapters(1);
+      final entered = Completer<void>();
+      final release = Completer<void>();
+      final now = DateTime.utc(2026);
+      var clockCalls = 0;
+      final worker = DownloadQueueWorker(
+        db: appDb.db,
+        heartbeatInterval: const Duration(milliseconds: 40),
+        clock: () => now.add(Duration(milliseconds: clockCalls++)),
+        executor: (_) async {
+          entered.complete();
+          await release.future;
+          if (fail) throw StateError('executor failed');
+          return const QueueStepResult();
+        },
+      );
+      final sessionId = await worker.createSession(id: 'qs_heartbeat');
+      await worker.enqueueChapters(sessionId: sessionId, chapterIds: chapterIds);
+      Future<void> observeHeartbeat() async {
+        try {
+          await entered.future.timeout(const Duration(seconds: 2));
+          final claimedRows = await appDb.db.query('download_queue');
+          final claimedAt = claimedRows.single['updated_at'] as int;
+          await Future<void>.delayed(const Duration(milliseconds: 130));
+          var heartbeatRows = await appDb.db.query('download_queue');
+          final deadline = DateTime.now().add(const Duration(seconds: 2));
+          while ((heartbeatRows.single['updated_at'] as int) <= claimedAt &&
+              DateTime.now().isBefore(deadline)) {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+            heartbeatRows = await appDb.db.query('download_queue');
+          }
+          expect(heartbeatRows.single['status'], 'running');
+          expect(heartbeatRows.single['updated_at'], greaterThan(claimedAt));
+        } finally {
+          release.complete();
+        }
+      }
+
+      late QueueRunSummary summary;
+      await Future.wait<void>([
+        worker.runSession(sessionId).then((result) {
+          summary = result;
+        }),
+        observeHeartbeat(),
+      ]);
+      expect(summary.completedInRun, fail ? 0 : 1);
+      expect(summary.failedInRun, fail ? 1 : 0);
+      final finalRows = await appDb.db.query('download_queue');
+      expect(finalRows.single['status'], fail ? 'failed' : 'done');
+      final callsAtCompletion = clockCalls;
+      await Future<void>.delayed(const Duration(milliseconds: 130));
+      // Counting clock reads detects a leaked timer even with the status guard.
+      expect(clockCalls, callsAtCompletion);
+      expect(await appDb.db.query('download_queue'), finalRows);
+    });
+  }
+
+  for (final interval in [Duration.zero, const Duration(milliseconds: -1)]) {
+    test('does not start a heartbeat for interval $interval', () async {
+      final chapterIds = await seedChapters(1);
+      final now = DateTime.utc(2026);
+      var clockCalls = 0;
+      final worker = DownloadQueueWorker(
+        db: appDb.db,
+        heartbeatInterval: interval,
+        clock: () => now.add(Duration(milliseconds: clockCalls++)),
+        executor: (_) async {
+          final callsAtStart = clockCalls;
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+          expect(clockCalls, callsAtStart);
+          return const QueueStepResult();
+        },
+      );
+      final sessionId = await worker.createSession(id: 'qs_no_heartbeat');
+      await worker.enqueueChapters(sessionId: sessionId, chapterIds: chapterIds);
+      expect((await worker.runSession(sessionId)).completedInRun, 1);
+    });
+  }
 
   test('enforces max_chapters budget and releases wakelock', () async {
     final chapterIds = await seedChapters(5);
