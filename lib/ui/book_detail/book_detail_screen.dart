@@ -121,24 +121,24 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
       return;
     }
 
-    final aiConfig = await ref.read(secureAiKeyStoreProvider).loadActiveConfig();
-    if (!aiConfig.hasApiKey &&
-        TranslationEngineFactory.requiresApiKeyFor(aiConfig.providerKind)) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: const Text('Chưa thiết lập API Key AI để dịch giới thiệu.'),
-          action: SnackBarAction(
-            label: 'Thiết lập AI',
-            onPressed: () => context.push('/settings/ai-setup'),
-          ),
-        ),
-      );
-      return;
-    }
-
-    setState(() => _translatingIntro = true);
     try {
+      setState(() => _translatingIntro = true);
+      final aiConfig = await ref.read(secureAiKeyStoreProvider).loadActiveConfig();
+      if (!mounted) return;
+      if (!aiConfig.hasApiKey &&
+          TranslationEngineFactory.requiresApiKeyFor(aiConfig.providerKind)) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('Chưa thiết lập API Key AI để dịch giới thiệu.'),
+            action: SnackBarAction(
+              label: 'Thiết lập AI',
+              onPressed: () => context.push('/settings/ai-setup'),
+            ),
+          ),
+        );
+        return;
+      }
+
       final repo = ref.read(bookRepositoryProvider);
       final styleLevel = await repo.getTranslationStyleLevel();
       final engine = await TranslationEngineFactory.create(aiConfig);
@@ -192,27 +192,26 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
       return;
     }
 
-    final source = await ref
-        .read(sourceRepoManagerProvider)
-        .getSourceById(book.sourceId!);
-    if (source == null) {
-      if (showFeedback && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Không tìm thấy cấu hình nguồn "${book.sourceId}".'),
-          ),
-        );
-      }
-      return;
-    }
-
-    if (!mounted) return;
-    setState(() {
-      _syncingToc = true;
-      _syncError = null;
-    });
-
     try {
+      setState(() {
+        _syncingToc = true;
+        _syncError = null;
+      });
+      final source = await ref
+          .read(sourceRepoManagerProvider)
+          .getSourceById(book.sourceId!);
+      if (!mounted) return;
+      if (source == null) {
+        if (showFeedback) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Không tìm thấy cấu hình nguồn "${book.sourceId}".'),
+            ),
+          );
+        }
+        return;
+      }
+
       final repo = ref.read(bookRepositoryProvider);
       final service = ref.read(sourceServiceProvider);
       final fetched = await service.syncBookDetailAndToc(

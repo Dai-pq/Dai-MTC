@@ -323,64 +323,65 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       return;
     }
 
-    final repo = ref.read(bookRepositoryProvider);
-    final coordinator = ref.read(chapterTranslationCoordinatorProvider);
-    final runningInQueue = !coordinator.isInFlight(content.chapter.id) &&
-        await isChapterRunningInQueue(repo.db, content.chapter.id);
-    if (coordinator.isInFlight(content.chapter.id)) {
-      try {
-        // No await between checking and joining: the fallback cannot run.
-        await coordinator.runExclusive(
-          content.chapter.id,
-          () => throw StateError('Không còn bản dịch đang chạy để chờ.'),
-        );
-        if (mounted) await _loadChapter(content.chapter.id);
-      } catch (e) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(AiErrorFormatter.formatAiError(e).message)),
-          );
-        }
-      }
-      return;
-    }
-    if (runningInQueue) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Chương này đang được hàng đợi nền dịch. Vui lòng đợi hoàn tất.',
-          ),
-        ),
-      );
-      return;
-    }
-
-    final aiConfig = await ref.read(secureAiKeyStoreProvider).loadActiveConfig();
-    if (!aiConfig.hasApiKey &&
-        TranslationEngineFactory.requiresApiKeyFor(aiConfig.providerKind)) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: const Text('Chưa thiết lập API Key AI để dịch chương.'),
-          action: SnackBarAction(
-            label: 'Thiết lập AI',
-            onPressed: () => context.push('/settings/ai-setup'),
-          ),
-        ),
-      );
-      return;
-    }
-
-    setState(() {
-      _translating = true;
-      _streamingPreviewText = '';
-      _translationStatusText = null;
-      _translationWarnings = const [];
-      _showOriginal = false;
-      _bilingualMode = false;
-    });
     try {
+      setState(() => _translating = true);
+      final repo = ref.read(bookRepositoryProvider);
+      final coordinator = ref.read(chapterTranslationCoordinatorProvider);
+      final runningInQueue = !coordinator.isInFlight(content.chapter.id) &&
+          await isChapterRunningInQueue(repo.db, content.chapter.id);
+      if (coordinator.isInFlight(content.chapter.id)) {
+        try {
+          // No await between checking and joining: the fallback cannot run.
+          await coordinator.runExclusive(
+            content.chapter.id,
+            () => throw StateError('Không còn bản dịch đang chạy để chờ.'),
+          );
+          if (mounted) await _loadChapter(content.chapter.id);
+        } catch (e) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text(AiErrorFormatter.formatAiError(e).message)),
+            );
+          }
+        }
+        return;
+      }
+      if (runningInQueue) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Chương này đang được hàng đợi nền dịch. Vui lòng đợi hoàn tất.',
+            ),
+          ),
+        );
+        return;
+      }
+
+      if (!mounted) return;
+      final aiConfig = await ref.read(secureAiKeyStoreProvider).loadActiveConfig();
+      if (!mounted) return;
+      if (!aiConfig.hasApiKey &&
+          TranslationEngineFactory.requiresApiKeyFor(aiConfig.providerKind)) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('Chưa thiết lập API Key AI để dịch chương.'),
+            action: SnackBarAction(
+              label: 'Thiết lập AI',
+              onPressed: () => context.push('/settings/ai-setup'),
+            ),
+          ),
+        );
+        return;
+      }
+
+      setState(() {
+        _streamingPreviewText = '';
+        _translationStatusText = null;
+        _translationWarnings = const [];
+        _showOriginal = false;
+        _bilingualMode = false;
+      });
       _repo = repo;
       final result = await coordinator.runExclusive(
         content.chapter.id,
@@ -893,29 +894,30 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
         ],
       ),
     );
-    if (confirmed != true || !mounted) return;
+    if (confirmed != true) return;
+    if (_translating || !mounted) return;
 
-    final aiConfig = await ref.read(secureAiKeyStoreProvider).loadActiveConfig();
-    if (!aiConfig.hasApiKey &&
-        TranslationEngineFactory.requiresApiKeyFor(aiConfig.providerKind)) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: const Text('Chưa thiết lập API Key AI để dịch lại đoạn.'),
-          action: SnackBarAction(
-            label: 'Thiết lập AI',
-            onPressed: () => context.push('/settings/ai-setup'),
-          ),
-        ),
-      );
-      return;
-    }
-
-    setState(() {
-      _translating = true;
-      _translationStatusText = 'Đang dịch lại đoạn [${paragraphIndex + 1}]...';
-    });
     try {
+      setState(() {
+        _translating = true;
+        _translationStatusText = 'Đang dịch lại đoạn [${paragraphIndex + 1}]...';
+      });
+      final aiConfig = await ref.read(secureAiKeyStoreProvider).loadActiveConfig();
+      if (!mounted) return;
+      if (!aiConfig.hasApiKey &&
+          TranslationEngineFactory.requiresApiKeyFor(aiConfig.providerKind)) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('Chưa thiết lập API Key AI để dịch lại đoạn.'),
+            action: SnackBarAction(
+              label: 'Thiết lập AI',
+              onPressed: () => context.push('/settings/ai-setup'),
+            ),
+          ),
+        );
+        return;
+      }
+
       final repo = ref.read(bookRepositoryProvider);
       final book = await repo.getBook(widget.bookId);
       final glossary = await repo.listGlossaryTerms(widget.bookId);

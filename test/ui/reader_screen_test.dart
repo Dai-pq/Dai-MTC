@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -6,8 +7,22 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:open_novel_ai/core/storage/app_database.dart';
 import 'package:open_novel_ai/core/storage/book_repository.dart';
 import 'package:open_novel_ai/core/storage/providers.dart';
+import 'package:open_novel_ai/core/storage/secure_ai_key_store.dart';
+import 'package:open_novel_ai/ui/reader/reader_screen.dart';
 import 'package:open_novel_ai/ui/router/app_router.dart';
 import 'package:open_novel_ai/ui/theme/app_theme.dart';
+
+class _DelayedSecretStore extends InMemorySecretStore {
+  final pendingRead = Completer<void>();
+  final readCounts = <String, int>{};
+
+  @override
+  Future<String?> read(String key) async {
+    readCounts.update(key, (count) => count + 1, ifAbsent: () => 1);
+    await pendingRead.future;
+    return super.read(key);
+  }
+}
 
 Future<void> _waitFor(WidgetTester tester, Finder finder) async {
   for (var i = 0; i < 30; i++) {
@@ -69,6 +84,84 @@ void main() {
 
   tearDown(() async {
     await appDb.close();
+  });
+
+  testWidgets('Reader locks translation before a delayed config read on double tap',
+      (tester) async {
+    final secretStore = _DelayedSecretStore();
+    addTearDown(() {
+      if (!secretStore.pendingRead.isCompleted) {
+        secretStore.pendingRead.complete();
+      }
+    });
+    await tester.runAsync(() async {
+      await appDb.db.insert('sources', {
+        'id': 'source_zh',
+        'name': 'Nguồn Trung mẫu',
+        'base_url': 'https://reader.invalid',
+        'lang': 'zh',
+        'rule_json': '{}',
+      });
+      await appDb.db.update(
+        'books',
+        {'source_id': 'source_zh'},
+        where: 'id = ?',
+        whereArgs: ['b_reader'],
+      );
+      await repo.saveChapterRaw(
+        chapterId: 'ch_1',
+        rawText: '这是测试段落。',
+        rawHash: 'hash_zh',
+      );
+    });
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          appDatabaseProvider.overrideWithValue(appDb),
+          secretStoreProvider.overrideWithValue(secretStore),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.dark(),
+          home: const ReaderScreen(bookId: 'b_reader', chapterId: 'ch_1'),
+        ),
+      ),
+    );
+    await _waitFor(tester, find.text('这是测试段落。'));
+    expect(find.byIcon(Icons.translate), findsOneWidget);
+    expect(secretStore.readCounts, isEmpty);
+
+    // No frame between taps: both events can reach the old button callback.
+    await tester.tap(find.byIcon(Icons.translate));
+    await tester.tap(find.byIcon(Icons.translate));
+    await tester.pump();
+    expect(find.byIcon(Icons.translate), findsNothing);
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    expect(find.text('Đang gửi chương tới AI dịch...'), findsOneWidget);
+    expect(secretStore.pendingRead.isCompleted, isFalse);
+
+    // Let SQLite finish its queue check while the config read stays blocked.
+    await tester.runAsync(() async {
+      for (var i = 0; i < 30 && secretStore.readCounts.isEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+    });
+    expect(secretStore.readCounts, {'open_novel_ai.active_provider': 1});
+
+    secretStore.pendingRead.complete();
+    await _waitFor(
+      tester,
+      find.text('Chưa thiết lập API Key AI để dịch chương.'),
+    );
+    expect(find.text('Chưa thiết lập API Key AI để dịch chương.'), findsOneWidget);
+    expect(secretStore.readCounts, hasLength(4));
+    expect(secretStore.readCounts.values, everyElement(1));
+    expect(find.byIcon(Icons.translate), findsOneWidget);
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    expect(find.text('这是测试段落。'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    final content = await tester.runAsync(() => repo.getChapterContent('ch_1'));
+    expect(content!.hasTranslation, isFalse);
   });
 
   testWidgets(
