@@ -1,6 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:open_novel_ai/core/ai/translation_engine.dart';
 import 'package:open_novel_ai/core/storage/app_database.dart';
 import 'package:open_novel_ai/core/storage/book_repository.dart';
+import 'package:open_novel_ai/core/storage/stable_id.dart';
 
 void main() {
   late AppDatabase appDb;
@@ -13,6 +15,257 @@ void main() {
 
   tearDown(() async {
     await appDb.close();
+  });
+
+  group('upsertBookPreservingState', () {
+    setUp(() async {
+      for (final sourceId in ['s1', 's2']) {
+        await appDb.db.insert('sources', {
+          'id': sourceId,
+          'name': sourceId,
+          'base_url': 'https://example.invalid',
+          'rule_json': '{}',
+        });
+      }
+    });
+
+    test('returns the incoming ID for a new book', () async {
+      final id = stableBookId('s1', 'https://example.invalid/book/1');
+      final resolvedBookId = await repo.upsertBookPreservingState(
+        BookRecord(
+          id: id,
+          sourceId: 's1',
+          url: 'https://example.invalid/book/1',
+          bookIdentityKey: 'new|author',
+          title: 'New book',
+        ),
+      );
+
+      expect(resolvedBookId, id);
+      expect((await repo.getBook(id))!.title, 'New book');
+    });
+
+    test('resolves a legacy ID by source/URL and preserves state and children',
+        () async {
+      const legacy = BookRecord(
+        id: 'bk_legacy_random_123',
+        sourceId: 's1',
+        url: 'https://example.invalid/book/1',
+        bookIdentityKey: 'legacy|author',
+        title: 'Old title',
+        totalChapters: 100,
+        latestChapterTitle: 'Chapter 100',
+        inHistory: true,
+        inBookmark: true,
+        notifyEnabled: true,
+        lastReadChapterIdx: 42,
+        lastReadAt: 101,
+        bookmarkedAt: 102,
+        lastCheckAt: 103,
+      );
+      await repo.upsertBook(legacy);
+      await repo.upsertChapters(legacy.id, const [
+        ChapterRecord(
+          id: 'legacy_chapter',
+          bookId: 'bk_legacy_random_123',
+          idx: 42,
+          title: 'Chapter 42',
+          url: 'https://example.invalid/book/1/42',
+        ),
+      ]);
+      await repo.upsertBook(legacy);
+      await repo.saveChapterRaw(
+        chapterId: 'legacy_chapter',
+        rawText: 'Sample original.',
+        rawHash: 'raw_hash',
+      );
+      await appDb.db.insert('reading_progress', {
+        'book_id': legacy.id,
+        'chapter_id': 'legacy_chapter',
+        'scroll_percent': 0.75,
+        'updated_at': 101,
+      });
+
+      final incomingId = stableBookId('s1', legacy.url!);
+      final resolvedBookId = await repo.upsertBookPreservingState(
+        BookRecord(
+          id: incomingId,
+          sourceId: 's1',
+          url: legacy.url,
+          bookIdentityKey: 'incoming|author',
+          title: 'Updated title',
+          coverUrl: 'https://example.invalid/cover.jpg',
+        ),
+      );
+
+      expect(resolvedBookId, legacy.id);
+      final stored = (await repo.getBook(resolvedBookId))!;
+      expect(stored.title, 'Updated title');
+      expect(stored.coverUrl, 'https://example.invalid/cover.jpg');
+      expect(stored.bookIdentityKey, legacy.bookIdentityKey);
+      expect(stored.inHistory, isTrue);
+      expect(stored.inBookmark, isTrue);
+      expect(stored.notifyEnabled, isTrue);
+      expect(stored.lastReadChapterIdx, 42);
+      expect(stored.lastReadAt, 101);
+      expect(stored.bookmarkedAt, 102);
+      expect(stored.lastCheckAt, 103);
+      expect(stored.totalChapters, 100);
+      expect(stored.latestChapterTitle, 'Chapter 100');
+      expect(await appDb.db.query('books'), hasLength(1));
+      expect(await repo.getBook(incomingId), isNull);
+      expect(await repo.listChapters(legacy.id), hasLength(1));
+      expect((await repo.getChapterContent('legacy_chapter'))!.rawText,
+          'Sample original.');
+      expect((await repo.getReadingProgress(legacy.id))!.scrollPercent, 0.75);
+    });
+
+    test('matches normalized URLs only within the same source', () async {
+      await repo.upsertBook(
+        const BookRecord(
+          id: 'legacy_normalized',
+          sourceId: 's1',
+          url: 'https://EXAMPLE.invalid:443/book/1/#old',
+          bookIdentityKey: 'legacy',
+          title: 'Legacy',
+          inBookmark: true,
+          lastReadChapterIdx: 42,
+        ),
+      );
+
+      expect(
+        await repo.getBookBySourceAndUrl(
+          's2', 'https://example.invalid/book/1',
+        ),
+        isNull,
+      );
+      expect(
+        await repo.getBookBySourceAndUrl(
+          's1', 'https://example.invalid/book/2',
+        ),
+        isNull,
+      );
+      final id = await repo.upsertBookPreservingState(
+        BookRecord(
+          id: stableBookId('s1', 'https://example.invalid/book/1'),
+          sourceId: 's1',
+          url: 'https://example.invalid/book/1',
+          bookIdentityKey: 'incoming',
+          title: 'Updated',
+        ),
+      );
+
+      expect(id, 'legacy_normalized');
+      expect((await repo.getBook(id))!.lastReadChapterIdx, 42);
+      expect((await repo.getBook(id))!.inBookmark, isTrue);
+      expect(await appDb.db.query('books'), hasLength(1));
+    });
+
+    test('returns an existing ID without requiring a source or URL', () async {
+      const book = BookRecord(
+        id: 'local_book',
+        bookIdentityKey: 'local',
+        title: 'Local',
+        inBookmark: true,
+      );
+      expect(await repo.upsertBookPreservingState(book), book.id);
+      expect(await repo.upsertBookPreservingState(book), book.id);
+      expect((await repo.getBook(book.id))!.inBookmark, isTrue);
+      expect(await appDb.db.query('books'), hasLength(1));
+    });
+  });
+
+  group('saveTranslation stable glossary IDs', () {
+    const result = TranslationResult(
+      translatedTitle: 'Translated sample',
+      paragraphs: ['Sample translation.'],
+      newTerms: [
+        TranslationTerm(src: ' 术语 ', vi: ' Thuật ngữ ', type: 'term'),
+        TranslationTerm(src: '术语', vi: 'Thuật ngữ', type: 'term'),
+      ],
+      summary: 'Sample summary.',
+      model: 'test',
+      tokensIn: 10,
+      tokensOut: 20,
+    );
+
+    setUp(() async {
+      await repo.upsertBook(
+        const BookRecord(id: 'book1', bookIdentityKey: 'sample', title: 'Sample'),
+      );
+      await repo.upsertChapters('book1', const [
+        ChapterRecord(
+          id: 'chapter1',
+          bookId: 'book1',
+          idx: 1,
+          title: 'Sample',
+          url: 'https://example.invalid/book/1/1',
+        ),
+      ]);
+      await repo.saveChapterRaw(
+        chapterId: 'chapter1',
+        rawText: 'Sample original.',
+        rawHash: 'sample_hash',
+      );
+    });
+
+    test('uses the stable ID and saves repeated terms twice without duplicates',
+        () async {
+      for (var attempt = 0; attempt < 2; attempt++) {
+        await repo.saveTranslation(
+          bookId: 'book1',
+          chapterId: 'chapter1',
+          result: result,
+        );
+      }
+
+      final terms = await appDb.db.query('glossary_terms');
+      expect(terms, hasLength(1));
+      expect(terms.single['id'], stableGlossaryId('book1', '术语'));
+      expect(terms.single['id'], 'gl_book1_1f65f814ce678d0e');
+      expect(terms.single['src'], '术语');
+      expect(terms.single['vi'], 'Thuật ngữ');
+      expect(await appDb.db.query('translations'), hasLength(1));
+      final content = (await repo.getChapterContent('chapter1'))!;
+      expect(content.translatedTitle, result.translatedTitle);
+      expect(content.translatedParagraphs, result.paragraphs);
+      expect(content.rawText, 'Sample original.');
+    });
+
+    test('ignores a conflicting glossary ID and commits the translation twice',
+        () async {
+      await appDb.db.insert('glossary_terms', {
+        'id': stableGlossaryId('book1', '术语'),
+        'book_id': 'book1',
+        'src': 'different term',
+        'vi': 'Existing value',
+        'locked': 1,
+      });
+      await appDb.db.insert('render_cache', {
+        'chapter_id': 'chapter1',
+        'rules_version': 1,
+        'rendered_text': 'Old rendering',
+      });
+
+      for (var attempt = 0; attempt < 2; attempt++) {
+        await repo.saveTranslation(
+          bookId: 'book1',
+          chapterId: 'chapter1',
+          result: result,
+        );
+      }
+
+      final terms = await appDb.db.query('glossary_terms');
+      expect(terms, hasLength(1));
+      expect(terms.single['src'], 'different term');
+      expect(terms.single['vi'], 'Existing value');
+      expect(terms.single['locked'], 1);
+      final content = (await repo.getChapterContent('chapter1'))!;
+      expect(content.translatedParagraphs, result.paragraphs);
+      expect(content.chapter.contentStatus, 'translated');
+      expect(content.rawText, 'Sample original.');
+      expect(await appDb.db.query('render_cache'), isEmpty);
+    });
   });
 
   test('imports Novel Fever shelf and lists in history/bookmarks with sorting', () async {

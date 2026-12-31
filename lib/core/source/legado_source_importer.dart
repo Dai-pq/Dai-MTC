@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import '../storage/stable_id.dart';
 import 'source_rule.dart';
 
 class LegadoConversionOutcome {
@@ -353,7 +354,7 @@ class LegadoSourceImporter {
           .hasMatch(name);
 
       converted.add({
-        'id': 'legado_${hostSlug}_${baseUrl.hashCode.abs()}',
+        'id': stableLegadoSourceId(hostSlug, baseUrl),
         'name': '$name (Legado)',
         'base_url': baseUrl,
         'mirror_urls': const <String>[],

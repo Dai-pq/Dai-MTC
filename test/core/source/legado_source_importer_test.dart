@@ -9,6 +9,7 @@ import 'package:open_novel_ai/core/source/legado_source_importer.dart';
 import 'package:open_novel_ai/core/source/source_rule.dart';
 import 'package:open_novel_ai/core/source/source_service.dart';
 import 'package:open_novel_ai/core/storage/app_database.dart';
+import 'package:open_novel_ai/core/storage/stable_id.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 class _LegadoFixtureAdapter implements HttpClientAdapter {
@@ -73,6 +74,31 @@ void main() {
   });
 
   group('LegadoSourceImporter (GĐ 14.2)', () {
+    test('convert uses a stable source ID across normalized base URLs', () {
+      const entry = {
+        'bookSourceName': 'Static sample',
+        'bookSourceUrl': 'https://EXAMPLE.invalid:443/catalog///#old',
+        'ruleToc': {'chapterList': 'li a'},
+        'ruleContent': {'content': '#content'},
+      };
+      final converted = LegadoSourceImporter.convert(entry);
+      final repeated = LegadoSourceImporter.convert(entry);
+      final normalized = LegadoSourceImporter.convert({
+        ...entry,
+        'bookSourceUrl': 'https://example.invalid/catalog',
+      });
+
+      expect(converted.skippedCount, 0);
+      expect(converted.sources, hasLength(1));
+      final id = converted.sources.single['id'];
+      expect(
+        id,
+        stableLegadoSourceId('example_invalid', entry['bookSourceUrl'] as String),
+      );
+      expect(repeated.sources.single['id'], id);
+      expect(normalized.sources.single['id'], id);
+    });
+
     test('converts static Legado CSS/shorthand selectors cleanly', () {
       expect(
         LegadoSourceImporter.convertSelector('class.toc-list@tag.li@tag.a@text'),

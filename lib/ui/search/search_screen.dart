@@ -6,6 +6,7 @@ import '../../core/parser/source_repo_manager.dart';
 import '../../core/source/source_service.dart';
 import '../../core/storage/book_repository.dart';
 import '../../core/storage/providers.dart';
+import '../../core/storage/stable_id.dart';
 import '../widgets/book_cover_image.dart';
 import '../widgets/book_filter_sheet.dart';
 
@@ -114,8 +115,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       return;
     }
 
-    final bookId = 'bk_${item.sourceId}_${item.url.hashCode.abs()}';
-    await repo.upsertBookPreservingState(
+    final bookId = stableBookId(item.sourceId, item.url);
+    final resolvedBookId = await repo.upsertBookPreservingState(
       BookRecord(
         id: bookId,
         sourceId: item.sourceId,
@@ -133,7 +134,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       ),
     );
     if (mounted) {
-      await context.push('/book/$bookId');
+      await context.push('/book/$resolvedBookId');
     }
   }
 

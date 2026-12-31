@@ -6,6 +6,7 @@ import '../ai/translation_engine.dart';
 import '../importer/novel_fever_shelf_importer.dart';
 import '../replacer/text_replacer.dart';
 import '../replacer/text_replacer_isolate.dart';
+import 'stable_id.dart';
 
 enum ShelfSortOrder {
   lastReadDesc('Mới đọc gần đây'),
@@ -272,6 +273,30 @@ class BookRepository {
     return BookRecord.fromMap(rows.first);
   }
 
+  Future<BookRecord?> getBookBySourceAndUrl(String sourceId, String url) async {
+    final rows = await db.query(
+      'books',
+      where: 'source_id = ? AND url = ?',
+      whereArgs: [sourceId, url],
+      limit: 1,
+    );
+    if (rows.isNotEmpty) return BookRecord.fromMap(rows.first);
+
+    final normalizedUrl = normalizeUrlForId(url);
+    final sourceRows = await db.query(
+      'books',
+      where: 'source_id = ?',
+      whereArgs: [sourceId],
+    );
+    for (final row in sourceRows) {
+      final storedUrl = row['url'] as String?;
+      if (storedUrl != null && normalizeUrlForId(storedUrl) == normalizedUrl) {
+        return BookRecord.fromMap(row);
+      }
+    }
+    return null;
+  }
+
   /// Cập nhật hoặc thêm mới truyện mà KHÔNG dùng `INSERT OR REPLACE`
   /// (tránh kích hoạt `ON DELETE CASCADE` làm mất `chapters`, `translations`, `glossary_terms`).
   Future<void> upsertBook(BookRecord book) async {
@@ -289,11 +314,19 @@ class BookRepository {
 
   /// Cập nhật metadata truyện khi mở từ Khám Phá / Xếp Hạng / Tìm Kiếm nhưng
   /// LUÔN giữ nguyên tiến độ đọc, lịch sử, đánh dấu, chuông và tổng chương đã đồng bộ.
-  Future<void> upsertBookPreservingState(BookRecord incoming) async {
-    final existing = await getBook(incoming.id);
+  /// Trả về ID đang lưu, kể cả ID cũ tìm được theo nguồn và URL.
+  Future<String> upsertBookPreservingState(BookRecord incoming) async {
+    var existing = await getBook(incoming.id);
+    if (existing == null &&
+        incoming.sourceId != null &&
+        incoming.sourceId!.isNotEmpty &&
+        incoming.url != null &&
+        incoming.url!.isNotEmpty) {
+      existing = await getBookBySourceAndUrl(incoming.sourceId!, incoming.url!);
+    }
     if (existing == null) {
       await upsertBook(incoming);
-      return;
+      return incoming.id;
     }
     await upsertBook(
       BookRecord(
@@ -325,6 +358,7 @@ class BookRepository {
         lastCheckAt: existing.lastCheckAt,
       ),
     );
+    return existing.id;
   }
 
   Future<void> toggleBookmark(String bookId, bool enabled) async {
@@ -977,15 +1011,19 @@ class BookRepository {
           limit: 1,
         );
         if (existing.isEmpty) {
-          await txn.insert('glossary_terms', {
-            'id': 'gl_${bookId}_${src.hashCode.abs()}',
-            'book_id': bookId,
-            'src': src,
-            'vi': vi,
-            'type': term.type,
-            'locked': 0,
-            'hits': 1,
-          });
+          await txn.insert(
+            'glossary_terms',
+            {
+              'id': stableGlossaryId(bookId, src),
+              'book_id': bookId,
+              'src': src,
+              'vi': vi,
+              'type': term.type,
+              'locked': 0,
+              'hits': 1,
+            },
+            conflictAlgorithm: ConflictAlgorithm.ignore,
+          );
         } else {
           final isLocked = ((existing.first['locked'] as int?) ?? 0) == 1;
           final oldType = ((existing.first['type'] as String?) ?? '').toLowerCase();
