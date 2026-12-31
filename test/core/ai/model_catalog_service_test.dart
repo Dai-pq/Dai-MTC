@@ -29,27 +29,57 @@ class _MockAdapter implements HttpClientAdapter {
 void main() {
   setUpAll(() => sqfliteFfiInit());
 
-  test('assets/model-catalog.json parses cleanly and contains Gemini & DeepSeek presets', () {
+  test('assets/model-catalog.json parses cleanly with verified 2026-12-31 official pricing & sources', () {
     final raw = File('assets/model-catalog.json').readAsStringSync();
     final catalog = ModelCatalog.tryParseJson(raw, isFromRemote: true);
     expect(catalog, isNotNull);
-    expect(catalog!.forProvider(AiProviderKind.gemini), isNotEmpty);
+    expect(catalog!.pricingVerifiedAt, '2026-12-31');
+    expect(
+      catalog.pricingSources,
+      containsAll([
+        'https://ai.google.dev/gemini-api/docs/pricing',
+        'https://api-docs.deepseek.com/quick_start/pricing',
+      ]),
+    );
+    expect(catalog.forProvider(AiProviderKind.gemini), isNotEmpty);
     expect(catalog.forProvider(AiProviderKind.deepseek), isNotEmpty);
+    expect(catalog.findByModelId('gemini-3.5-flash-lite')?.supportsBatchDiscount, isTrue);
     expect(catalog.findByModelId('gemini-3.5-flash')?.supportsBatchDiscount, isTrue);
 
-    final normalCost = catalog.estimateCostUsd(
-      modelId: 'gemini-3.5-flash',
+    final liteNormal = catalog.estimateCostUsd(
+      modelId: 'gemini-3.5-flash-lite',
       tokensIn: 1000000,
       tokensOut: 1000000,
     );
-    final batchCost = catalog.estimateCostUsd(
-      modelId: 'gemini-3.5-flash',
+    final liteBatch = catalog.estimateCostUsd(
+      modelId: 'gemini-3.5-flash-lite',
       tokensIn: 1000000,
       tokensOut: 1000000,
       batchDiscount: true,
     );
-    expect(normalCost, closeTo(0.50, 0.001));
-    expect(batchCost, closeTo(0.25, 0.001));
+    expect(liteNormal, closeTo(2.80, 0.001));
+    expect(liteBatch, closeTo(1.40, 0.001));
+
+    final flashNormal = catalog.estimateCostUsd(
+      modelId: 'gemini-3.8-flash',
+      tokensIn: 1000000,
+      tokensOut: 1000000,
+    );
+    final flashBatch = catalog.estimateCostUsd(
+      modelId: 'gemini-3.8-flash',
+      tokensIn: 1000000,
+      tokensOut: 1000000,
+      batchDiscount: true,
+    );
+    expect(flashNormal, closeTo(9.00, 0.001));
+    expect(flashBatch, closeTo(4.50, 0.001));
+
+    final deepseekCost = catalog.estimateCostUsd(
+      modelId: 'deepseek-flash',
+      tokensIn: 1000000,
+      tokensOut: 1000000,
+    );
+    expect(deepseekCost, closeTo(0.75, 0.001));
   });
 
   test('ModelCatalogService refreshes from HTTPS remote, caches to SQLite, and loads offline', () async {

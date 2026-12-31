@@ -1,60 +1,84 @@
 {
   "schema_version": 1,
   "updated_at": "2026-12-31",
+  "pricing_verified_at": "2026-12-31",
+  "pricing_sources": [
+    "https://ai.google.dev/gemini-api/docs/pricing",
+    "https://ai.google.dev/gemini-api/docs/deprecations",
+    "https://api-docs.deepseek.com/quick_start/pricing"
+  ],
   "models": [
     {
       "provider": "gemini",
-      "model_id": "gemini-3.5-flash",
-      "display_name": "Gemini 3.5 Flash (Khuyên dùng)",
-      "input_price_per_1m_usd": 0.10,
-      "output_price_per_1m_usd": 0.40,
+      "model_id": "gemini-3.5-flash-lite",
+      "display_name": "Gemini 3.5 Flash-Lite (Tiết kiệm)",
+      "input_price_per_1m_usd": 0.30,
+      "output_price_per_1m_usd": 2.50,
       "supports_batch_discount": true,
-      "note": "Nhanh, ổn định, hỗ trợ Batch -50%."
+      "note": "Model active tối ưu dịch thuật; có Free Tier (cả Standard & Batch -50%). Giá Paid tra 2026-12-31 tại ai.google.dev."
     },
     {
       "provider": "gemini",
       "model_id": "gemini-3.8-flash",
       "display_name": "Gemini 3.8 Flash",
-      "input_price_per_1m_usd": 0.15,
-      "output_price_per_1m_usd": 0.60,
+      "input_price_per_1m_usd": 1.50,
+      "output_price_per_1m_usd": 7.50,
       "supports_batch_discount": true,
-      "note": "Đời mới hơn, chất lượng văn phong cao."
+      "note": "Flash mới nhất; Free Tier Standard (Batch Paid -50%). Giá Paid chuẩn từ 01/01/2027 ($0.75/$3.75 đến 31/12/2026)."
     },
     {
       "provider": "gemini",
-      "model_id": "gemini-flash-latest",
-      "display_name": "Gemini Flash Latest (Alias)",
-      "input_price_per_1m_usd": 0.15,
-      "output_price_per_1m_usd": 0.60,
+      "model_id": "gemini-3.6-flash",
+      "display_name": "Gemini 3.6 Flash",
+      "input_price_per_1m_usd": 1.50,
+      "output_price_per_1m_usd": 7.50,
       "supports_batch_discount": true,
-      "note": "Tự trỏ tới bản Flash mới nhất của Google."
+      "note": "Free Tier Standard; giá Paid chuẩn từ 01/01/2027 ($0.75/$3.75 đến 31/12/2026). Lưu ý: bỏ qua temperature."
+    },
+    {
+      "provider": "gemini",
+      "model_id": "gemini-3.5-flash",
+      "display_name": "Gemini 3.5 Flash (Deprecated -> 3.6 Flash)",
+      "input_price_per_1m_usd": 1.50,
+      "output_price_per_1m_usd": 7.50,
+      "supports_batch_discount": true,
+      "note": "Deprecated 19/05/2026, tự động route sang gemini-3.6-flash (bỏ qua temperature). Giá Paid từ 01/01/2027."
+    },
+    {
+      "provider": "gemini",
+      "model_id": "gemini-2.5-flash-lite",
+      "display_name": "Gemini 2.5 Flash-Lite",
+      "input_price_per_1m_usd": 0.10,
+      "output_price_per_1m_usd": 0.40,
+      "supports_batch_discount": true,
+      "note": "Chưa deprecated, siêu rẻ, có Free Tier Standard. Giá Paid tra 2026-12-31 tại ai.google.dev."
     },
     {
       "provider": "deepseek",
       "model_id": "deepseek-flash",
       "display_name": "DeepSeek Flash (Truyện Trung)",
-      "input_price_per_1m_usd": 0.14,
-      "output_price_per_1m_usd": 0.28,
+      "input_price_per_1m_usd": 0.15,
+      "output_price_per_1m_usd": 0.60,
       "supports_batch_discount": false,
-      "note": "Giá rẻ, hiểu thuật ngữ tiên hiệp/huyền huyễn rất tốt."
+      "note": "Giá Off-Peak (Cache Hit $0.003); Peak gấp đôi ($0.30/$1.20) lúc 08:00-11:00 & 13:00-17:00 giờ VN T2-T6. Tra 2026-12-31 tại api-docs.deepseek.com."
     },
     {
       "provider": "deepseek",
       "model_id": "deepseek-v4-pro",
       "display_name": "DeepSeek V4 Pro",
-      "input_price_per_1m_usd": 0.55,
-      "output_price_per_1m_usd": 1.65,
+      "input_price_per_1m_usd": 0.66,
+      "output_price_per_1m_usd": 1.98,
       "supports_batch_discount": false,
-      "note": "Văn phong mượt, giữ xưng hô dài kỳ tốt."
+      "note": "Giá Off-Peak (Peak $1.32/$3.96). Văn phong mượt, giữ xưng hô dài kỳ tốt. Tra 2026-12-31 tại api-docs.deepseek.com."
     },
     {
       "provider": "openRouter",
-      "model_id": "google/gemini-3.5-flash",
-      "display_name": "OpenRouter • Gemini 3.5 Flash",
-      "input_price_per_1m_usd": 0.10,
-      "output_price_per_1m_usd": 0.40,
+      "model_id": "google/gemini-3.5-flash-lite",
+      "display_name": "OpenRouter • Gemini 3.5 Flash-Lite",
+      "input_price_per_1m_usd": 0.30,
+      "output_price_per_1m_usd": 2.50,
       "supports_batch_discount": false,
-      "note": "Dùng 1 key cho nhiều nhà cung cấp."
+      "note": "Dùng 1 key cho nhiều nhà cung cấp (giá tham chiếu theo Gemini Paid)."
     },
     {
       "provider": "openaiCompatible",

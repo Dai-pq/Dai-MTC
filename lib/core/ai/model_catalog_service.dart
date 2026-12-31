@@ -83,11 +83,15 @@ class ModelCatalog {
     required this.updatedAt,
     required this.entries,
     this.isFromRemote = false,
+    this.pricingVerifiedAt = '',
+    this.pricingSources = const [],
   });
 
   final String updatedAt;
   final List<ModelCatalogEntry> entries;
   final bool isFromRemote;
+  final String pricingVerifiedAt;
+  final List<String> pricingSources;
 
   List<ModelCatalogEntry> forProvider(AiProviderKind kind) {
     return entries.where((e) => e.providerKind == kind).toList();
@@ -122,47 +126,80 @@ class ModelCatalog {
 
   static const ModelCatalog builtInDefault = ModelCatalog(
     updatedAt: '2026-12-31',
+    pricingVerifiedAt: '2026-12-31',
+    pricingSources: [
+      'https://ai.google.dev/gemini-api/docs/pricing',
+      'https://ai.google.dev/gemini-api/docs/deprecations',
+      'https://api-docs.deepseek.com/quick_start/pricing',
+    ],
     entries: [
       ModelCatalogEntry(
         providerKind: AiProviderKind.gemini,
-        modelId: 'gemini-3.5-flash',
-        displayName: 'Gemini 3.5 Flash (Khuyên dùng)',
-        inputPricePer1MUsd: 0.10,
-        outputPricePer1MUsd: 0.40,
+        modelId: 'gemini-3.5-flash-lite',
+        displayName: 'Gemini 3.5 Flash-Lite (Tiết kiệm)',
+        inputPricePer1MUsd: 0.30,
+        outputPricePer1MUsd: 2.50,
         supportsBatchDiscount: true,
-        note: 'Nhanh, ổn định, hỗ trợ Batch -50%.',
+        note: 'Model active tối ưu dịch thuật; có Free Tier (Standard & Batch -50%).',
       ),
       ModelCatalogEntry(
         providerKind: AiProviderKind.gemini,
         modelId: 'gemini-3.8-flash',
         displayName: 'Gemini 3.8 Flash',
-        inputPricePer1MUsd: 0.15,
-        outputPricePer1MUsd: 0.60,
+        inputPricePer1MUsd: 1.50,
+        outputPricePer1MUsd: 7.50,
         supportsBatchDiscount: true,
-        note: 'Đời mới hơn, chất lượng văn phong cao.',
+        note: 'Flash mới nhất; giá Paid chuẩn từ 01/01/2027 ($0.75/$3.75 đến 31/12/2026).',
+      ),
+      ModelCatalogEntry(
+        providerKind: AiProviderKind.gemini,
+        modelId: 'gemini-3.6-flash',
+        displayName: 'Gemini 3.6 Flash',
+        inputPricePer1MUsd: 1.50,
+        outputPricePer1MUsd: 7.50,
+        supportsBatchDiscount: true,
+        note: 'Giá Paid chuẩn từ 01/01/2027; bỏ qua temperature.',
+      ),
+      ModelCatalogEntry(
+        providerKind: AiProviderKind.gemini,
+        modelId: 'gemini-3.5-flash',
+        displayName: 'Gemini 3.5 Flash (Deprecated -> 3.6 Flash)',
+        inputPricePer1MUsd: 1.50,
+        outputPricePer1MUsd: 7.50,
+        supportsBatchDiscount: true,
+        note: 'Deprecated 19/05/2026, tự động route sang gemini-3.6-flash.',
+      ),
+      ModelCatalogEntry(
+        providerKind: AiProviderKind.gemini,
+        modelId: 'gemini-2.5-flash-lite',
+        displayName: 'Gemini 2.5 Flash-Lite',
+        inputPricePer1MUsd: 0.10,
+        outputPricePer1MUsd: 0.40,
+        supportsBatchDiscount: true,
+        note: 'Chưa deprecated, siêu rẻ, có Free Tier Standard.',
       ),
       ModelCatalogEntry(
         providerKind: AiProviderKind.deepseek,
         modelId: 'deepseek-flash',
         displayName: 'DeepSeek Flash (Truyện Trung)',
-        inputPricePer1MUsd: 0.14,
-        outputPricePer1MUsd: 0.28,
-        note: 'Giá rẻ, tối ưu tiên hiệp/huyền huyễn.',
+        inputPricePer1MUsd: 0.15,
+        outputPricePer1MUsd: 0.60,
+        note: 'Giá Off-Peak (Peak $0.30/$1.20 lúc 08:00-11:00 & 13:00-17:00 giờ VN T2-T6).',
       ),
       ModelCatalogEntry(
         providerKind: AiProviderKind.deepseek,
         modelId: 'deepseek-v4-pro',
         displayName: 'DeepSeek V4 Pro',
-        inputPricePer1MUsd: 0.55,
-        outputPricePer1MUsd: 1.65,
-        note: 'Văn phong mượt, giữ xưng hô dài kỳ tốt.',
+        inputPricePer1MUsd: 0.66,
+        outputPricePer1MUsd: 1.98,
+        note: 'Giá Off-Peak (Peak $1.32/$3.96). Văn phong mượt, giữ xưng hô dài kỳ tốt.',
       ),
       ModelCatalogEntry(
         providerKind: AiProviderKind.openRouter,
-        modelId: 'google/gemini-3.5-flash',
-        displayName: 'OpenRouter • Gemini 3.5 Flash',
-        inputPricePer1MUsd: 0.10,
-        outputPricePer1MUsd: 0.40,
+        modelId: 'google/gemini-3.5-flash-lite',
+        displayName: 'OpenRouter • Gemini 3.5 Flash-Lite',
+        inputPricePer1MUsd: 0.30,
+        outputPricePer1MUsd: 2.50,
       ),
       ModelCatalogEntry(
         providerKind: AiProviderKind.openaiCompatible,
@@ -199,8 +236,18 @@ class ModelCatalog {
         }
       }
       if (parsed.isEmpty) return null;
+      final rawSources = decoded['pricing_sources'];
+      final sources = rawSources is List
+          ? rawSources
+              .map((s) => s.toString().trim())
+              .where((s) => s.isNotEmpty)
+              .toList()
+          : const <String>[];
       return ModelCatalog(
         updatedAt: (decoded['updated_at'] ?? '').toString().trim(),
+        pricingVerifiedAt:
+            (decoded['pricing_verified_at'] ?? '').toString().trim(),
+        pricingSources: sources,
         entries: parsed,
         isFromRemote: isFromRemote,
       );
