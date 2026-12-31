@@ -467,6 +467,86 @@ void main() {
     expect(delays, const [Duration(seconds: 2), Duration(seconds: 4)]);
   });
 
+  for (final scenario in [
+    (
+      name: 'fatal',
+      error: const QueueFatalException(
+        'Invalid API key sk-secret1234567890',
+        statusCode: 401,
+      ),
+      attempts: 1,
+      fatal: true,
+    ),
+    (
+      name: 'rate limit exhausted',
+      error: const QueueRateLimitException('Quota sk-secret1234567890'),
+      attempts: 3,
+      fatal: false,
+    ),
+    (
+      name: 'transient exhausted',
+      error: const QueueTransientException('Connection sk-secret1234567890'),
+      attempts: 3,
+      fatal: false,
+    ),
+    (
+      name: 'unexpected',
+      error: StateError('Unexpected sk-secret1234567890'),
+      attempts: 1,
+      fatal: false,
+    ),
+  ]) {
+    test('redacts ${scenario.name} errors before the SQLite checkpoint',
+        () async {
+      final chapterIds = await seedChapters(5);
+      final wakelock = _SpyWakelock();
+      final delays = <Duration>[];
+      final processed = <String>[];
+      final worker = DownloadQueueWorker(
+        db: appDb.db,
+        wakelock: wakelock,
+        delayFn: (duration) async => delays.add(duration),
+        executor: (item) async {
+          processed.add(item.chapterId);
+          if (item.chapterId == chapterIds.first) throw scenario.error;
+          return const QueueStepResult(tokensUsed: 50);
+        },
+      );
+      final sessionId = await worker.createSession(id: 'qs_redact');
+      await worker.enqueueChapters(
+        sessionId: sessionId,
+        chapterIds: chapterIds,
+      );
+
+      final summary = await worker.runSession(sessionId);
+
+      expect(summary.failedInRun, 1);
+      expect(summary.completedInRun, scenario.fatal ? 0 : 4);
+      expect(summary.totalUsedTokens, scenario.fatal ? 0 : 200);
+      expect(
+        summary.stopReason,
+        scenario.fatal ? QueueStopReason.paused : QueueStopReason.completed,
+      );
+      expect(
+        processed.where((id) => id == chapterIds.first),
+        hasLength(scenario.attempts),
+      );
+      expect(delays, hasLength(scenario.attempts - 1));
+      final items = await worker.listSessionItems(sessionId);
+      expect(items.first.status, 'failed');
+      expect(items.first.attempts, scenario.attempts);
+      expect(items.first.error, contains('[REDACTED]'));
+      expect(items.first.error, isNot(contains('sk-secret1234567890')));
+      for (final item in items.skip(1)) {
+        expect(item.status, scenario.fatal ? 'pending' : 'done');
+        expect(item.attempts, scenario.fatal ? 0 : 1);
+        expect(item.error, isNull);
+      }
+      expect(wakelock.acquireCount, 1);
+      expect(wakelock.releaseCount, 1);
+    });
+  }
+
   test('recovers checkpoint after Android 15 onSystemTimeout and resumes cleanly', () async {
     final chapterIds = await seedChapters(3);
     final processed = <String>[];

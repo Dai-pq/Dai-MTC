@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import '../core/ai/openai_compatible_engine.dart';
+import '../core/ai/secret_redactor.dart';
 import '../core/ai/translation_engine.dart';
 import '../core/ai/translation_engine_factory.dart';
 import '../core/parser/source_http_client.dart';
@@ -19,6 +21,7 @@ typedef QueueEngineFactory = TranslationEngine Function(SavedAiConfig config);
 /// - Nếu `action == 'translate'` và nguồn không phải tiếng Việt, dịch bằng [TranslationPipeline]
 ///   và lưu kết quả + `glossary_terms` (không làm hỏng `chapter_raw`).
 /// - Map HTTP 429 → [QueueRateLimitException] và lỗi mạng → [QueueTransientException].
+/// - Dừng phiên qua [QueueFatalException] khi API Key hoặc model không hợp lệ.
 class RealQueueExecutor {
   RealQueueExecutor({
     required this.bookRepo,
@@ -131,17 +134,47 @@ class RealQueueExecutor {
             .where((p) => p.trim().isNotEmpty)
             .toList();
 
-        final result = await pipeline.translateChapter(
-          TranslationRequest(
-            rawTitle: latest.chapter.title,
-            paragraphs: paragraphs,
-            sourceLang: source.lang.toLowerCase(),
-            genreHint: book.genre.trim().isNotEmpty ? book.genre.trim() : null,
-            previousSummary: previousSummary,
-            glossary: glossary,
-            styleLevel: styleLevel,
-          ),
-        );
+        final TranslationResult result;
+        try {
+          result = await pipeline.translateChapter(
+            TranslationRequest(
+              rawTitle: latest.chapter.title,
+              paragraphs: paragraphs,
+              sourceLang: source.lang.toLowerCase(),
+              genreHint: book.genre.trim().isNotEmpty ? book.genre.trim() : null,
+              previousSummary: previousSummary,
+              glossary: glossary,
+              styleLevel: styleLevel,
+            ),
+          );
+        } on AiEngineException catch (e) {
+          final safeMsg = SecretRedactor.redact(
+            e.message,
+            activeKey: aiConfig.apiKey,
+          );
+          final code = e.statusCode;
+          final lower = safeMsg.toLowerCase();
+          if (code == 429 ||
+              lower.contains('rate limit') ||
+              lower.contains('quota') ||
+              lower.contains('resource_exhausted')) {
+            throw QueueRateLimitException(safeMsg);
+          }
+          if ((code != null && code >= 500) ||
+              lower.contains('timeout') ||
+              lower.contains('connection') ||
+              lower.contains('socketexception')) {
+            throw QueueTransientException(safeMsg);
+          }
+          if (code == 401 ||
+              code == 403 ||
+              code == 404 ||
+              lower.contains('invalid api key') ||
+              lower.contains('thiếu api key')) {
+            throw QueueFatalException(safeMsg, statusCode: code);
+          }
+          throw AiEngineException(safeMsg, statusCode: code);
+        }
 
         await bookRepo.saveTranslation(
           bookId: book.id,

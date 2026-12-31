@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../core/ai/secret_redactor.dart';
+
 /// Interface trừu tượng giữ màn hình / CPU thức khi treo máy (Windows wakelock / Android FGS).
 abstract interface class WakelockGuard {
   Future<void> acquire();
@@ -97,6 +99,18 @@ class QueueTransientException implements Exception {
 
   @override
   String toString() => 'QueueTransientException: $message';
+}
+
+/// Ngoại lệ nghiêm trọng không thể hồi phục tự động (API Key sai 401/403, model 404).
+/// Dừng ngay toàn bộ phiên và giữ các chương chưa chạy ở trạng thái `pending`.
+class QueueFatalException implements Exception {
+  const QueueFatalException(this.message, {this.statusCode});
+
+  final String message;
+  final int? statusCode;
+
+  @override
+  String toString() => 'QueueFatalException: $message';
 }
 
 enum QueueStopReason {
@@ -540,6 +554,10 @@ class DownloadQueueWorker {
             where: 'id = ?',
             whereArgs: [item.id],
           );
+          if (outcome.fatalError) {
+            stopReason = QueueStopReason.paused;
+            break;
+          }
         }
       }
 
@@ -618,12 +636,19 @@ class DownloadQueueWorker {
           attempts: attempts,
           tokensUsed: result.tokensUsed,
         );
+      } on QueueFatalException catch (e) {
+        return _AttemptOutcome(
+          succeeded: false,
+          attempts: attempts,
+          error: SecretRedactor.redact(e.toString()),
+          fatalError: true,
+        );
       } on QueueRateLimitException catch (e) {
         if (attempts >= maxAttempts) {
           return _AttemptOutcome(
             succeeded: false,
             attempts: attempts,
-            error: e.toString(),
+            error: SecretRedactor.redact(e.toString()),
           );
         }
         final backoff =
@@ -634,7 +659,7 @@ class DownloadQueueWorker {
           return _AttemptOutcome(
             succeeded: false,
             attempts: attempts,
-            error: e.toString(),
+            error: SecretRedactor.redact(e.toString()),
           );
         }
         final backoff = baseBackoff * (1 << (attempts - 1));
@@ -643,7 +668,7 @@ class DownloadQueueWorker {
         return _AttemptOutcome(
           succeeded: false,
           attempts: attempts,
-          error: e.toString(),
+          error: SecretRedactor.redact(e.toString()),
         );
       }
     }
@@ -670,6 +695,7 @@ class _AttemptOutcome {
     required this.attempts,
     this.tokensUsed = 0,
     this.error,
+    this.fatalError = false,
     this.interruptedByPause = false,
     this.interruptedByTimeout = false,
   });
@@ -678,6 +704,7 @@ class _AttemptOutcome {
   final int attempts;
   final int tokensUsed;
   final String? error;
+  final bool fatalError;
   final bool interruptedByPause;
   final bool interruptedByTimeout;
 }
