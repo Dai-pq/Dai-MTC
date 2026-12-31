@@ -43,6 +43,202 @@ _FakeHttpClientAdapter _successfulAdapter() {
 
 void main() {
   group('SourceHttpClient', () {
+    for (final baseUrl in [
+      'file:///etc/passwd',
+      'ftp://source.example.invalid',
+      'https://',
+      'https://[broken',
+    ]) {
+      test('rejects invalid base URL before sending: $baseUrl', () async {
+        final adapter = _successfulAdapter();
+        final client = SourceHttpClient(
+          dio: Dio()..httpClientAdapter = adapter,
+          minIntervalPerDomain: Duration.zero,
+        );
+
+        await expectLater(
+          client.fetch(SourceEndpointConfig(baseUrl: baseUrl), '/book'),
+          throwsA(isA<SourceFetchException>()),
+        );
+        expect(adapter.recordedRequests, isEmpty);
+      });
+    }
+
+    for (final path in ['file:///etc/passwd', 'https://[broken']) {
+      test('rejects invalid absolute request URL: $path', () async {
+        final adapter = _successfulAdapter();
+        final client = SourceHttpClient(
+          dio: Dio()..httpClientAdapter = adapter,
+          minIntervalPerDomain: Duration.zero,
+        );
+
+        await expectLater(
+          client.fetch(
+            const SourceEndpointConfig(baseUrl: 'https://source.example.invalid'),
+            path,
+          ),
+          throwsA(isA<SourceFetchException>()),
+        );
+        expect(adapter.recordedRequests, isEmpty);
+      });
+    }
+
+    test('rejects invalid mirrors before sending a request', () async {
+      final adapter = _successfulAdapter();
+      final client = SourceHttpClient(
+        dio: Dio()..httpClientAdapter = adapter,
+        minIntervalPerDomain: Duration.zero,
+      );
+
+      await expectLater(
+        client.fetch(
+          const SourceEndpointConfig(
+            baseUrl: 'https://source.example.invalid',
+            mirrorUrls: ['file:///etc/passwd'],
+          ),
+          '/book',
+        ),
+        throwsA(isA<SourceFetchException>()),
+      );
+      expect(adapter.recordedRequests, isEmpty);
+    });
+
+    test('rejects content-length above 10 MB before reading the body', () async {
+      var readBody = false;
+      Stream<Uint8List> body() async* {
+        readBody = true;
+        yield Uint8List(1);
+      }
+      final adapter = _FakeHttpClientAdapter((_) async {
+        return ResponseBody(body(), 200, headers: {
+          Headers.contentLengthHeader: [
+            '${SourceHttpClient.maxResponseBytes + 1}',
+          ],
+        });
+      });
+      final client = SourceHttpClient(
+        dio: Dio()..httpClientAdapter = adapter,
+        minIntervalPerDomain: Duration.zero,
+      );
+
+      await expectLater(
+        client.fetch(
+          const SourceEndpointConfig(baseUrl: 'https://source.example.invalid'),
+          '/large',
+        ),
+        throwsA(isA<SourceFetchException>().having(
+          (error) => error.message,
+          'message',
+          'Phản hồi từ nguồn vượt quá giới hạn 10 MB.',
+        )),
+      );
+      expect(readBody, isFalse);
+    });
+
+    test('cancels chunked response as soon as body exceeds 10 MB', () async {
+      var cancelled = false;
+      Stream<Uint8List> body() async* {
+        try {
+          final chunk = Uint8List(SourceHttpClient.maxResponseBytes ~/ 2);
+          yield chunk;
+          yield chunk;
+          yield Uint8List(1);
+          fail('The oversized response should have been cancelled');
+        } finally {
+          cancelled = true;
+        }
+      }
+      final adapter = _FakeHttpClientAdapter((_) async {
+        return ResponseBody(body(), 200);
+      });
+      final client = SourceHttpClient(
+        dio: Dio()..httpClientAdapter = adapter,
+        minIntervalPerDomain: Duration.zero,
+      );
+
+      await expectLater(
+        client.fetch(
+          const SourceEndpointConfig(baseUrl: 'https://source.example.invalid'),
+          '/large',
+        ),
+        throwsA(isA<SourceFetchException>()),
+      );
+      expect(cancelled, isTrue);
+    });
+
+    for (final status in [500, 502, 503, 504]) {
+      test('falls back to mirror for non-Cloudflare HTTP $status', () async {
+        final adapter = _FakeHttpClientAdapter((options) async {
+          return ResponseBody.fromString(
+            '<p>Sample</p>',
+            options.uri.host == 'primary.example.invalid' ? status : 200,
+          );
+        });
+        final client = SourceHttpClient(
+          dio: Dio()..httpClientAdapter = adapter,
+          minIntervalPerDomain: Duration.zero,
+        );
+
+        final result = await client.fetch(
+          const SourceEndpointConfig(
+            baseUrl: 'https://primary.example.invalid',
+            mirrorUrls: ['https://mirror.example.invalid'],
+          ),
+          'https://primary.example.invalid/chapter/1?part=2',
+        );
+
+        expect(result.isOk, isTrue);
+        expect(result.usedMirrorIndex, 1);
+        expect(result.url.toString(),
+            'https://mirror.example.invalid/chapter/1?part=2');
+        expect(adapter.recordedRequests, hasLength(2));
+      });
+    }
+
+    test('returns Cloudflare 503 immediately without trying mirrors', () async {
+      final adapter = _FakeHttpClientAdapter((_) async {
+        return ResponseBody.fromString('Just a moment...', 503);
+      });
+      final client = SourceHttpClient(
+        dio: Dio()..httpClientAdapter = adapter,
+        minIntervalPerDomain: Duration.zero,
+      );
+
+      final result = await client.fetch(
+        const SourceEndpointConfig(
+          baseUrl: 'https://primary.example.invalid',
+          mirrorUrls: ['https://mirror.example.invalid'],
+        ),
+        '/chapter',
+      );
+
+      expect(result.isCloudflareBlocked, isTrue);
+      expect(result.statusCode, 503);
+      expect(adapter.recordedRequests, hasLength(1));
+    });
+
+    test('passes sourceLang through to decode undeclared Chinese GBK', () async {
+      // Fewer than six replacement characters: only the zh hint triggers GBK.
+      const html = '<p>中文</p>';
+      final adapter = _FakeHttpClientAdapter((_) async {
+        return ResponseBody.fromBytes(gbk.encode(html), 200);
+      });
+      final client = SourceHttpClient(
+        dio: Dio()..httpClientAdapter = adapter,
+        minIntervalPerDomain: Duration.zero,
+      );
+
+      final result = await client.fetch(
+        const SourceEndpointConfig(
+          baseUrl: 'https://source.example.invalid',
+          sourceLang: 'zh',
+        ),
+        '/chapter',
+      );
+
+      expect(result.html, html);
+    });
+
     test('spaces sequential requests using the injected monotonic clock', () async {
       const interval = Duration(milliseconds: 1000);
       var elapsed = Duration.zero;

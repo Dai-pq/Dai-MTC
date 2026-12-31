@@ -97,6 +97,7 @@ class SourceService {
       mirrorUrls: source.mirrorUrls,
       headers: mergedHeaders,
       charset: source.charset,
+      sourceLang: source.lang,
       timeoutMs: source.timeoutMs,
     );
   }

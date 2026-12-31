@@ -98,15 +98,39 @@ class HtmlRuleParser {
     Uint8List bytes, {
     String configuredCharset = 'auto',
     String? contentTypeHeader,
+    String? sourceLang,
   }) {
     final target = _resolveCharset(bytes, configuredCharset, contentTypeHeader);
     if (target == 'gbk' || target == 'gb2312' || target == 'gb18030') {
       return gbk.decode(bytes);
     }
-    return utf8.decode(bytes, allowMalformed: true);
+    final decoded = utf8.decode(bytes, allowMalformed: true);
+    // null nghĩa là không có charset cấu hình/header/meta rõ ràng.
+    if (configuredCharset.toLowerCase().trim() != 'auto' || target != null) {
+      return decoded;
+    }
+    final replacementCount = '\uFFFD'.allMatches(decoded).length;
+    if (replacementCount == 0) return decoded;
+    final replacementRatio = replacementCount / decoded.length;
+    final shouldTryGbk = sourceLang?.toLowerCase().trim() == 'zh'
+        ? replacementCount >= 3 || replacementRatio > 0.05
+        : replacementCount >= 6 && replacementRatio > 0.10;
+    if (shouldTryGbk) {
+      try {
+        final gbkDecoded = gbk.decode(bytes);
+        final gbkReplacements = '\uFFFD'.allMatches(gbkDecoded).length;
+        if (gbkReplacements < replacementCount / 2 &&
+            RegExp(r'[\u4E00-\u9FFF]').hasMatch(gbkDecoded)) {
+          return gbkDecoded;
+        }
+      } catch (_) {
+        // Bytes không hợp lệ với GBK: giữ kết quả UTF-8 ban đầu.
+      }
+    }
+    return decoded;
   }
 
-  static String _resolveCharset(
+  static String? _resolveCharset(
     Uint8List bytes,
     String configuredCharset,
     String? contentTypeHeader,
@@ -125,7 +149,7 @@ class HtmlRuleParser {
     final m2 = RegExp(r'charset=["\x27]?([a-zA-Z0-9_-]+)', caseSensitive: false)
         .firstMatch(head);
     if (m2 != null) return m2.group(1)!.toLowerCase();
-    return 'utf-8';
+    return null;
   }
 
   static ParsedBookDetail parseDetailAndToc(

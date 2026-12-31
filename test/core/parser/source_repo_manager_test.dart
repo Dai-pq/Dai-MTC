@@ -15,6 +15,92 @@ void main() {
     await appDb.close();
   });
 
+  for (final baseUrl in [
+    'file:///etc/passwd',
+    'ftp://source.example.invalid',
+    'https://',
+    'https://[broken',
+  ]) {
+    test('rejects source base_url without a valid HTTP host: $baseUrl', () async {
+      final manager = SourceRepoManager(db: appDb.db);
+
+      await expectLater(
+        manager.importFromJsonString(jsonEncode({
+          'id': 'unsafe-source',
+          'name': 'Sample',
+          'base_url': baseUrl,
+        })),
+        throwsFormatException,
+      );
+      expect(await manager.listRepos(), isEmpty);
+      expect(await manager.listSources(), isEmpty);
+    });
+  }
+
+  test('filters unsafe mirror URLs and preserves valid HTTP mirrors', () async {
+    final manager = SourceRepoManager(db: appDb.db);
+
+    await manager.importFromJsonString(jsonEncode({
+      'id': 'safe-source',
+      'name': 'Sample',
+      'base_url': 'https://source.example.invalid',
+      'mirror_urls': [
+        'file:///etc/passwd',
+        'javascript:alert(1)',
+        'ftp://mirror.example.invalid',
+        'https://',
+        'https://[broken',
+        '/relative',
+        '',
+        ' https://mirror.example.invalid/path ',
+        'http://mirror2.example.invalid',
+      ],
+    }));
+
+    final source = (await manager.getSourceById('safe-source'))!;
+    expect(source.mirrorUrls, [
+      'https://mirror.example.invalid/path',
+      'http://mirror2.example.invalid',
+    ]);
+  });
+
+  test('validates repo URL before calling the fetcher', () async {
+    var fetched = false;
+    final manager = SourceRepoManager(
+      db: appDb.db,
+      fetcher: (_) async {
+        fetched = true;
+        return '{}';
+      },
+    );
+
+    for (final url in ['https://', 'https://[broken', 'file:///etc/passwd']) {
+      await expectLater(manager.importFromUrl(url), throwsFormatException);
+    }
+    expect(fetched, isFalse);
+  });
+
+  test('limits imported JSON by UTF-8 byte length before persisting', () async {
+    final manager = SourceRepoManager(db: appDb.db);
+    // The string has fewer than 10 MB code units, but more than 10 MB in UTF-8.
+    final oversized = jsonEncode({
+      'id': 'large-source',
+      'name': List.filled(4 * 1024 * 1024, '中').join(),
+      'base_url': 'https://source.example.invalid',
+    });
+
+    await expectLater(
+      manager.importFromJsonString(oversized),
+      throwsA(isA<FormatException>().having(
+        (error) => error.message,
+        'message',
+        contains('10 MB'),
+      )),
+    );
+    expect(await manager.listSources(), isEmpty);
+    expect(await manager.listRepos(), isEmpty);
+  });
+
   test('imports Remote Source Index JSON and persists mirrors, charset, and headers', () async {
     const sampleIndexJson = '''
     {
