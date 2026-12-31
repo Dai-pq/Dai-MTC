@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -6,6 +7,7 @@ import '../ai/translation_engine.dart';
 import '../importer/novel_fever_shelf_importer.dart';
 import '../replacer/text_replacer.dart';
 import '../replacer/text_replacer_isolate.dart';
+import 'stable_id.dart';
 
 enum ShelfSortOrder {
   lastReadDesc('Mới đọc gần đây'),
@@ -272,6 +274,30 @@ class BookRepository {
     return BookRecord.fromMap(rows.first);
   }
 
+  Future<BookRecord?> getBookBySourceAndUrl(String sourceId, String url) async {
+    final rows = await db.query(
+      'books',
+      where: 'source_id = ? AND url = ?',
+      whereArgs: [sourceId, url],
+      limit: 1,
+    );
+    if (rows.isNotEmpty) return BookRecord.fromMap(rows.first);
+
+    final normalizedUrl = normalizeUrlForId(url);
+    final sourceRows = await db.query(
+      'books',
+      where: 'source_id = ?',
+      whereArgs: [sourceId],
+    );
+    for (final row in sourceRows) {
+      final storedUrl = row['url'] as String?;
+      if (storedUrl != null && normalizeUrlForId(storedUrl) == normalizedUrl) {
+        return BookRecord.fromMap(row);
+      }
+    }
+    return null;
+  }
+
   /// Cập nhật hoặc thêm mới truyện mà KHÔNG dùng `INSERT OR REPLACE`
   /// (tránh kích hoạt `ON DELETE CASCADE` làm mất `chapters`, `translations`, `glossary_terms`).
   Future<void> upsertBook(BookRecord book) async {
@@ -289,11 +315,19 @@ class BookRepository {
 
   /// Cập nhật metadata truyện khi mở từ Khám Phá / Xếp Hạng / Tìm Kiếm nhưng
   /// LUÔN giữ nguyên tiến độ đọc, lịch sử, đánh dấu, chuông và tổng chương đã đồng bộ.
-  Future<void> upsertBookPreservingState(BookRecord incoming) async {
-    final existing = await getBook(incoming.id);
+  /// Trả về ID đang lưu, kể cả ID cũ tìm được theo nguồn và URL.
+  Future<String> upsertBookPreservingState(BookRecord incoming) async {
+    var existing = await getBook(incoming.id);
+    if (existing == null &&
+        incoming.sourceId != null &&
+        incoming.sourceId!.isNotEmpty &&
+        incoming.url != null &&
+        incoming.url!.isNotEmpty) {
+      existing = await getBookBySourceAndUrl(incoming.sourceId!, incoming.url!);
+    }
     if (existing == null) {
       await upsertBook(incoming);
-      return;
+      return incoming.id;
     }
     await upsertBook(
       BookRecord(
@@ -325,6 +359,7 @@ class BookRepository {
         lastCheckAt: existing.lastCheckAt,
       ),
     );
+    return existing.id;
   }
 
   Future<void> toggleBookmark(String bookId, bool enabled) async {
@@ -367,7 +402,9 @@ class BookRepository {
   /// LUÔN giữ nguyên `last_read_chapter_idx`, `in_history`, `in_bookmark`, `notify_enabled`,
   /// `glossary_terms` và `replace_rules`. Nếu đổi sang nguồn/URL khác, xóa danh sách chương cũ
   /// của nguồn cũ để `BookDetailScreen` tự đồng bộ mục lục mới sạch sẽ.
-  Future<void> bindPendingBook({
+  /// Nếu sách đích đã tồn tại, gộp vào ID đó và giữ nội dung đã tải của nguồn đích.
+  /// Trả về ID sách sau khi ghép để caller mở đúng màn chi tiết.
+  Future<String> bindPendingBook({
     required String bookId,
     required String sourceId,
     required String url,
@@ -378,16 +415,129 @@ class BookRepository {
     String? status,
     String? intro,
   }) async {
-    final existing = await getBook(bookId);
-    if (existing == null) return;
-    final switchedSource = (existing.sourceId != null &&
-            existing.sourceId!.isNotEmpty &&
-            existing.sourceId != sourceId) ||
-        (existing.url != null &&
-            existing.url!.isNotEmpty &&
-            existing.url != url);
+    return db.transaction((txn) async {
+      final existingRows = await txn.query(
+        'books',
+        where: 'id = ?',
+        whereArgs: [bookId],
+        limit: 1,
+      );
+      if (existingRows.isEmpty) return bookId;
+      final existing = BookRecord.fromMap(existingRows.first);
+      final conflictRows = await txn.query(
+        'books',
+        where: 'source_id = ? AND url = ? AND id != ?',
+        whereArgs: [sourceId, url, bookId],
+        limit: 1,
+      );
+      final metadata = <String, Object?>{
+        'match_status': 'matched',
+        if (title != null && title.trim().isNotEmpty) 'title': title.trim(),
+        if (author != null && author.trim().isNotEmpty) 'author': author.trim(),
+        if (coverUrl != null && coverUrl.trim().isNotEmpty)
+          'cover_url': coverUrl.trim(),
+        if (genre != null && genre.trim().isNotEmpty) 'genre': genre.trim(),
+        if (status != null && status.trim().isNotEmpty) 'status': status.trim(),
+        if (intro != null && intro.trim().isNotEmpty) 'intro': intro.trim(),
+      };
 
-    await db.transaction((txn) async {
+      if (conflictRows.isNotEmpty) {
+        final conflict = BookRecord.fromMap(conflictRows.first);
+        final conflictId = conflict.id;
+
+        int? newerTimestamp(int? first, int? second) {
+          if (first == null) return second;
+          if (second == null) return first;
+          return max(first, second);
+        }
+
+        await txn.update(
+          'books',
+          {
+            ...metadata,
+            'last_read_chapter_idx':
+                max(existing.lastReadChapterIdx, conflict.lastReadChapterIdx),
+            'in_history': (existing.inHistory || conflict.inHistory) ? 1 : 0,
+            'in_bookmark': (existing.inBookmark || conflict.inBookmark) ? 1 : 0,
+            'notify_enabled':
+                (existing.notifyEnabled || conflict.notifyEnabled) ? 1 : 0,
+            'last_read_at':
+                newerTimestamp(existing.lastReadAt, conflict.lastReadAt),
+            'bookmarked_at':
+                newerTimestamp(existing.bookmarkedAt, conflict.bookmarkedAt),
+          },
+          where: 'id = ?',
+          whereArgs: [conflictId],
+        );
+
+        final terms = await txn.query(
+          'glossary_terms',
+          where: 'book_id = ?',
+          whereArgs: [bookId],
+        );
+        for (final term in terms) {
+          final targetTerms = await txn.query(
+            'glossary_terms',
+            where: 'book_id = ? AND src = ?',
+            whereArgs: [conflictId, term['src']],
+            limit: 1,
+          );
+          if (targetTerms.isEmpty) {
+            await txn.update(
+              'glossary_terms',
+              {'book_id': conflictId},
+              where: 'id = ?',
+              whereArgs: [term['id']],
+            );
+          } else if (term['locked'] == 1 && targetTerms.first['locked'] == 0) {
+            await txn.update(
+              'glossary_terms',
+              {
+                'vi': term['vi'],
+                'type': term['type'],
+                'locked': 1,
+                'hits': term['hits'],
+              },
+              where: 'id = ?',
+              whereArgs: [targetTerms.first['id']],
+            );
+          }
+        }
+
+        final rules = await txn.query(
+          'replace_rules',
+          where: "scope = 'book' AND book_id = ?",
+          whereArgs: [bookId],
+        );
+        for (final rule in rules) {
+          final targetRules = await txn.query(
+            'replace_rules',
+            columns: ['id'],
+            where: "scope = 'book' AND book_id = ? AND pattern = ?",
+            whereArgs: [conflictId, rule['pattern']],
+            limit: 1,
+          );
+          if (targetRules.isEmpty) {
+            await txn.update(
+              'replace_rules',
+              {'book_id': conflictId},
+              where: 'id = ?',
+              whereArgs: [rule['id']],
+            );
+          }
+        }
+
+        await txn.delete('books', where: 'id = ?', whereArgs: [bookId]);
+        return conflictId;
+      }
+
+      final switchedSource = (existing.sourceId != null &&
+              existing.sourceId!.isNotEmpty &&
+              existing.sourceId != sourceId) ||
+          (existing.url != null &&
+              existing.url!.isNotEmpty &&
+              existing.url != url);
+
       if (switchedSource) {
         await txn.delete(
           'chapters',
@@ -407,20 +557,14 @@ class BookRepository {
         {
           'source_id': sourceId,
           'url': url,
-          'match_status': 'matched',
+          ...metadata,
           if (switchedSource) 'total_chapters': 0,
           if (switchedSource) 'latest_chapter_title': null,
-          if (title != null && title.trim().isNotEmpty) 'title': title.trim(),
-          if (author != null && author.trim().isNotEmpty) 'author': author.trim(),
-          if (coverUrl != null && coverUrl.trim().isNotEmpty)
-            'cover_url': coverUrl.trim(),
-          if (genre != null && genre.trim().isNotEmpty) 'genre': genre.trim(),
-          if (status != null && status.trim().isNotEmpty) 'status': status.trim(),
-          if (intro != null && intro.trim().isNotEmpty) 'intro': intro.trim(),
         },
         where: 'id = ?',
         whereArgs: [bookId],
       );
+      return bookId;
     });
   }
 
@@ -438,11 +582,53 @@ class BookRepository {
     String bookId,
     List<ChapterRecord> chapters,
   ) async {
-    final batch = db.batch();
-    for (final ch in chapters) {
-      batch.insert(
+    await db.transaction((txn) async {
+      final books = await txn.query(
+        'books',
+        columns: ['id'],
+        where: 'id = ?',
+        whereArgs: [bookId],
+        limit: 1,
+      );
+      if (books.isEmpty) return;
+
+      final existing = await txn.query(
         'chapters',
-        {
+        columns: ['id', 'url', 'idx', 'title', 'published_at'],
+        where: 'book_id = ?',
+        whereArgs: [bookId],
+      );
+      final existingByUrl = {
+        for (final row in existing) row['url']! as String: row,
+      };
+      final existingIds = existing.map((row) => row['id']! as String).toSet();
+
+      for (final ch in chapters) {
+        final stored = existingByUrl[ch.url];
+        if (stored != null) {
+          if (stored['idx'] != ch.idx ||
+              stored['title'] != ch.title ||
+              (ch.publishedAt != null &&
+                  stored['published_at'] != ch.publishedAt)) {
+            final values = <String, Object?>{
+              'idx': ch.idx,
+              'title': ch.title,
+              if (ch.publishedAt != null) 'published_at': ch.publishedAt,
+            };
+            // Preserve the stored ID and content to avoid cascading deletes.
+            await txn.update(
+              'chapters',
+              values,
+              where: 'book_id = ? AND url = ?',
+              whereArgs: [bookId, ch.url],
+            );
+            existingByUrl[ch.url] = {...stored, ...values};
+          }
+          continue;
+        }
+
+        if (existingIds.contains(ch.id)) continue;
+        final values = <String, Object?>{
           'id': ch.id,
           'book_id': bookId,
           'idx': ch.idx,
@@ -451,22 +637,29 @@ class BookRepository {
           'published_at': ch.publishedAt,
           'raw_hash': ch.rawHash,
           'content_status': ch.contentStatus,
-        },
-        conflictAlgorithm: ConflictAlgorithm.ignore,
+        };
+        await txn.insert(
+          'chapters',
+          values,
+          conflictAlgorithm: ConflictAlgorithm.ignore,
+        );
+        // IDs can belong to another book. Ignored inserts keep last_insert_rowid.
+        final changes = await txn.rawQuery('SELECT changes() AS cnt');
+        if (changes.single['cnt'] == 0) continue;
+        existingByUrl[ch.url] = values;
+        existingIds.add(ch.id);
+      }
+
+      final countRows = await txn.rawQuery(
+        'SELECT COUNT(*) AS cnt FROM chapters WHERE book_id = ?',
+        [bookId],
       );
-    }
-    await batch.commit(noResult: true);
-    final countRows = await db.rawQuery(
-      'SELECT COUNT(*) AS cnt FROM chapters WHERE book_id = ?',
-      [bookId],
-    );
-    final totalCount = (countRows.first['cnt'] as int?) ?? chapters.length;
-    await db.update(
-      'books',
-      {'total_chapters': totalCount},
-      where: 'id = ?',
-      whereArgs: [bookId],
-    );
+      final totalCount = (countRows.first['cnt'] as int?) ?? 0;
+      await txn.rawUpdate(
+        'UPDATE books SET total_chapters = MAX(total_chapters, ?) WHERE id = ?',
+        [totalCount, bookId],
+      );
+    });
   }
 
   Future<void> saveChapterRaw({
@@ -475,21 +668,53 @@ class BookRepository {
     required String rawHash,
   }) async {
     final now = DateTime.now().millisecondsSinceEpoch;
-    await db.insert(
-      'chapter_raw',
-      {
-        'chapter_id': chapterId,
-        'raw_text': rawText,
-        'fetched_at': now,
-      },
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
-    await db.update(
-      'chapters',
-      {'raw_hash': rawHash, 'content_status': 'raw'},
-      where: 'id = ?',
-      whereArgs: [chapterId],
-    );
+    await db.transaction((txn) async {
+      final chapters = await txn.query(
+        'chapters',
+        columns: ['id', 'raw_hash', 'content_status'],
+        where: 'id = ?',
+        whereArgs: [chapterId],
+        limit: 1,
+      );
+      if (chapters.isEmpty) return;
+
+      final translations = await txn.query(
+        'translations',
+        columns: ['chapter_id'],
+        where: 'chapter_id = ?',
+        whereArgs: [chapterId],
+        limit: 1,
+      );
+      final hasTranslation = translations.isNotEmpty;
+      final existingRawHash = chapters.first['raw_hash'] as String?;
+      final existingStatus = chapters.first['content_status'] as String;
+      final String nextStatus;
+      if (!hasTranslation) {
+        nextStatus = 'raw';
+      } else if (existingStatus == 'stale' ||
+          (existingRawHash != null && existingRawHash != rawHash)) {
+        // Refetching cannot make an outdated translation current again.
+        nextStatus = 'stale';
+      } else {
+        nextStatus = 'translated';
+      }
+
+      await txn.insert(
+        'chapter_raw',
+        {
+          'chapter_id': chapterId,
+          'raw_text': rawText,
+          'fetched_at': now,
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+      await txn.update(
+        'chapters',
+        {'raw_hash': rawHash, 'content_status': nextStatus},
+        where: 'id = ?',
+        whereArgs: [chapterId],
+      );
+    });
   }
 
   Future<ChapterContentRecord?> getChapterContent(String chapterId) async {
@@ -620,29 +845,48 @@ class BookRepository {
     required int chapterIdx,
     required double scrollPercent,
     double scrollOffset = 0.0,
+    bool markInHistory = true,
   }) async {
     final now = DateTime.now().millisecondsSinceEpoch;
-    await db.insert(
-      'reading_progress',
-      {
-        'book_id': bookId,
-        'chapter_id': chapterId,
-        'scroll_percent': scrollPercent,
-        'scroll_offset': scrollOffset,
-        'updated_at': now,
-      },
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
-    await db.update(
-      'books',
-      {
-        'in_history': 1,
-        'last_read_chapter_idx': chapterIdx,
-        'last_read_at': now,
-      },
-      where: 'id = ?',
-      whereArgs: [bookId],
-    );
+    await db.transaction((txn) async {
+      final books = await txn.query(
+        'books',
+        columns: ['id'],
+        where: 'id = ?',
+        whereArgs: [bookId],
+        limit: 1,
+      );
+      if (books.isEmpty) return;
+
+      final chapters = await txn.query(
+        'chapters',
+        columns: ['id'],
+        where: 'id = ? AND book_id = ?',
+        whereArgs: [chapterId, bookId],
+        limit: 1,
+      );
+      await txn.insert(
+        'reading_progress',
+        {
+          'book_id': bookId,
+          'chapter_id': chapters.isEmpty ? null : chapterId,
+          'scroll_percent': scrollPercent,
+          'scroll_offset': scrollOffset,
+          'updated_at': now,
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+      await txn.update(
+        'books',
+        {
+          if (markInHistory) 'in_history': 1,
+          'last_read_chapter_idx': chapterIdx,
+          'last_read_at': now,
+        },
+        where: 'id = ?',
+        whereArgs: [bookId],
+      );
+    });
   }
 
   Future<List<ReplaceRule>> listReplaceRules({String? bookId}) async {
@@ -708,6 +952,7 @@ class BookRepository {
     required String chapterId,
     required String sourceText,
     String? bookId,
+    Duration isolateTimeout = const Duration(seconds: 3),
   }) async {
     final rules = await listReplaceRules(bookId: bookId);
     if (rules.isEmpty) return sourceText;
@@ -728,7 +973,13 @@ class BookRepository {
       sourceText: sourceText,
       rules: rules,
       bookId: bookId,
+      timeout: isolateTimeout,
     );
+
+    if (result.skippedInvalidRuleIds.contains('timeout') ||
+        result.skippedInvalidRuleIds.contains('error')) {
+      return result.renderedText;
+    }
 
     await db.insert(
       'render_cache',
@@ -742,91 +993,254 @@ class BookRepository {
     return result.renderedText;
   }
 
-  /// Tìm kiếm toàn văn trong các chương đã tải/dịch của 1 bộ truyện (GĐ 16.2, 0 đổi DB).
+  /// Áp `replace_rules` theo lô cho nhiều chương (ví dụ khi xuất EPUB truyện dài),
+  /// chỉ spawn 1 Isolate cho mỗi lô [batchSize] chương thay vì 1 Isolate/chương (SEC-05).
+  Future<Map<String, String>> getRenderedChapterTextsBatch({
+    required Map<String, String> chapterSourceTexts,
+    String? bookId,
+    int batchSize = 250,
+    Duration isolateTimeout = const Duration(seconds: 15),
+    void Function(int batchCount)? onIsolateBatchRun,
+  }) async {
+    if (chapterSourceTexts.isEmpty) return const {};
+    final rules = await listReplaceRules(bookId: bookId);
+    if (rules.isEmpty) return Map<String, String>.from(chapterSourceTexts);
+
+    final version = TextReplacerIsolate.computeRulesVersion(rules);
+    final rendered = <String, String>{};
+    final uncached = <String, String>{};
+    final allIds = chapterSourceTexts.keys.toList();
+
+    // Đọc render_cache theo từng cụm 400 ID để không vượt giới hạn bind parameter SQLite (999).
+    const queryChunkSize = 400;
+    for (var i = 0; i < allIds.length; i += queryChunkSize) {
+      final chunkIds = allIds.sublist(
+        i,
+        min(i + queryChunkSize, allIds.length),
+      );
+      final placeholders = List.filled(chunkIds.length, '?').join(',');
+      final rows = await db.rawQuery(
+        'SELECT chapter_id, rendered_text FROM render_cache '
+        'WHERE rules_version = ? AND chapter_id IN ($placeholders)',
+        [version, ...chunkIds],
+      );
+      for (final row in rows) {
+        rendered[row['chapter_id']! as String] = row['rendered_text']! as String;
+      }
+    }
+
+    for (final entry in chapterSourceTexts.entries) {
+      if (!rendered.containsKey(entry.key)) {
+        uncached[entry.key] = entry.value;
+      }
+    }
+    if (uncached.isEmpty) return rendered;
+
+    final safeBatchSize = batchSize.clamp(1, 500);
+    final uncachedEntries = uncached.entries.toList();
+    var batchesRun = 0;
+    for (var i = 0; i < uncachedEntries.length; i += safeBatchSize) {
+      final slice = Map<String, String>.fromEntries(
+        uncachedEntries.sublist(
+          i,
+          min(i + safeBatchSize, uncachedEntries.length),
+        ),
+      );
+      batchesRun++;
+      final batchRes = await TextReplacerIsolate.applyBatchInIsolate(
+        chapterTexts: slice,
+        rules: rules,
+        bookId: bookId,
+        timeout: isolateTimeout,
+      );
+      rendered.addAll(batchRes.renderedTexts);
+      if (!batchRes.hadTimeoutOrError) {
+        await db.transaction((txn) async {
+          for (final entry in batchRes.renderedTexts.entries) {
+            await txn.insert(
+              'render_cache',
+              {
+                'chapter_id': entry.key,
+                'rules_version': version,
+                'rendered_text': entry.value,
+              },
+              conflictAlgorithm: ConflictAlgorithm.replace,
+            );
+          }
+        });
+      }
+    }
+    onIsolateBatchRun?.call(batchesRun);
+    return rendered;
+  }
+
+  /// Áp `replace_rules` theo từng đoạn trong 1 Isolate duy nhất để bảo toàn
+  /// chỉ số 1-1 với `translations.paragraphs_json` ngay cả khi quy tắc chèn `\n\n`
+  /// hoặc xóa rỗng một đoạn (USR-02).
+  Future<List<String>> getRenderedTranslatedParagraphs({
+    required List<String> paragraphs,
+    String? bookId,
+    Duration isolateTimeout = const Duration(seconds: 3),
+  }) async {
+    if (paragraphs.isEmpty) return const [];
+    final rules = await listReplaceRules(bookId: bookId);
+    if (rules.isEmpty) return List<String>.from(paragraphs);
+    final indexed = <String, String>{
+      for (var i = 0; i < paragraphs.length; i++) '$i': paragraphs[i],
+    };
+    final res = await TextReplacerIsolate.applyBatchInIsolate(
+      chapterTexts: indexed,
+      rules: rules,
+      bookId: bookId,
+      timeout: isolateTimeout,
+    );
+    return [
+      for (var i = 0; i < paragraphs.length; i++)
+        res.renderedTexts['$i'] ?? paragraphs[i],
+    ];
+  }
+
+  /// Tìm kiếm toàn văn trong các chương đã tải/dịch của 1 bộ truyện (GĐ 16.2 / SEC-05, 0 đổi DB).
+  /// Dùng lọc SQLite `LIKE` cho truy vấn ASCII/CJK không phân biệt hoa-thường Unicode,
+  /// và phân trang theo lô nhỏ (100 chương/lượt) cho truy vấn tiếng Việt có dấu để tránh OOM.
   Future<List<BookChapterSearchHit>> searchChaptersInBook({
     required String bookId,
     required String query,
     int limit = 60,
   }) async {
     final trimmed = query.trim();
-    if (trimmed.isEmpty) return const [];
+    if (trimmed.isEmpty || limit <= 0) return const [];
     final lowerQuery = trimmed.toLowerCase();
 
-    final rows = await db.rawQuery(
-      '''
-      SELECT c.id, c.idx, c.title,
-             t.translated_title, t.paragraphs_json,
-             r.raw_text
-      FROM chapters c
-      LEFT JOIN translations t ON t.chapter_id = c.id
-      LEFT JOIN chapter_raw r ON r.chapter_id = c.id
-      WHERE c.book_id = ?
-        AND (t.chapter_id IS NOT NULL OR r.chapter_id IS NOT NULL)
-      ORDER BY c.idx ASC
-      ''',
-      [bookId],
-    );
+    final isPureAscii = RegExp(r'^[\x00-\x7F]+$').hasMatch(trimmed);
+    final isCaseInvariant = lowerQuery == trimmed.toUpperCase();
+    final hasJsonEscapeRisk = trimmed.contains('"') || trimmed.contains(r'\');
+    final canUseSqliteLike =
+        (isPureAscii || isCaseInvariant) && !hasJsonEscapeRisk;
+
+    final escapedLike = trimmed
+        .replaceAll(r'\', r'\\')
+        .replaceAll('%', r'\%')
+        .replaceAll('_', r'\_');
+    final likePattern = '%$escapedLike%';
 
     final hits = <BookChapterSearchHit>[];
-    for (final row in rows) {
-      if (hits.length >= limit) break;
-      final chapterId = row['id']! as String;
-      final idx = (row['idx'] as int?) ?? 0;
-      final rawTitle = (row['title'] as String?) ?? '';
-      final trTitle = (row['translated_title'] as String?)?.trim();
-      final displayTitle =
-          (trTitle != null && trTitle.isNotEmpty) ? trTitle : rawTitle;
+    const pageSize = 100;
+    var offset = 0;
 
-      String? translatedBody;
-      final paraJson = row['paragraphs_json'] as String?;
-      if (paraJson != null && paraJson.isNotEmpty) {
-        try {
-          final decoded = jsonDecode(paraJson);
-          if (decoded is List) {
-            translatedBody = decoded.map((e) => e.toString()).join('\n');
-          }
-        } catch (_) {}
-      }
-
-      if (translatedBody != null &&
-          translatedBody.toLowerCase().contains(lowerQuery)) {
-        hits.add(
-          BookChapterSearchHit(
-            chapterId: chapterId,
-            chapterIdx: idx,
-            chapterTitle: displayTitle,
-            snippet: _buildSearchSnippet(translatedBody, lowerQuery),
-            isFromTranslation: true,
-          ),
+    while (hits.length < limit) {
+      final List<Map<String, Object?>> rows;
+      if (canUseSqliteLike) {
+        rows = await db.rawQuery(
+          '''
+          SELECT c.id, c.idx, c.title,
+                 t.translated_title, t.paragraphs_json,
+                 r.raw_text
+          FROM chapters c
+          LEFT JOIN translations t ON t.chapter_id = c.id
+          LEFT JOIN chapter_raw r ON r.chapter_id = c.id
+          WHERE c.book_id = ?
+            AND (t.chapter_id IS NOT NULL OR r.chapter_id IS NOT NULL)
+            AND (
+              c.title LIKE ? ESCAPE '\\'
+              OR t.translated_title LIKE ? ESCAPE '\\'
+              OR t.paragraphs_json LIKE ? ESCAPE '\\'
+              OR r.raw_text LIKE ? ESCAPE '\\'
+            )
+          ORDER BY c.idx ASC
+          LIMIT ? OFFSET ?
+          ''',
+          [
+            bookId,
+            likePattern,
+            likePattern,
+            likePattern,
+            likePattern,
+            pageSize,
+            offset,
+          ],
         );
-        continue;
-      }
-
-      final rawBody = (row['raw_text'] as String?) ?? '';
-      if (rawBody.isNotEmpty && rawBody.toLowerCase().contains(lowerQuery)) {
-        hits.add(
-          BookChapterSearchHit(
-            chapterId: chapterId,
-            chapterIdx: idx,
-            chapterTitle: displayTitle,
-            snippet: _buildSearchSnippet(rawBody, lowerQuery),
-            isFromTranslation: false,
-          ),
-        );
-        continue;
-      }
-
-      if (displayTitle.toLowerCase().contains(lowerQuery)) {
-        hits.add(
-          BookChapterSearchHit(
-            chapterId: chapterId,
-            chapterIdx: idx,
-            chapterTitle: displayTitle,
-            snippet: displayTitle,
-            isFromTranslation: trTitle != null && trTitle.isNotEmpty,
-          ),
+      } else {
+        rows = await db.rawQuery(
+          '''
+          SELECT c.id, c.idx, c.title,
+                 t.translated_title, t.paragraphs_json,
+                 r.raw_text
+          FROM chapters c
+          LEFT JOIN translations t ON t.chapter_id = c.id
+          LEFT JOIN chapter_raw r ON r.chapter_id = c.id
+          WHERE c.book_id = ?
+            AND (t.chapter_id IS NOT NULL OR r.chapter_id IS NOT NULL)
+          ORDER BY c.idx ASC
+          LIMIT ? OFFSET ?
+          ''',
+          [bookId, pageSize, offset],
         );
       }
+
+      if (rows.isEmpty) break;
+      for (final row in rows) {
+        if (hits.length >= limit) break;
+        final chapterId = row['id']! as String;
+        final idx = (row['idx'] as int?) ?? 0;
+        final rawTitle = (row['title'] as String?) ?? '';
+        final trTitle = (row['translated_title'] as String?)?.trim();
+        final displayTitle =
+            (trTitle != null && trTitle.isNotEmpty) ? trTitle : rawTitle;
+
+        String? translatedBody;
+        final paraJson = row['paragraphs_json'] as String?;
+        if (paraJson != null && paraJson.isNotEmpty) {
+          try {
+            final decoded = jsonDecode(paraJson);
+            if (decoded is List) {
+              translatedBody = decoded.map((e) => e.toString()).join('\n');
+            }
+          } catch (_) {}
+        }
+
+        if (translatedBody != null &&
+            translatedBody.toLowerCase().contains(lowerQuery)) {
+          hits.add(
+            BookChapterSearchHit(
+              chapterId: chapterId,
+              chapterIdx: idx,
+              chapterTitle: displayTitle,
+              snippet: _buildSearchSnippet(translatedBody, lowerQuery),
+              isFromTranslation: true,
+            ),
+          );
+          continue;
+        }
+
+        final rawBody = (row['raw_text'] as String?) ?? '';
+        if (rawBody.isNotEmpty && rawBody.toLowerCase().contains(lowerQuery)) {
+          hits.add(
+            BookChapterSearchHit(
+              chapterId: chapterId,
+              chapterIdx: idx,
+              chapterTitle: displayTitle,
+              snippet: _buildSearchSnippet(rawBody, lowerQuery),
+              isFromTranslation: false,
+            ),
+          );
+          continue;
+        }
+
+        if (displayTitle.toLowerCase().contains(lowerQuery)) {
+          hits.add(
+            BookChapterSearchHit(
+              chapterId: chapterId,
+              chapterIdx: idx,
+              chapterTitle: displayTitle,
+              snippet: displayTitle,
+              isFromTranslation: trTitle != null && trTitle.isNotEmpty,
+            ),
+          );
+        }
+      }
+      if (rows.length < pageSize) break;
+      offset += pageSize;
     }
     return hits;
   }
@@ -937,6 +1351,15 @@ class BookRepository {
   }) async {
     final now = DateTime.now().millisecondsSinceEpoch;
     await db.transaction((txn) async {
+      final chapters = await txn.query(
+        'chapters',
+        columns: ['id'],
+        where: 'id = ? AND book_id = ?',
+        whereArgs: [chapterId, bookId],
+        limit: 1,
+      );
+      if (chapters.isEmpty) return;
+
       await txn.insert(
         'translations',
         {
@@ -977,15 +1400,19 @@ class BookRepository {
           limit: 1,
         );
         if (existing.isEmpty) {
-          await txn.insert('glossary_terms', {
-            'id': 'gl_${bookId}_${src.hashCode.abs()}',
-            'book_id': bookId,
-            'src': src,
-            'vi': vi,
-            'type': term.type,
-            'locked': 0,
-            'hits': 1,
-          });
+          await txn.insert(
+            'glossary_terms',
+            {
+              'id': stableGlossaryId(bookId, src),
+              'book_id': bookId,
+              'src': src,
+              'vi': vi,
+              'type': term.type,
+              'locked': 0,
+              'hits': 1,
+            },
+            conflictAlgorithm: ConflictAlgorithm.ignore,
+          );
         } else {
           final isLocked = ((existing.first['locked'] as int?) ?? 0) == 1;
           final oldType = ((existing.first['type'] as String?) ?? '').toLowerCase();
@@ -1101,13 +1528,14 @@ class BookRepository {
   }
 
   Future<void> pauseQueueSession(String sessionId) async {
+    // Chỉ tạm dừng các mục chưa chạy để không làm mất dấu executor đang giữ mục `running`.
     await db.update(
       'download_queue',
       {
         'status': 'paused',
         'updated_at': DateTime.now().millisecondsSinceEpoch,
       },
-      where: "session_id = ? AND status IN ('pending', 'running')",
+      where: "session_id = ? AND status = 'pending'",
       whereArgs: [sessionId],
     );
   }

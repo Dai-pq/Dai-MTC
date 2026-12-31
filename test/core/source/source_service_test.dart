@@ -256,6 +256,135 @@ void main() {
       expect(storedBook?.author, 'Tác Giả Mẫu');
     });
 
+    for (final mode in ['existing', 'new', 'deleted']) {
+      test('TOC sync preserves concurrent user state ($mode book)', () async {
+        final database = await AppDatabase.openInMemory();
+        addTearDown(database.close);
+        final repo = BookRepository(database.db);
+        const source = SourcePluginRecord(
+          id: 'state-source',
+          name: 'State Fixture',
+          baseUrl: 'https://state-fixture.invalid',
+          lang: 'vi',
+          charset: 'utf-8',
+          ruleJson: '''
+          {
+            "schema_version": 1,
+            "detail": { "title_selector": "h1" },
+            "toc": {
+              "item_selector": ".toc a",
+              "next_page_selector": ".next",
+              "max_pages": 2
+            },
+            "chapter": { "content_selector": "#content" }
+          }
+          ''',
+        );
+        await database.db.insert('sources', {
+          'id': source.id,
+          'name': source.name,
+          'base_url': source.baseUrl,
+          'lang': source.lang,
+          'charset': source.charset,
+          'rule_json': source.ruleJson,
+        });
+        const book = BookRecord(
+          id: 'state-book',
+          sourceId: 'state-source',
+          url: 'https://state-fixture.invalid/page1',
+          bookIdentityKey: 'state-fixture-book',
+          title: 'Sách mẫu ban đầu',
+        );
+        if (mode != 'new') await repo.upsertBook(book);
+
+        Future<void>? userChanges;
+        BookRecord? changedBook;
+        final progress = <int>[];
+        final service = _buildService((options) async {
+          final secondPage = options.uri.path == '/page2';
+          // onProgress is synchronous; wait here to finish the user's DB writes
+          // before the second network response can trigger another snapshot.
+          if (secondPage) await userChanges;
+          final html = secondPage
+              ? '''
+                <div class="toc">
+                  <a href="/chapter3">Chương 3 mẫu</a>
+                </div>
+                '''
+              : '''
+                <h1>Sách mẫu cập nhật</h1>
+                <div class="toc">
+                  <a href="/chapter1">Chương 1 mẫu</a>
+                  <a href="/chapter2">Chương 2 mẫu</a>
+                </div>
+                <a class="next" href="/page2">Trang sau</a>
+                ''';
+          return ResponseBody.fromBytes(
+            utf8.encode(html),
+            200,
+            headers: {
+              Headers.contentTypeHeader: ['text/html; charset=utf-8'],
+            },
+          );
+        });
+        Future<void> updateUserState() async {
+          if (mode == 'deleted') {
+            await database.db.delete(
+              'books',
+              where: 'id = ?',
+              whereArgs: [book.id],
+            );
+            return;
+          }
+          final chapters = await repo.listChapters(book.id);
+          expect(chapters, hasLength(2));
+          await repo.toggleBookmark(book.id, true);
+          await repo.toggleNotify(book.id, true);
+          await repo.saveReadingProgress(
+            bookId: book.id,
+            chapterId: chapters[1].id,
+            chapterIdx: 2,
+            scrollPercent: 0.5,
+          );
+          changedBook = await repo.getBook(book.id);
+        }
+
+        await service.syncBookDetailAndToc(
+          bookRepo: repo,
+          source: source,
+          book: book,
+          onProgress: (count) {
+            progress.add(count);
+            if (progress.length == 1) userChanges = updateUserState();
+          },
+        );
+        await userChanges;
+
+        final storedBook = await repo.getBook(book.id);
+        final chapters = await repo.listChapters(book.id);
+        expect(progress, [2, 3]);
+        if (mode == 'deleted') {
+          expect(storedBook, isNull);
+          expect(chapters, isEmpty);
+        } else {
+          expect(storedBook?.title, 'Sách mẫu cập nhật');
+          expect(storedBook?.inBookmark, isTrue);
+          expect(storedBook?.notifyEnabled, isTrue);
+          expect(storedBook?.inHistory, isTrue);
+          expect(storedBook?.lastReadChapterIdx, 2);
+          expect(storedBook?.bookmarkedAt, changedBook?.bookmarkedAt);
+          expect(storedBook?.lastReadAt, changedBook?.lastReadAt);
+          expect(changedBook?.bookmarkedAt, isNotNull);
+          expect(changedBook?.lastReadAt, isNotNull);
+          expect(storedBook?.totalChapters, 3);
+          expect(chapters.map((chapter) => chapter.idx), [1, 2, 3]);
+          final readingProgress = await repo.getReadingProgress(book.id);
+          expect(readingProgress?.chapterId, chapters[1].id);
+          expect(readingProgress?.scrollPercent, 0.5);
+        }
+      });
+    }
+
     test('fetches multi-page GBK chapter from fixtures and respects next_page_text_contains', () async {
       final part1Bytes = File('test/fixtures/cn_biquge_gbk_style/chapter1_part1.html')
           .readAsBytesSync();

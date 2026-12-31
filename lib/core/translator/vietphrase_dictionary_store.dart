@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart' as sqflite;
@@ -32,11 +34,17 @@ class VietPhraseDictionaryStats {
 }
 
 /// Quản lý lưu/nạp bộ từ điển VietPhrase cục bộ do người dùng nhập (0 dependency ngoài, GPL-3.0).
+/// Parse từ điển chạy trong `Isolate.run` và có trần dung lượng để tránh treo UI / OOM (SEC-05).
 class VietPhraseDictionaryStore {
-  VietPhraseDictionaryStore({Directory? customDirectory})
-      : _customDirectory = customDirectory;
+  static const int maxLayerFileBytes = 25 * 1024 * 1024;
+
+  VietPhraseDictionaryStore({
+    Directory? customDirectory,
+    this.maxFileBytes = maxLayerFileBytes,
+  }) : _customDirectory = customDirectory;
 
   final Directory? _customDirectory;
+  final int maxFileBytes;
 
   Future<Directory> _resolveDir() async {
     if (_customDirectory != null) {
@@ -59,11 +67,37 @@ class VietPhraseDictionaryStore {
     return dir;
   }
 
+  /// Đọc tệp từ điển và parse trên Isolate riêng, chặn tệp vượt quá [maxFileBytes].
+  Future<int> saveLayerFile(VietPhraseLayer layer, String filePath) async {
+    final file = File(filePath);
+    if (!await file.exists()) {
+      throw FormatException('Không tìm thấy tệp từ điển: $filePath');
+    }
+    final byteLen = await file.length();
+    if (byteLen > maxFileBytes) {
+      final limitMb = (maxFileBytes / (1024 * 1024)).toStringAsFixed(0);
+      throw FormatException(
+        'Tệp từ điển vượt quá giới hạn $limitMb MB. Hãy tách nhỏ hoặc lọc bớt mục thừa.',
+      );
+    }
+    final rawText = await Isolate.run(() => File(filePath).readAsStringSync());
+    return saveLayerText(layer, rawText);
+  }
+
   Future<int> saveLayerText(VietPhraseLayer layer, String rawText) async {
+    final byteLen = utf8.encode(rawText).length;
+    if (byteLen > maxFileBytes) {
+      final limitMb = (maxFileBytes / (1024 * 1024)).toStringAsFixed(0);
+      throw FormatException(
+        'Nội dung từ điển vượt quá giới hạn $limitMb MB.',
+      );
+    }
     final dir = await _resolveDir();
     final file = File(p.join(dir.path, layer.fileName));
     await file.writeAsString(rawText);
-    return VietPhraseDictionary.parseKeyValueText(rawText).length;
+    return Isolate.run(
+      () => VietPhraseDictionary.parseKeyValueText(rawText).length,
+    );
   }
 
   Future<String> readLayerText(VietPhraseLayer layer) async {
@@ -77,19 +111,30 @@ class VietPhraseDictionaryStore {
     final namesRaw = await readLayerText(VietPhraseLayer.names);
     final vpRaw = await readLayerText(VietPhraseLayer.vietPhrase);
     final hvRaw = await readLayerText(VietPhraseLayer.hanViet);
-    return VietPhraseDictionary(
-      names: VietPhraseDictionary.parseKeyValueText(namesRaw),
-      vietPhrase: VietPhraseDictionary.parseKeyValueText(vpRaw),
-      hanViet: VietPhraseDictionary.parseKeyValueText(hvRaw),
+    return Isolate.run(
+      () => VietPhraseDictionary(
+        names: VietPhraseDictionary.parseKeyValueText(namesRaw),
+        vietPhrase: VietPhraseDictionary.parseKeyValueText(vpRaw),
+        hanViet: VietPhraseDictionary.parseKeyValueText(hvRaw),
+      ),
     );
   }
 
   Future<VietPhraseDictionaryStats> loadStats() async {
-    final dict = await loadDictionary();
+    final namesRaw = await readLayerText(VietPhraseLayer.names);
+    final vpRaw = await readLayerText(VietPhraseLayer.vietPhrase);
+    final hvRaw = await readLayerText(VietPhraseLayer.hanViet);
+    final counts = await Isolate.run(() {
+      return (
+        names: VietPhraseDictionary.parseKeyValueText(namesRaw).length,
+        vp: VietPhraseDictionary.parseKeyValueText(vpRaw).length,
+        hv: VietPhraseDictionary.parseKeyValueText(hvRaw).length,
+      );
+    });
     return VietPhraseDictionaryStats(
-      namesCount: dict.namesCount,
-      vietPhraseCount: dict.vietPhraseCount,
-      hanVietCount: dict.hanVietCount,
+      namesCount: counts.names,
+      vietPhraseCount: counts.vp,
+      hanVietCount: counts.hv,
     );
   }
 

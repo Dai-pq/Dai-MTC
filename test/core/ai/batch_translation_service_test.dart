@@ -26,6 +26,113 @@ class _BatchMockAdapter implements HttpClientAdapter {
 void main() {
   final geminiPreset = AiProviderPreset.onboardingPresets.first;
 
+  const securityJobs = [
+    BatchChapterJob(
+      customId: 'sample',
+      request: TranslationRequest(
+        rawTitle: 'Sample',
+        paragraphs: ['Sample text.'],
+        sourceLang: 'en',
+      ),
+    ),
+  ];
+
+  for (final stage in ['upload', 'submit', 'poll', 'download', 'gemini']) {
+    test('wraps and redacts DioException during Batch $stage', () async {
+      final seenPaths = <String>[];
+      final dio = Dio()
+        ..httpClientAdapter = _BatchMockAdapter((options) async {
+          seenPaths.add(options.uri.path);
+          final path = options.uri.path;
+          final shouldFail =
+              (stage == 'upload' && path.endsWith('/files')) ||
+                  (stage == 'submit' && path.endsWith('/batches')) ||
+                  (stage == 'poll' && path.endsWith('/batches/sample')) ||
+                  (stage == 'download' && path.endsWith('/content')) ||
+                  (stage == 'gemini' && path.endsWith(':batchGenerateContent'));
+          if (shouldFail) {
+            throw DioException(
+              requestOptions: options,
+              type: DioExceptionType.badResponse,
+              response: Response<dynamic>(
+                requestOptions: options,
+                statusCode: 503,
+              ),
+              message: 'Unavailable custom-secret sk-0123456789_example '
+                  'AIza0123456789_example x-goog-api-key: header123 '
+                  'bEaReR token123',
+            );
+          }
+          return ResponseBody.fromString(
+            jsonEncode({
+              'id': 'file_input',
+              'status': 'completed',
+              'output_file_id': 'file_output',
+            }),
+            200,
+            headers: {
+              Headers.contentTypeHeader: ['application/json'],
+            },
+          );
+        });
+      final service = BatchTranslationService(
+        preset: geminiPreset,
+        apiKey: ' custom-\nsecret ',
+        baseUrlOverride: 'https://batch.example.invalid/v1',
+        dio: dio,
+      );
+      final Future<Object> operation;
+      if (stage == 'poll' || stage == 'download') {
+        operation = service.pollOpenAiCompatibleBatch('sample');
+      } else if (stage == 'gemini') {
+        operation = service.submitGeminiInlineBatch(
+          securityJobs,
+          geminiApiRoot: 'https://batch.example.invalid/v1beta',
+        );
+      } else {
+        operation = service.submitOpenAiCompatibleBatch(securityJobs);
+      }
+
+      await expectLater(
+        operation,
+        throwsA(
+          isA<AiEngineException>()
+              .having((e) => e.statusCode, 'statusCode', 503)
+              .having(
+                (e) => e.message,
+                'redacted message',
+                allOf(
+                  contains('[REDACTED]'),
+                  isNot(contains('custom-secret')),
+                  isNot(contains('sk-0123456789_example')),
+                  isNot(contains('AIza0123456789_example')),
+                  isNot(contains('header123')),
+                  isNot(contains('token123')),
+                ),
+              ),
+        ),
+      );
+      expect(
+        seenPaths,
+        hasLength(stage == 'submit' || stage == 'download' ? 2 : 1),
+      );
+    });
+  }
+
+  test('redacts inactive provider keys in Batch output errors', () {
+    final service = BatchTranslationService(
+      preset: geminiPreset,
+      apiKey: 'custom-secret',
+    );
+    final outputs = service.parseOpenAiBatchOutputJsonl(
+      jsonEncode({
+        'custom_id': 'sample',
+        'error': 'sk-or-v1-0123456789_example AIza0123456789_example custom-secret',
+      }),
+    );
+    expect(outputs.single.error, '[REDACTED] [REDACTED] [REDACTED]');
+  });
+
   test('BatchTranslationService executes OpenAI-compatible 4-step Batch lifecycle and parses outputs', () async {
     final seenPaths = <String>[];
     final dio = Dio()

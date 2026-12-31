@@ -97,6 +97,7 @@ class SourceService {
       mirrorUrls: source.mirrorUrls,
       headers: mergedHeaders,
       charset: source.charset,
+      sourceLang: source.lang,
       timeoutMs: source.timeoutMs,
     );
   }
@@ -387,36 +388,84 @@ class SourceService {
       throw const SourceServiceException('Truyện chưa có URL nguồn để tải mục lục.');
     }
 
+    var bookWasPersisted = await bookRepo.getBook(book.id) != null;
     Future<void> persistSnapshot(
       FetchedBookDetail detail,
       List<ParsedTocItem> chaptersToUpsert,
     ) async {
-      final updatedBook = BookRecord(
-        id: book.id,
-        sourceId: book.sourceId ?? source.id,
-        url: url,
-        bookIdentityKey: book.bookIdentityKey,
-        matchStatus: 'matched',
-        title: detail.title.isNotEmpty ? detail.title : book.title,
-        author: detail.author.isNotEmpty ? detail.author : book.author,
-        coverUrl: detail.coverUrl ?? book.coverUrl,
-        intro: detail.intro.isNotEmpty ? detail.intro : book.intro,
-        genre: detail.genre.isNotEmpty ? detail.genre : book.genre,
-        status: detail.status,
-        rating: book.rating,
-        totalChapters: detail.chapters.length,
-        latestChapterTitle: detail.chapters.isNotEmpty
-            ? detail.chapters.last.title
-            : book.latestChapterTitle,
-        inHistory: book.inHistory,
-        inBookmark: book.inBookmark,
-        notifyEnabled: book.notifyEnabled,
-        lastReadChapterIdx: book.lastReadChapterIdx,
-        lastReadAt: book.lastReadAt,
-        bookmarkedAt: book.bookmarkedAt,
-        lastCheckAt: DateTime.now().millisecondsSinceEpoch,
-      );
-      await bookRepo.upsertBook(updatedBook);
+      final saved = await bookRepo.db.transaction<bool>((txn) async {
+        final rows = await txn.query(
+          'books',
+          where: 'id = ?',
+          whereArgs: [book.id],
+          limit: 1,
+        );
+        // Keep legacy callers that pass a new book, but never restore a deleted one.
+        if (rows.isEmpty && bookWasPersisted) return false;
+        final now = DateTime.now().millisecondsSinceEpoch;
+        if (rows.isEmpty) {
+          await txn.insert(
+            'books',
+            BookRecord(
+              id: book.id,
+              sourceId: book.sourceId ?? source.id,
+              url: url,
+              bookIdentityKey: book.bookIdentityKey,
+              matchStatus: 'matched',
+              title: detail.title.isNotEmpty ? detail.title : book.title,
+              author: detail.author.isNotEmpty ? detail.author : book.author,
+              coverUrl: detail.coverUrl ?? book.coverUrl,
+              intro: detail.intro.isNotEmpty ? detail.intro : book.intro,
+              genre: detail.genre.isNotEmpty ? detail.genre : book.genre,
+              status: detail.status,
+              rating: book.rating,
+              totalChapters: book.totalChapters > detail.chapters.length
+                  ? book.totalChapters
+                  : detail.chapters.length,
+              latestChapterTitle: detail.chapters.isNotEmpty
+                  ? detail.chapters.last.title
+                  : book.latestChapterTitle,
+              inHistory: book.inHistory,
+              inBookmark: book.inBookmark,
+              notifyEnabled: book.notifyEnabled,
+              lastReadChapterIdx: book.lastReadChapterIdx,
+              lastReadAt: book.lastReadAt,
+              bookmarkedAt: book.bookmarkedAt,
+              lastCheckAt: now,
+            ).toMap(),
+          );
+          return true;
+        }
+        final latestBook = BookRecord.fromMap(rows.first);
+        // Chỉ cập nhật cột metadata trong cùng transaction để không bao giờ ghi đè trạng thái người dùng.
+        await txn.update(
+          'books',
+          {
+            'source_id': latestBook.sourceId ?? source.id,
+            'url': url,
+            'match_status': 'matched',
+            'title': detail.title.isNotEmpty ? detail.title : latestBook.title,
+            'author':
+                detail.author.isNotEmpty ? detail.author : latestBook.author,
+            'cover_url': detail.coverUrl ?? latestBook.coverUrl,
+            'intro': detail.intro.isNotEmpty ? detail.intro : latestBook.intro,
+            'genre': detail.genre.isNotEmpty ? detail.genre : latestBook.genre,
+            'status': detail.status,
+            'total_chapters': latestBook.totalChapters > detail.chapters.length
+                ? latestBook.totalChapters
+                : detail.chapters.length,
+            'latest_chapter_title': detail.chapters.isNotEmpty
+                ? detail.chapters.last.title
+                : latestBook.latestChapterTitle,
+            'last_check_at': now,
+          },
+          where: 'id = ?',
+          whereArgs: [book.id],
+        );
+        return true;
+      });
+      if (!saved) return;
+      bookWasPersisted = true;
 
       if (chaptersToUpsert.isNotEmpty) {
         final chapterRecords = chaptersToUpsert

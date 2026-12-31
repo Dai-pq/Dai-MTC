@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
 import 'core/storage/app_database.dart';
 import 'core/storage/providers.dart';
@@ -25,17 +26,36 @@ Future<void> main() async {
   );
 }
 
-class OpenNovelAiApp extends StatelessWidget {
-  const OpenNovelAiApp({super.key});
+class OpenNovelAiApp extends StatefulWidget {
+  const OpenNovelAiApp({
+    this.initialLocation = '/library',
+    super.key,
+  });
+
+  final String initialLocation;
+
+  @override
+  State<OpenNovelAiApp> createState() => _OpenNovelAiAppState();
+}
+
+class _OpenNovelAiAppState extends State<OpenNovelAiApp> {
+  late final GoRouter _router = createAppRouter(
+    initialLocation: widget.initialLocation,
+  );
+
+  @override
+  void dispose() {
+    _router.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    final router = createAppRouter();
     return MaterialApp.router(
       title: 'OpenNovelAI',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.dark(),
-      routerConfig: router,
+      routerConfig: _router,
     );
   }
 }

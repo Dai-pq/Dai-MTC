@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/ai/ai_error_formatter.dart';
 import '../../core/storage/backup_service.dart';
 import '../../core/storage/providers.dart';
+import '../../workers/download_queue_worker.dart';
 
 /// Màn hình Sao lưu & Khôi phục dữ liệu cục bộ an toàn (GĐ 14.4).
 /// Tuyệt đối không xuất API Key và Cookie Cloudflare.
@@ -48,7 +49,12 @@ class _BackupRestoreScreenState extends ConsumerState<BackupRestoreScreen> {
       });
     } catch (e) {
       if (mounted) {
-        setState(() => _statusMessage = 'Lỗi tạo bản sao lưu: $e');
+        setState(
+          () => _statusMessage = AiErrorFormatter.formatActionError(
+            e,
+            fallbackPrefix: 'Lỗi tạo bản sao lưu',
+          ),
+        );
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -68,6 +74,16 @@ class _BackupRestoreScreenState extends ConsumerState<BackupRestoreScreen> {
     });
     try {
       final db = ref.read(appDatabaseProvider).db;
+      final coordinatorRunning = ref.read(queueCoordinatorProvider).isRunning;
+      final hasFreshRunning = await DownloadQueueWorker.hasFreshRunningItems(db);
+      if (coordinatorRunning || hasFreshRunning) {
+        if (!mounted) return;
+        setState(() {
+          _statusMessage =
+              'Không thể khôi phục sao lưu khi hàng đợi tải/dịch đang chạy. Hãy tạm dừng hàng đợi trước rồi thử lại.';
+        });
+        return;
+      }
       final report = await BackupService.importBackup(db, raw);
       ref.invalidate(historyBooksProvider);
       ref.invalidate(bookmarkedBooksProvider);
@@ -109,10 +125,25 @@ class _BackupRestoreScreenState extends ConsumerState<BackupRestoreScreen> {
                   Icon(Icons.verified_user_outlined, color: Colors.green, size: 20),
                   SizedBox(width: 10),
                   Expanded(
-                    child: Text(
-                      'Bảo mật sao lưu: tệp JSON chỉ chứa Tủ Truyện, tiến độ đọc, kho nguồn, '
-                      'Glossary & quy tắc thay chữ — tuyệt đối KHÔNG chứa API Key và Cookie Cloudflare.',
-                      style: TextStyle(fontSize: 12, height: 1.4),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Phạm vi sao lưu & bảo mật:',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            height: 1.4,
+                          ),
+                        ),
+                        SizedBox(height: 4),
+                        Text(
+                          '• Có sao lưu: Tủ Truyện, tiến độ đọc, kho nguồn, Glossary, quy tắc thay chữ và cài đặt đọc.\n'
+                          '• Không sao lưu: nội dung chương đã tải/đã dịch, API Key và Cookie Cloudflare (để giữ tệp nhẹ, tôn trọng bản quyền & bảo mật).\n'
+                          '• Khi chuyển sang thiết bị mới: cần nhập lại API Key và tải/dịch lại chương (dịch lại chương cũ sẽ dùng thêm token API). Khi khôi phục, app tự gộp tiến độ mới hơn và giữ nguyên Glossary đã khóa.',
+                          style: TextStyle(fontSize: 12, height: 1.4),
+                        ),
+                      ],
                     ),
                   ),
                 ],

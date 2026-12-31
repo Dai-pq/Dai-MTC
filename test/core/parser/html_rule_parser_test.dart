@@ -1,10 +1,67 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:charset/charset.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:open_novel_ai/core/parser/html_rule_parser.dart';
 
 void main() {
   group('HtmlRuleParser — Fixtures & Encoding (P0-2)', () {
+    test('decodes undeclared GBK from raw bytes for Chinese sources', () {
+      const html = '<html><body>中文测试页面，第一章开始。</body></html>';
+      final bytes = Uint8List.fromList(gbk.encode(html));
+
+      final decoded = HtmlRuleParser.decodeHtmlBytes(
+        bytes,
+        configuredCharset: 'auto',
+        sourceLang: 'zh',
+      );
+
+      expect(decoded, html);
+      expect(decoded, isNot(contains('\uFFFD')));
+    });
+
+    test('preserves valid UTF-8 for Chinese and Vietnamese sources', () {
+      const html = '<p>中文测试 — Tiếng Việt có dấu.</p>';
+      final bytes = Uint8List.fromList(utf8.encode(html));
+      for (final lang in ['zh', 'vi', null]) {
+        expect(
+          HtmlRuleParser.decodeHtmlBytes(bytes, sourceLang: lang),
+          html,
+        );
+      }
+    });
+
+    test('respects explicit UTF-8 configuration, header and meta charset', () {
+      const body = '<p>中文测试页面，第一章开始。</p>';
+      final bytes = Uint8List.fromList(gbk.encode(body));
+      final expected = utf8.decode(bytes, allowMalformed: true);
+      expect(
+        HtmlRuleParser.decodeHtmlBytes(
+          bytes,
+          configuredCharset: 'utf-8',
+          sourceLang: 'zh',
+        ),
+        expected,
+      );
+      expect(
+        HtmlRuleParser.decodeHtmlBytes(
+          bytes,
+          contentTypeHeader: 'text/html; charset=utf-8',
+          sourceLang: 'zh',
+        ),
+        expected,
+      );
+      final metaBytes = Uint8List.fromList(gbk.encode(
+        '<meta charset="utf-8">$body',
+      ));
+      expect(
+        HtmlRuleParser.decodeHtmlBytes(metaBytes, sourceLang: 'zh'),
+        utf8.decode(metaBytes, allowMalformed: true),
+      );
+    });
+
     test('parses VN UTF-8 detail, TOC (preserving 1/2 & 2/2), and strips ads', () {
       const rule = SourceRuleConfig(
         charset: 'utf-8',

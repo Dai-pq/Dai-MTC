@@ -2,6 +2,9 @@ import 'dart:async';
 
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../core/ai/secret_redactor.dart';
+import '../core/translator/translation_pipeline.dart';
+
 /// Interface trừu tượng giữ màn hình / CPU thức khi treo máy (Windows wakelock / Android FGS).
 abstract interface class WakelockGuard {
   Future<void> acquire();
@@ -80,10 +83,15 @@ class QueueStepResult {
 
 /// Ngoại lệ HTTP 429 (rate limited) — kích hoạt exponential backoff.
 class QueueRateLimitException implements Exception {
-  const QueueRateLimitException(this.message, {this.retryAfter});
+  const QueueRateLimitException(
+    this.message, {
+    this.retryAfter,
+    this.partialTokensUsed = 0,
+  });
 
   final String message;
   final Duration? retryAfter;
+  final int partialTokensUsed;
 
   @override
   String toString() => 'QueueRateLimitException: $message';
@@ -91,12 +99,30 @@ class QueueRateLimitException implements Exception {
 
 /// Ngoại lệ mạng tạm thời (timeout, mất kết nối) — kích hoạt retry backoff.
 class QueueTransientException implements Exception {
-  const QueueTransientException(this.message);
+  const QueueTransientException(this.message, {this.partialTokensUsed = 0});
 
   final String message;
+  final int partialTokensUsed;
 
   @override
   String toString() => 'QueueTransientException: $message';
+}
+
+/// Ngoại lệ nghiêm trọng không thể hồi phục tự động (API Key sai 401/403, model 404).
+/// Dừng ngay toàn bộ phiên và giữ các chương chưa chạy ở trạng thái `pending`.
+class QueueFatalException implements Exception {
+  const QueueFatalException(
+    this.message, {
+    this.statusCode,
+    this.partialTokensUsed = 0,
+  });
+
+  final String message;
+  final int? statusCode;
+  final int partialTokensUsed;
+
+  @override
+  String toString() => 'QueueFatalException: $message';
 }
 
 enum QueueStopReason {
@@ -153,11 +179,14 @@ typedef QueueDelayFn = Future<void> Function(Duration duration);
 
 /// Worker hàng đợi treo máy tải & dịch nền (P0-5):
 /// - Lưu checkpoint SQLite sau từng chương (`download_queue`, `queue_sessions`).
-/// - Tự khôi phục các mục `running` bị gián đoạn khi khởi chạy lại.
+/// - Khôi phục `running` quá hạn, giữ heartbeat cho các mục đang xử lý.
 /// - Chặn ngân sách `max_chapters` và `max_tokens`.
 /// - Retry với exponential backoff cho HTTP 429 và lỗi mạng tạm thời.
 /// - Hỗ trợ `onSystemTimeout()` cho giới hạn 6h/24h `onTimeout` của Android 15.
 class DownloadQueueWorker {
+  static const Duration defaultStaleRunningThreshold = Duration(seconds: 120);
+  static const Duration defaultHeartbeatInterval = Duration(seconds: 30);
+
   DownloadQueueWorker({
     required this.db,
     required this.executor,
@@ -165,8 +194,12 @@ class DownloadQueueWorker {
     this.constraintChecker = const AlwaysAllowConstraintChecker(),
     this.maxAttempts = 3,
     this.baseBackoff = const Duration(seconds: 2),
+    this.staleRunningThreshold = defaultStaleRunningThreshold,
+    this.heartbeatInterval = defaultHeartbeatInterval,
+    DateTime Function()? clock,
     QueueDelayFn? delayFn,
-  }) : _delay = delayFn ?? Future<void>.delayed;
+  }) : _clock = clock ?? DateTime.now,
+        _delay = delayFn ?? Future<void>.delayed;
 
   final Database db;
   final QueueChapterExecutor executor;
@@ -174,10 +207,33 @@ class DownloadQueueWorker {
   final QueueConstraintChecker constraintChecker;
   final int maxAttempts;
   final Duration baseBackoff;
+  final Duration staleRunningThreshold;
+  final Duration heartbeatInterval;
+  final DateTime Function() _clock;
   final QueueDelayFn _delay;
 
   bool _pauseRequested = false;
   bool _systemTimeoutRequested = false;
+
+  static Future<bool> hasFreshRunningItems(
+    Database db, {
+    String? sessionId,
+    Duration staleThreshold = defaultStaleRunningThreshold,
+    DateTime Function()? clock,
+  }) async {
+    final cutoff = (clock ?? DateTime.now)().millisecondsSinceEpoch -
+        staleThreshold.inMilliseconds;
+    final rows = await db.query(
+      'download_queue',
+      columns: ['id'],
+      where: sessionId == null
+          ? "status = 'running' AND updated_at > ?"
+          : "status = 'running' AND updated_at > ? AND session_id = ?",
+      whereArgs: [cutoff, if (sessionId != null) sessionId],
+      limit: 1,
+    );
+    return rows.isNotEmpty;
+  }
 
   void requestPause() {
     _pauseRequested = true;
@@ -200,7 +256,7 @@ class DownloadQueueWorker {
     bool wifiOnly = true,
     bool chargingOnly = false,
   }) async {
-    final now = DateTime.now().millisecondsSinceEpoch;
+    final now = _clock().millisecondsSinceEpoch;
     final sessionId = id ?? 'qs_$now';
     await db.insert('queue_sessions', {
       'id': sessionId,
@@ -219,7 +275,7 @@ class DownloadQueueWorker {
     required List<String> chapterIds,
     String action = 'fetch',
   }) async {
-    final now = DateTime.now().millisecondsSinceEpoch;
+    final now = _clock().millisecondsSinceEpoch;
     final batch = db.batch();
     for (var i = 0; i < chapterIds.length; i++) {
       final padded = i.toString().padLeft(6, '0');
@@ -262,7 +318,14 @@ class DownloadQueueWorker {
         limit: 1,
       );
       if (sessionRows.isEmpty) {
-        throw StateError('Queue session not found: $sessionId');
+        return QueueRunSummary(
+          sessionId: sessionId,
+          stopReason: QueueStopReason.paused,
+          completedInRun: 0,
+          failedInRun: 0,
+          totalCompletedInSession: 0,
+          totalUsedTokens: 0,
+        );
       }
 
       final session = sessionRows.first;
@@ -272,13 +335,17 @@ class DownloadQueueWorker {
       final chargingOnly = ((session['charging_only'] as int?) ?? 0) == 1;
       var usedTokens = (session['used_tokens'] as int?) ?? 0;
 
-      // Khôi phục checkpoint: mọi mục còn kẹt trạng thái `running` hoặc `paused` quay về `pending`.
-      final now = DateTime.now().millisecondsSinceEpoch;
-      await db.update(
-        'download_queue',
-        {'status': 'pending', 'updated_at': now},
-        where: "session_id = ? AND status IN ('running', 'paused')",
-        whereArgs: [sessionId],
+      // Chỉ thu hồi running đã hết hạn; worker khác có thể vẫn đang xử lý.
+      final now = _clock().millisecondsSinceEpoch;
+      final staleCutoff = now - staleRunningThreshold.inMilliseconds;
+      await _runWithBusyRetry(
+        () => db.update(
+          'download_queue',
+          {'status': 'pending', 'updated_at': now},
+          where: "session_id = ? AND (status = 'paused' OR "
+              "(status = 'running' AND updated_at <= ?))",
+          whereArgs: [sessionId, staleCutoff],
+        ),
       );
 
       var totalCompleted = await _countByStatus(sessionId, 'done');
@@ -295,14 +362,6 @@ class DownloadQueueWorker {
           stopReason = QueueStopReason.paused;
           break;
         }
-        if (totalCompleted >= maxChapters) {
-          stopReason = QueueStopReason.chapterBudgetReached;
-          break;
-        }
-        if (usedTokens >= maxTokens) {
-          stopReason = QueueStopReason.tokenBudgetReached;
-          break;
-        }
         if (wifiOnly || chargingOnly) {
           final env = await constraintChecker.check();
           if ((wifiOnly && !env.isUnmeteredWifi) ||
@@ -312,19 +371,123 @@ class DownloadQueueWorker {
           }
         }
 
-        final nextRows = await db.query(
-          'download_queue',
-          where: "session_id = ? AND status = 'pending'",
-          whereArgs: [sessionId],
-          orderBy: 'id ASC',
-          limit: 1,
+        final claimNow = _clock().millisecondsSinceEpoch;
+        final claimStaleCutoff =
+            claimNow - staleRunningThreshold.inMilliseconds;
+        final claimResult = await _runWithBusyRetry(
+          () => db.transaction<
+              ({
+                QueueItem? item,
+                QueueStopReason? stopReason,
+                bool retryLoop,
+                int usedTokens,
+                int doneCount,
+              })>((txn) async {
+          final currentSession = await txn.query(
+            'queue_sessions',
+            columns: ['used_tokens'],
+            where: 'id = ?',
+            whereArgs: [sessionId],
+            limit: 1,
+          );
+          if (currentSession.isEmpty) {
+            return (
+              item: null,
+              stopReason: QueueStopReason.paused,
+              retryLoop: false,
+              usedTokens: usedTokens,
+              doneCount: totalCompleted,
+            );
+          }
+
+          final latestUsedTokens =
+              (currentSession.first['used_tokens'] as int?) ?? 0;
+          final doneRows = await txn.rawQuery(
+            "SELECT COUNT(*) AS cnt FROM download_queue WHERE session_id = ? AND status = 'done'",
+            [sessionId],
+          );
+          final doneCount = (doneRows.first['cnt'] as int?) ?? 0;
+          final activeRows = await txn.rawQuery(
+            "SELECT COUNT(*) AS cnt FROM download_queue WHERE session_id = ? AND status = 'running' AND updated_at > ?",
+            [sessionId, claimStaleCutoff],
+          );
+          final activeCount = (activeRows.first['cnt'] as int?) ?? 0;
+
+          if (doneCount + activeCount >= maxChapters) {
+            return (
+              item: null,
+              stopReason: QueueStopReason.chapterBudgetReached,
+              retryLoop: false,
+              usedTokens: latestUsedTokens,
+              doneCount: doneCount,
+            );
+          }
+          if (latestUsedTokens >= maxTokens) {
+            return (
+              item: null,
+              stopReason: QueueStopReason.tokenBudgetReached,
+              retryLoop: false,
+              usedTokens: latestUsedTokens,
+              doneCount: doneCount,
+            );
+          }
+
+          final nextRows = await txn.query(
+            'download_queue',
+            where: "session_id = ? AND status = 'pending'",
+            whereArgs: [sessionId],
+            orderBy: 'id ASC',
+            limit: 1,
+          );
+          if (nextRows.isEmpty) {
+            return (
+              item: null,
+              stopReason: QueueStopReason.completed,
+              retryLoop: false,
+              usedTokens: latestUsedTokens,
+              doneCount: doneCount,
+            );
+          }
+
+          final candidate = QueueItem.fromRow(nextRows.first);
+          final claimed = await txn.update(
+            'download_queue',
+            {
+              'status': 'running',
+              'updated_at': claimNow,
+            },
+            where: "id = ? AND session_id = ? AND status = 'pending'",
+            whereArgs: [candidate.id, sessionId],
+          );
+          if (claimed != 1) {
+            return (
+              item: null,
+              stopReason: null,
+              retryLoop: true,
+              usedTokens: latestUsedTokens,
+              doneCount: doneCount,
+            );
+          }
+
+          return (
+            item: candidate,
+            stopReason: null,
+            retryLoop: false,
+            usedTokens: latestUsedTokens,
+            doneCount: doneCount,
+          );
+        }),
         );
-        if (nextRows.isEmpty) {
-          stopReason = QueueStopReason.completed;
+
+        usedTokens = claimResult.usedTokens;
+        totalCompleted = claimResult.doneCount;
+        if (claimResult.retryLoop) continue;
+        final item = claimResult.item;
+        if (item == null) {
+          stopReason = claimResult.stopReason ?? QueueStopReason.completed;
           break;
         }
 
-        final item = QueueItem.fromRow(nextRows.first);
         final pendingRemaining = await _countByStatus(sessionId, 'pending');
         onProgress?.call(
           QueueRunProgress(
@@ -339,29 +502,51 @@ class DownloadQueueWorker {
           ),
         );
 
-        await db.update(
-          'download_queue',
-          {
-            'status': 'running',
-            'updated_at': DateTime.now().millisecondsSinceEpoch,
-          },
-          where: 'id = ?',
-          whereArgs: [item.id],
+        final outcome = await _executeWithHeartbeat(item);
+        final interrupted =
+            outcome.interruptedByTimeout || outcome.interruptedByPause;
+        final sessionExists = await _runWithBusyRetry(
+          () => db.transaction((txn) async {
+            await txn.update(
+              'download_queue',
+              {
+                'status': interrupted
+                    ? 'pending'
+                    : outcome.succeeded
+                        ? 'done'
+                        : 'failed',
+                'attempts': outcome.attempts,
+                if (!interrupted) 'error': outcome.error,
+                'updated_at': _clock().millisecondsSinceEpoch,
+              },
+              where: 'id = ?',
+              whereArgs: [item.id],
+            );
+            // Lưu chi phí cùng checkpoint kể cả khi lỗi, tạm dừng hoặc timeout.
+            if (outcome.tokensUsed > 0) {
+              await txn.rawUpdate(
+                'UPDATE queue_sessions SET used_tokens = used_tokens + ? '
+                'WHERE id = ?',
+                [outcome.tokensUsed, sessionId],
+              );
+            }
+            final rows = await txn.query(
+              'queue_sessions',
+              columns: ['used_tokens'],
+              where: 'id = ?',
+              whereArgs: [sessionId],
+            );
+            if (rows.isEmpty) return false;
+            usedTokens = rows.first['used_tokens'] as int;
+            return true;
+          }),
         );
-
-        final outcome = await _executeWithRetry(item);
-        if (outcome.interruptedByTimeout || outcome.interruptedByPause) {
+        if (!sessionExists) {
+          stopReason = QueueStopReason.paused;
+          break;
+        }
+        if (interrupted) {
           // Hoàn trả item về pending để lần sau resume không mất chương.
-          await db.update(
-            'download_queue',
-            {
-              'status': 'pending',
-              'attempts': outcome.attempts,
-              'updated_at': DateTime.now().millisecondsSinceEpoch,
-            },
-            where: 'id = ?',
-            whereArgs: [item.id],
-          );
           stopReason = outcome.interruptedByTimeout
               ? QueueStopReason.systemTimeout
               : QueueStopReason.paused;
@@ -369,42 +554,14 @@ class DownloadQueueWorker {
         }
 
         if (outcome.succeeded) {
-          usedTokens += outcome.tokensUsed;
-          totalCompleted++;
           completedInRun++;
-          final ts = DateTime.now().millisecondsSinceEpoch;
-          await db.transaction((txn) async {
-            await txn.update(
-              'download_queue',
-              {
-                'status': 'done',
-                'attempts': outcome.attempts,
-                'error': null,
-                'updated_at': ts,
-              },
-              where: 'id = ?',
-              whereArgs: [item.id],
-            );
-            await txn.update(
-              'queue_sessions',
-              {'used_tokens': usedTokens},
-              where: 'id = ?',
-              whereArgs: [sessionId],
-            );
-          });
+          totalCompleted = await _countByStatus(sessionId, 'done');
         } else {
           failedInRun++;
-          await db.update(
-            'download_queue',
-            {
-              'status': 'failed',
-              'attempts': outcome.attempts,
-              'error': outcome.error,
-              'updated_at': DateTime.now().millisecondsSinceEpoch,
-            },
-            where: 'id = ?',
-            whereArgs: [item.id],
-          );
+          if (outcome.fatalError) {
+            stopReason = QueueStopReason.paused;
+            break;
+          }
         }
       }
 
@@ -421,14 +578,72 @@ class DownloadQueueWorker {
     }
   }
 
+  Future<_AttemptOutcome> _executeWithHeartbeat(QueueItem item) async {
+    Timer? heartbeatTimer;
+    Future<void>? heartbeatUpdate;
+    try {
+      if (heartbeatInterval > Duration.zero) {
+        heartbeatTimer = Timer.periodic(heartbeatInterval, (_) {
+          if (heartbeatUpdate != null) return;
+          final update = _refreshHeartbeat(item.id).whenComplete(() {
+            heartbeatUpdate = null;
+          });
+          heartbeatUpdate = update;
+          unawaited(update);
+        });
+      }
+      return await _executeWithRetry(item);
+    } finally {
+      heartbeatTimer?.cancel();
+      // Chờ ghi đang chạy xong trước checkpoint cuối và trước khi đóng DB.
+      final update = heartbeatUpdate;
+      if (update != null) await update;
+    }
+  }
+
+  static bool _isBusyLockError(DatabaseException e) {
+    final msg = e.toString().toLowerCase();
+    return msg.contains('database is locked') ||
+        msg.contains('sqlite_busy') ||
+        msg.contains('sqlite_error 5');
+  }
+
+  Future<T> _runWithBusyRetry<T>(Future<T> Function() action) async {
+    const maxRetries = 30;
+    for (var attempt = 0;; attempt++) {
+      try {
+        return await action();
+      } on DatabaseException catch (e) {
+        if (!_isBusyLockError(e) || attempt >= maxRetries) rethrow;
+        final waitMs = ((attempt + 1) * 15).clamp(15, 100);
+        await Future<void>.delayed(Duration(milliseconds: waitMs));
+      }
+    }
+  }
+
+  Future<void> _refreshHeartbeat(String itemId) async {
+    try {
+      await db.update(
+        'download_queue',
+        {'updated_at': _clock().millisecondsSinceEpoch},
+        where: "id = ? AND status = 'running'",
+        whereArgs: [itemId],
+      );
+    } catch (_) {
+      // Lỗi heartbeat tạm thời không được làm hỏng kết quả executor.
+    }
+  }
+
   Future<_AttemptOutcome> _executeWithRetry(QueueItem item) async {
     var attempts = item.attempts;
+    var spentTokens = 0;
     while (attempts < maxAttempts) {
       if (_systemTimeoutRequested) {
         return _AttemptOutcome(
           succeeded: false,
           attempts: attempts,
           interruptedByTimeout: true,
+          tokensUsed: spentTokens,
         );
       }
       if (_pauseRequested) {
@@ -436,6 +651,7 @@ class DownloadQueueWorker {
           succeeded: false,
           attempts: attempts,
           interruptedByPause: true,
+          tokensUsed: spentTokens,
         );
       }
 
@@ -445,34 +661,51 @@ class DownloadQueueWorker {
         return _AttemptOutcome(
           succeeded: true,
           attempts: attempts,
-          tokensUsed: result.tokensUsed,
+          tokensUsed: spentTokens + result.tokensUsed,
+        );
+      } on QueueFatalException catch (e) {
+        spentTokens += e.partialTokensUsed;
+        return _AttemptOutcome(
+          succeeded: false,
+          attempts: attempts,
+          tokensUsed: spentTokens,
+          error: SecretRedactor.redact(e.toString()),
+          fatalError: true,
         );
       } on QueueRateLimitException catch (e) {
+        spentTokens += e.partialTokensUsed;
         if (attempts >= maxAttempts) {
           return _AttemptOutcome(
             succeeded: false,
             attempts: attempts,
-            error: e.toString(),
+            tokensUsed: spentTokens,
+            error: SecretRedactor.redact(e.toString()),
           );
         }
         final backoff =
             e.retryAfter ?? baseBackoff * (1 << (attempts - 1));
         await _delay(backoff);
       } on QueueTransientException catch (e) {
+        spentTokens += e.partialTokensUsed;
         if (attempts >= maxAttempts) {
           return _AttemptOutcome(
             succeeded: false,
             attempts: attempts,
-            error: e.toString(),
+            tokensUsed: spentTokens,
+            error: SecretRedactor.redact(e.toString()),
           );
         }
         final backoff = baseBackoff * (1 << (attempts - 1));
         await _delay(backoff);
       } catch (e) {
+        if (e is PartialTranslationException) {
+          spentTokens += e.totalTokens;
+        }
         return _AttemptOutcome(
           succeeded: false,
           attempts: attempts,
-          error: e.toString(),
+          tokensUsed: spentTokens,
+          error: SecretRedactor.redact(e.toString()),
         );
       }
     }
@@ -481,6 +714,7 @@ class DownloadQueueWorker {
       succeeded: false,
       attempts: attempts,
       error: 'Max attempts reached',
+      tokensUsed: spentTokens,
     );
   }
 
@@ -499,6 +733,7 @@ class _AttemptOutcome {
     required this.attempts,
     this.tokensUsed = 0,
     this.error,
+    this.fatalError = false,
     this.interruptedByPause = false,
     this.interruptedByTimeout = false,
   });
@@ -507,6 +742,7 @@ class _AttemptOutcome {
   final int attempts;
   final int tokensUsed;
   final String? error;
+  final bool fatalError;
   final bool interruptedByPause;
   final bool interruptedByTimeout;
 }

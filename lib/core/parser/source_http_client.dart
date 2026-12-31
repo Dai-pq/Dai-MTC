@@ -11,6 +11,7 @@ class SourceEndpointConfig {
     this.mirrorUrls = const [],
     this.headers = const {},
     this.charset = 'auto',
+    this.sourceLang,
     this.timeoutMs = 15000,
   });
 
@@ -18,6 +19,7 @@ class SourceEndpointConfig {
   final List<String> mirrorUrls;
   final Map<String, String> headers;
   final String charset;
+  final String? sourceLang;
   final int timeoutMs;
 }
 
@@ -54,24 +56,37 @@ class SourceFetchException implements Exception {
   String toString() => 'SourceFetchException: $message';
 }
 
+typedef MonotonicElapsedFn = Duration Function();
+typedef DelayFn = Future<void> Function(Duration duration);
+
 /// HTTP client cho nguồn truyện: hỗ trợ `mirror_urls[]` fallback, `headers_json`,
 /// giải mã GB18030/UTF-8, giới hạn tần suất lịch sự theo domain và phát hiện Cloudflare (403/503).
 class SourceHttpClient {
+  static const int maxResponseBytes = 10 * 1024 * 1024;
+
   SourceHttpClient({
     Dio? dio,
     this.minIntervalPerDomain = const Duration(milliseconds: 1000),
-  }) : _dio = dio ?? Dio();
+    MonotonicElapsedFn? elapsedProvider,
+    DelayFn? delayFn,
+  })  : _dio = dio ?? Dio(),
+        _delay = delayFn ?? ((duration) => Future<void>.delayed(duration)) {
+    _elapsed = elapsedProvider ?? (() => _stopwatch.elapsed);
+  }
 
   final Dio _dio;
   final Duration minIntervalPerDomain;
-  final Map<String, DateTime> _lastRequestByHost = {};
+  final Stopwatch _stopwatch = Stopwatch()..start();
+  late final MonotonicElapsedFn _elapsed;
+  final DelayFn _delay;
+  final Map<String, Duration> _nextAllowedByHost = {};
 
   static const String defaultUserAgent =
       'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36';
 
   /// Tải đường dẫn (tương đối hoặc tuyệt đối) từ nguồn, tự động chuyển sang `mirrorUrls`
-  /// khi gặp lỗi kết nối/timeout hoặc HTTP 502/504.
+  /// khi gặp lỗi kết nối/timeout hoặc HTTP 500/502/503/504 không phải Cloudflare.
   Future<SourceFetchResult> fetch(
     SourceEndpointConfig config,
     String pathOrUrl,
@@ -80,14 +95,15 @@ class SourceHttpClient {
       config.baseUrl,
       ...config.mirrorUrls.where((m) => m.trim().isNotEmpty),
     ];
-    final primaryUri = Uri.parse(config.baseUrl);
+    final baseUris = bases.map(_validateHttpUrl).toList();
+    final primaryUri = baseUris.first;
     Object? lastError;
 
     for (var i = 0; i < bases.length; i++) {
       final targetUri = _resolveForBase(
         pathOrUrl: pathOrUrl,
         primaryBase: primaryUri,
-        candidateBase: Uri.parse(bases[i]),
+        candidateBase: baseUris[i],
       );
 
       await _respectRateLimit(targetUri.host);
@@ -99,10 +115,12 @@ class SourceHttpClient {
         };
         final timeout = Duration(milliseconds: config.timeoutMs);
 
-        final response = await _dio.getUri<List<int>>(
+        final cancelToken = CancelToken();
+        final response = await _dio.getUri<ResponseBody>(
           targetUri,
+          cancelToken: cancelToken,
           options: Options(
-            responseType: ResponseType.bytes,
+            responseType: ResponseType.stream,
             headers: mergedHeaders,
             sendTimeout: timeout,
             receiveTimeout: timeout,
@@ -111,7 +129,29 @@ class SourceHttpClient {
         );
 
         final statusCode = response.statusCode ?? 0;
-        final rawBytes = Uint8List.fromList(response.data ?? const <int>[]);
+        final body = response.data;
+        final contentLength = int.tryParse(
+          response.headers.value(Headers.contentLengthHeader) ?? '',
+        );
+        if (contentLength != null && contentLength > maxResponseBytes) {
+          cancelToken.cancel('Response exceeded $maxResponseBytes bytes');
+          throw const SourceFetchException(
+            'Phản hồi từ nguồn vượt quá giới hạn 10 MB.',
+          );
+        }
+        final bytes = BytesBuilder(copy: false);
+        if (body != null) {
+          await for (final chunk in body.stream) {
+            if (bytes.length + chunk.length > maxResponseBytes) {
+              cancelToken.cancel('Response exceeded $maxResponseBytes bytes');
+              throw const SourceFetchException(
+                'Phản hồi từ nguồn vượt quá giới hạn 10 MB.',
+              );
+            }
+            bytes.add(chunk);
+          }
+        }
+        final rawBytes = bytes.takeBytes();
         final flatHeaders = <String, String>{};
         response.headers.forEach((name, values) {
           flatHeaders[name.toLowerCase()] = values.join(', ');
@@ -121,9 +161,11 @@ class SourceHttpClient {
           rawBytes,
           configuredCharset: config.charset,
           contentTypeHeader: flatHeaders['content-type'],
+          sourceLang: config.sourceLang,
         );
 
-        final snippet = decoded.length > 2048 ? decoded.substring(0, 2048) : decoded;
+        final snippet =
+            decoded.length > 2048 ? decoded.substring(0, 2048) : decoded;
         final isCf = HtmlRuleParser.isCloudflareChallenge(
           statusCode: statusCode,
           headers: flatHeaders,
@@ -143,8 +185,9 @@ class SourceHttpClient {
           );
         }
 
-        // Nếu lỗi cổng 502/504 và còn mirror dự phòng thì thử mirror tiếp theo.
-        if ((statusCode == 502 || statusCode == 504) && i < bases.length - 1) {
+        // Cloudflare đã được xử lý ở trên, chỉ fallback lỗi máy chủ thông thường.
+        if (const [500, 502, 503, 504].contains(statusCode) &&
+            i < bases.length - 1) {
           lastError = 'HTTP $statusCode tại $targetUri';
           continue;
         }
@@ -180,31 +223,57 @@ class SourceHttpClient {
     required Uri primaryBase,
     required Uri candidateBase,
   }) {
-    final parsed = Uri.tryParse(pathOrUrl);
-    if (parsed != null && parsed.hasScheme) {
-      if (parsed.host == primaryBase.host) {
-        return parsed.replace(
-          scheme: candidateBase.scheme,
-          host: candidateBase.host,
-          port: candidateBase.hasPort ? candidateBase.port : null,
-        );
+    try {
+      final parsed = Uri.tryParse(pathOrUrl);
+      if (parsed == null) {
+        throw const SourceFetchException('URL nguồn không hợp lệ.');
       }
-      return parsed;
+      if (parsed.hasScheme) {
+        _validateHttpUrl(pathOrUrl);
+        if (parsed.host == primaryBase.host) {
+          final mirrored = parsed.replace(
+            scheme: candidateBase.scheme,
+            host: candidateBase.host,
+            port: candidateBase.hasPort ? candidateBase.port : null,
+          );
+          return _validateHttpUrl(mirrored.toString());
+        }
+        return parsed;
+      }
+      return _validateHttpUrl(candidateBase.resolveUri(parsed).toString());
+    } on FormatException catch (e) {
+      throw SourceFetchException('URL nguồn không hợp lệ.', lastError: e);
     }
-    return candidateBase.resolve(pathOrUrl);
+  }
+
+  static Uri _validateHttpUrl(String url) {
+    try {
+      final uri = Uri.tryParse(url);
+      if (uri != null &&
+          (uri.scheme == 'http' || uri.scheme == 'https') &&
+          uri.host.isNotEmpty) {
+        return uri;
+      }
+    } on FormatException catch (e) {
+      throw SourceFetchException('URL nguồn không hợp lệ.', lastError: e);
+    }
+    throw const SourceFetchException(
+      'URL nguồn phải dùng http:// hoặc https:// và có host hợp lệ.',
+    );
   }
 
   Future<void> _respectRateLimit(String host) async {
     if (minIntervalPerDomain <= Duration.zero) return;
     final key = host.toLowerCase();
-    final prev = _lastRequestByHost[key];
-    final now = DateTime.now();
-    if (prev != null) {
-      final elapsed = now.difference(prev);
-      if (elapsed < minIntervalPerDomain) {
-        await Future<void>.delayed(minIntervalPerDomain - elapsed);
-      }
+    final now = _elapsed();
+    final scheduled = _nextAllowedByHost[key];
+    if (scheduled == null || scheduled <= now) {
+      _nextAllowedByHost[key] = now + minIntervalPerDomain;
+      return;
     }
-    _lastRequestByHost[key] = DateTime.now();
+    // Reserve the slot before yielding so concurrent requests queue in order.
+    _nextAllowedByHost[key] = scheduled + minIntervalPerDomain;
+    final wait = scheduled - now;
+    await _delay(wait);
   }
 }

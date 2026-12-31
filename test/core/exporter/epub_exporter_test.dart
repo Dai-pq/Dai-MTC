@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:open_novel_ai/core/ai/translation_engine.dart';
@@ -8,10 +9,115 @@ import 'package:open_novel_ai/core/storage/app_database.dart';
 import 'package:open_novel_ai/core/storage/book_repository.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+Map<String, String> _readEpubTextEntries(Uint8List bytes) {
+  final entries = <String, String>{};
+  final data = ByteData.sublistView(bytes);
+  var offset = 0;
+  while (data.getUint32(offset, Endian.little) == 0x04034b50) {
+    final method = data.getUint16(offset + 8, Endian.little);
+    final compressedSize = data.getUint32(offset + 18, Endian.little);
+    final nameLength = data.getUint16(offset + 26, Endian.little);
+    final extraLength = data.getUint16(offset + 28, Endian.little);
+    final nameStart = offset + 30;
+    final name = utf8.decode(bytes.sublist(nameStart, nameStart + nameLength));
+    final contentStart = nameStart + nameLength + extraLength;
+    final compressed = bytes.sublist(contentStart, contentStart + compressedSize);
+    final content =
+        method == 0 ? compressed : ZLibCodec(raw: true).decode(compressed);
+    entries[name] = utf8.decode(content);
+    offset = contentStart + compressedSize;
+  }
+  return entries;
+}
+
 void main() {
   setUpAll(() => sqfliteFfiInit());
 
   group('EpubExporter & BookContentSearch (GĐ 16.2)', () {
+    test('removes forbidden XML characters while preserving tab/newline/CR', () {
+      const unsafe = '\x00\x08\x0B\x0C\x1F\uFFFE\uFFFF';
+      const valid = 'A\tB\nC\rD & < > " \'';
+      final entries = _readEpubTextEntries(EpubExporter.buildEpubBytes(
+        bookId: 'id$unsafe',
+        title: '$unsafe$valid',
+        author: '$unsafe$valid',
+        description: '$unsafe$valid',
+        chapters: const [
+          EpubChapterInput(
+            title: '$unsafe$valid',
+            paragraphs: ['$unsafe$valid'],
+          ),
+        ],
+      ));
+      final forbidden = RegExp(r'[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]');
+      final xmlEntries = entries.entries.where((entry) =>
+          entry.key.endsWith('.xhtml') ||
+          entry.key.endsWith('.opf') ||
+          entry.key.endsWith('.xml'));
+      expect(xmlEntries, hasLength(4));
+      for (final entry in xmlEntries) {
+        expect(forbidden.hasMatch(entry.value), isFalse, reason: entry.key);
+      }
+      for (final name in [
+        'OEBPS/ch_0001.xhtml',
+        'OEBPS/nav.xhtml',
+        'OEBPS/content.opf',
+      ]) {
+        expect(entries[name], contains('A\tB\nC\rD'));
+        expect(entries[name], contains('&amp; &lt; &gt; &quot; &apos;'));
+      }
+    });
+
+    for (final entry in {
+      'CON': 'book_CON',
+      'con': 'book_con',
+      'NUL.txt': 'book_NUL.txt',
+      'Com1.backup': 'book_Com1.backup',
+      'lpt9.epub': 'book_lpt9.epub',
+      'Truyen...': 'Truyen',
+      '   ...   ': 'opennovelai_book',
+      '.._Truyện mẫu_.. ': 'Truyện_mẫu',
+      'a\x00/b:c*?"<>|d': 'a_b_c_d',
+    }.entries) {
+      test('sanitizes Windows filename ${entry.key}', () {
+        expect(EpubExporter.sanitizeFileName(entry.key), entry.value);
+      });
+    }
+
+    test('prefixes all Windows device basenames, including extensions', () {
+      final devices = [
+        'CON',
+        'PRN',
+        'AUX',
+        'NUL',
+        for (var i = 1; i <= 9; i++) 'COM$i',
+        for (var i = 1; i <= 9; i++) 'LPT$i',
+      ];
+      for (final device in devices) {
+        for (final name in [device, '${device.toLowerCase()}.txt']) {
+          expect(EpubExporter.sanitizeFileName(name), 'book_$name');
+        }
+      }
+      expect(EpubExporter.sanitizeFileName('COM10.txt'), 'COM10.txt');
+      expect(EpubExporter.sanitizeFileName('CONtext'), 'CONtext');
+    });
+
+    test('removes dots introduced at the end by the 64-character limit', () {
+      final prefix = List.filled(63, 'a').join();
+      final raw = '$prefix.backup';
+
+      final sanitized = EpubExporter.sanitizeFileName(raw);
+
+      expect(sanitized, prefix);
+      expect(sanitized.length, lessThanOrEqualTo(64));
+    });
+
+    test('checks device names again after truncation removes a suffix', () {
+      final padding = List.filled(70, '_').join();
+
+      expect(EpubExporter.sanitizeFileName('CON${padding}x'), 'book_CON');
+    });
+
     test('buildEpubBytes produces valid EPUB 3.0 ZIP with uncompressed mimetype first', () {
       final bytes = EpubExporter.buildEpubBytes(
         bookId: 'bk_epub_1',
@@ -126,6 +232,28 @@ void main() {
       expect(exported.chapterCount, 2);
       expect(exported.savedFilePath, isNotNull);
       expect(File(exported.savedFilePath!).existsSync(), isTrue);
+
+      // Xuất lại cùng đường dẫn phải ghi đè an toàn cả trên Windows.
+      await File(exported.savedFilePath!).writeAsString('old incomplete file');
+      final overwritten = await EpubExporter.exportBookToFile(
+        repo: repo,
+        bookId: 'bk_exp',
+        outputDir: tempDir,
+      );
+      expect(overwritten.savedFilePath, exported.savedFilePath);
+      final entries = _readEpubTextEntries(
+        await File(overwritten.savedFilePath!).readAsBytes(),
+      );
+      expect(entries['mimetype'], 'application/epub+zip');
+      expect(entries['OEBPS/content.opf'], contains('Kiếm Đồ Thử Nghiệm'));
+      expect(entries['OEBPS/ch_0001.xhtml'], contains('kiếm ý sắc bén'));
+      expect(entries['OEBPS/ch_0002.xhtml'], contains('Hắc Tùng Lâm'));
+      final remainingFiles = await tempDir.list().toList();
+      expect(remainingFiles, hasLength(1));
+      expect(
+        remainingFiles.where((entry) => entry.path.contains('.tmp_')),
+        isEmpty,
+      );
 
       // Bản gốc trong SQLite KHÔNG bị sửa khi xuất EPUB
       final content1 = await repo.getChapterContent('ch_exp_1');

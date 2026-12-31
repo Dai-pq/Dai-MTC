@@ -11,6 +11,7 @@ import '../../core/ai/translation_engine_factory.dart';
 import '../../core/source/source_service.dart';
 import '../../core/storage/book_repository.dart';
 import '../../core/storage/providers.dart';
+import '../../core/translator/chapter_translation_coordinator.dart';
 import '../../core/translator/translation_pipeline.dart';
 import '../../core/translator/translation_prompt_codec.dart';
 import '../settings/cloudflare_verify_screen.dart';
@@ -31,6 +32,27 @@ class ReaderScreen extends ConsumerStatefulWidget {
   final String bookId;
   final String chapterId;
 
+  /// Tính vị trí cuộn dọc cần khôi phục: ưu tiên `scrollOffset` khi khớp gần với
+  /// `scrollPercent * maxScrollExtent`, ngược lại (ví dụ chuyển từ chế độ Lật trang
+  /// vốn lưu chỉ số trang vào `scroll_offset`, hoặc sau khi xoay màn hình / đổi cỡ cửa sổ)
+  /// thì khôi phục theo `scrollPercent * maxScrollExtent`.
+  static double resolveScrollRestoreTarget({
+    required double scrollOffset,
+    required double scrollPercent,
+    required double maxScrollExtent,
+  }) {
+    if (maxScrollExtent <= 0) return 0.0;
+    final clampedPercent = scrollPercent.clamp(0.0, 1.0);
+    final percentTarget =
+        (clampedPercent * maxScrollExtent).clamp(0.0, maxScrollExtent);
+    if (scrollOffset <= 0) return percentTarget;
+    final clampedOffset = scrollOffset.clamp(0.0, maxScrollExtent);
+    if (clampedPercent <= 0) return clampedOffset;
+    final relativeGap = (clampedOffset - percentTarget).abs() / maxScrollExtent;
+    if (relativeGap > 0.05) return percentTarget;
+    return clampedOffset;
+  }
+
   @override
   ConsumerState<ReaderScreen> createState() => _ReaderScreenState();
 }
@@ -42,10 +64,13 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   String _cachedPageKey = '';
   int _currentPageIndex = 0;
   late String _activeChapterId;
+  int _loadGeneration = 0;
+  String? _translatingChapterId;
   List<ChapterRecord> _chapters = const [];
   ChapterContentRecord? _content;
   BookRepository? _repo;
   String _renderedText = '';
+  List<String> _renderedTranslatedParagraphs = const [];
   String? _streamingPreviewText;
   String? _translationStatusText;
   List<String> _translationWarnings = const [];
@@ -60,6 +85,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   Timer? _autoScrollTimer;
   double _progress = 0.0;
   DateTime _lastProgressSavedAt = DateTime.fromMillisecondsSinceEpoch(0);
+  bool? _lastIsPagedMode;
+  Size? _lastScrollViewportSize;
+
+  bool get _translatingActiveChapter =>
+      _translating && _translatingChapterId == _activeChapterId;
 
   @override
   void initState() {
@@ -72,7 +102,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   @override
   void dispose() {
     _stopAutoScroll(updateState: false);
-    _persistCurrentScroll(force: true);
+    _persistCurrentScroll(force: true, markInHistory: false);
     _scrollController.dispose();
     _pageController?.dispose();
     super.dispose();
@@ -108,7 +138,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   }
 
   void _onScroll() {
-    if (!_scrollController.hasClients) return;
+    if (_loading || !_scrollController.hasClients) return;
     final max = _scrollController.position.maxScrollExtent;
     if (max <= 0) return;
     final pct = (_scrollController.offset / max).clamp(0.0, 1.0);
@@ -118,25 +148,34 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     }
   }
 
-  void _persistCurrentScroll({bool force = false}) {
+  void _persistCurrentScroll({bool force = false, bool markInHistory = true}) {
     final content = _content;
     final repo = _repo;
-    if (content == null || repo == null || !_scrollController.hasClients) return;
+    if (_loading ||
+        content == null ||
+        content.chapter.id != _activeChapterId ||
+        repo == null ||
+        !_scrollController.hasClients) {
+      return;
+    }
     final now = DateTime.now();
     if (!force && now.difference(_lastProgressSavedAt).inSeconds < 2) return;
     _lastProgressSavedAt = now;
     final offset = _scrollController.offset;
     final max = _scrollController.position.maxScrollExtent;
     final pct = max > 0 ? (offset / max).clamp(0.0, 1.0) : 0.0;
-    repo
-        .saveReadingProgress(
-          bookId: widget.bookId,
-          chapterId: content.chapter.id,
-          chapterIdx: content.chapter.idx,
-          scrollPercent: pct,
-          scrollOffset: offset,
-        )
-        .catchError((_) {});
+    unawaited(
+      repo
+          .saveReadingProgress(
+            bookId: widget.bookId,
+            markInHistory: markInHistory,
+            chapterId: content.chapter.id,
+            chapterIdx: content.chapter.idx,
+            scrollPercent: pct,
+            scrollOffset: offset,
+          )
+          .catchError((_) {}),
+    );
   }
 
   Future<void> _cycleDisplayMode() async {
@@ -160,18 +199,29 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
         nextShowOriginal ? content.rawText : content.displayText;
     final repo = ref.read(bookRepositoryProvider);
     _repo = repo;
-    final rendered = nextShowOriginal
-        ? sourceText
-        : await repo.getRenderedChapterText(
-            chapterId: content.chapter.id,
-            sourceText: sourceText,
-            bookId: widget.bookId,
-          );
+    var renderedParas = const <String>[];
+    final String rendered;
+    if (nextShowOriginal) {
+      rendered = sourceText;
+    } else if (content.hasTranslation && content.translatedParagraphs != null) {
+      renderedParas = await repo.getRenderedTranslatedParagraphs(
+        paragraphs: content.translatedParagraphs!,
+        bookId: widget.bookId,
+      );
+      rendered = renderedParas.where((p) => p.trim().isNotEmpty).join('\n\n');
+    } else {
+      rendered = await repo.getRenderedChapterText(
+        chapterId: content.chapter.id,
+        sourceText: sourceText,
+        bookId: widget.bookId,
+      );
+    }
     if (!mounted) return;
     setState(() {
       _showOriginal = nextShowOriginal;
       _bilingualMode = nextBilingual;
       _renderedText = rendered;
+      _renderedTranslatedParagraphs = renderedParas;
     });
   }
 
@@ -179,17 +229,22 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     if (!_bilingualMode || _showOriginal || _content?.hasTranslation != true) {
       return _renderedText;
     }
-    final viParas = _renderedText
-        .split('\n\n')
-        .where((p) => p.trim().isNotEmpty)
-        .toList();
+    final viParas = _renderedTranslatedParagraphs.isNotEmpty
+        ? _renderedTranslatedParagraphs
+        : _renderedText
+            .split('\n\n')
+            .where((p) => p.trim().isNotEmpty)
+            .toList();
     final rawParas = (_content?.rawText ?? '')
         .split(RegExp(r'\r?\n+'))
         .where((p) => p.trim().isNotEmpty)
         .toList();
     final buf = StringBuffer();
+    var wroteAny = false;
     for (var i = 0; i < viParas.length; i++) {
-      if (i > 0) buf.write('\n\n');
+      if (viParas[i].trim().isEmpty) continue;
+      if (wroteAny) buf.write('\n\n');
+      wroteAny = true;
       buf.write(viParas[i]);
       if (i < rawParas.length) {
         buf.write('\n(${rawParas[i]})');
@@ -202,18 +257,27 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     String chapterId, {
     bool forceFetch = false,
   }) async {
+    final gen = ++_loadGeneration;
+    final chapterChanged = _activeChapterId != chapterId;
+    _activeChapterId = chapterId;
+    if (!mounted || gen != _loadGeneration) return;
     setState(() {
       _loading = true;
       _fetchError = null;
-      if (_activeChapterId != chapterId) {
+      if (chapterChanged) {
         _translationWarnings = const [];
+        _streamingPreviewText = null;
+        _translationStatusText = null;
       }
     });
     final repo = ref.read(bookRepositoryProvider);
     _repo = repo;
     final chapters = await repo.listChapters(widget.bookId);
+    if (!mounted || gen != _loadGeneration) return;
     final book = await repo.getBook(widget.bookId);
+    if (!mounted || gen != _loadGeneration) return;
     var content = await repo.getChapterContent(chapterId);
+    if (!mounted || gen != _loadGeneration) return;
 
     var sourceLang = _sourceLang;
     String? fetchError;
@@ -221,6 +285,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       final source = await ref
           .read(sourceRepoManagerProvider)
           .getSourceById(book!.sourceId!);
+      if (!mounted || gen != _loadGeneration) return;
       if (source != null) {
         sourceLang = source.lang.toLowerCase();
         if (content != null &&
@@ -232,8 +297,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                   source: source,
                   chapter: content.chapter,
                 );
+            if (!mounted || gen != _loadGeneration) return;
             content = await repo.getChapterContent(chapterId);
+            if (!mounted || gen != _loadGeneration) return;
           } on CloudflareBlockedException catch (e) {
+            if (!mounted || gen != _loadGeneration) return;
             fetchError = e.message;
             if (mounted) {
               ScaffoldMessenger.of(context).showSnackBar(
@@ -242,13 +310,16 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                   action: SnackBarAction(
                     label: 'Xác minh',
                     onPressed: () async {
+                      if (!mounted || gen != _loadGeneration) return;
                       final ok = await CloudflareVerifyScreen.open(
                         context,
                         sourceId: e.sourceId,
                         url: e.url.toString(),
                       );
-                      if (ok && mounted) {
+                      if (!mounted || gen != _loadGeneration) return;
+                      if (ok) {
                         await _loadChapter(chapterId, forceFetch: true);
+                        if (!mounted || gen != _loadGeneration) return;
                       }
                     },
                   ),
@@ -256,6 +327,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
               );
             }
           } catch (e) {
+            if (!mounted || gen != _loadGeneration) return;
             fetchError = AiErrorFormatter.formatSourceError(e);
           }
         }
@@ -263,24 +335,40 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     }
 
     final savedProgress = await repo.getReadingProgress(widget.bookId);
+    if (!mounted || gen != _loadGeneration) return;
     final restoreOffset =
         (savedProgress != null && savedProgress.chapterId == chapterId)
             ? savedProgress.scrollOffset
             : 0.0;
+    final restorePercent =
+        (savedProgress != null && savedProgress.chapterId == chapterId)
+            ? savedProgress.scrollPercent.clamp(0.0, 1.0)
+            : 0.0;
 
     var rendered = '';
+    var renderedParas = const <String>[];
     if (content != null) {
       final baseText =
           (_showOriginal && content.hasTranslation)
               ? content.rawText
               : content.displayText;
-      rendered = (_showOriginal && content.hasTranslation)
-          ? baseText
-          : await repo.getRenderedChapterText(
-              chapterId: content.chapter.id,
-              sourceText: baseText,
-              bookId: widget.bookId,
-            );
+      if (_showOriginal && content.hasTranslation) {
+        rendered = baseText;
+      } else if (content.hasTranslation &&
+          content.translatedParagraphs != null) {
+        renderedParas = await repo.getRenderedTranslatedParagraphs(
+          paragraphs: content.translatedParagraphs!,
+          bookId: widget.bookId,
+        );
+        rendered = renderedParas.where((p) => p.trim().isNotEmpty).join('\n\n');
+      } else {
+        rendered = await repo.getRenderedChapterText(
+          chapterId: content.chapter.id,
+          sourceText: baseText,
+          bookId: widget.bookId,
+        );
+      }
+      if (!mounted || gen != _loadGeneration) return;
       await repo.saveReadingProgress(
         bookId: widget.bookId,
         chapterId: content.chapter.id,
@@ -289,15 +377,16 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
             savedProgress?.chapterId == chapterId ? savedProgress!.scrollPercent : 0.0,
         scrollOffset: restoreOffset,
       );
+      if (!mounted || gen != _loadGeneration) return;
       ref.invalidate(historyBooksProvider);
     }
 
-    if (!mounted) return;
+    if (!mounted || gen != _loadGeneration) return;
     setState(() {
-      _activeChapterId = chapterId;
       _chapters = chapters;
       _content = content;
       _renderedText = rendered;
+      _renderedTranslatedParagraphs = renderedParas;
       _sourceLang = sourceLang;
       _fetchError = fetchError;
       _progress =
@@ -305,9 +394,14 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       _loading = false;
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_scrollController.hasClients) return;
+      if (!mounted || gen != _loadGeneration) return;
+      if (!_scrollController.hasClients) return;
       final max = _scrollController.position.maxScrollExtent;
-      final target = restoreOffset > 0 ? restoreOffset.clamp(0.0, max) : 0.0;
+      final target = ReaderScreen.resolveScrollRestoreTarget(
+        scrollOffset: restoreOffset,
+        scrollPercent: restorePercent,
+        maxScrollExtent: max,
+      );
       _scrollController.jumpTo(target);
     });
   }
@@ -317,89 +411,159 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
 
   Future<void> _translateCurrentChapter() async {
     final content = _content;
-    if (content == null || content.rawText.trim().isEmpty || _translating) {
+    if (_loading ||
+        content == null ||
+        content.chapter.id != _activeChapterId ||
+        content.rawText.trim().isEmpty ||
+        _translating) {
       return;
     }
+    final targetChapterId = content.chapter.id;
+    final sourceLang = _sourceLang;
 
-    final aiConfig = await ref.read(secureAiKeyStoreProvider).loadActiveConfig();
-    if (!aiConfig.hasApiKey &&
-        TranslationEngineFactory.requiresApiKeyFor(aiConfig.providerKind)) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: const Text('Chưa thiết lập API Key AI để dịch chương.'),
-          action: SnackBarAction(
-            label: 'Thiết lập AI',
-            onPressed: () => context.push('/settings/ai-setup'),
-          ),
-        ),
-      );
-      return;
-    }
-
-    setState(() {
-      _translating = true;
-      _streamingPreviewText = '';
-      _translationStatusText = null;
-      _translationWarnings = const [];
-      _showOriginal = false;
-      _bilingualMode = false;
-    });
     try {
+      setState(() {
+        _translating = true;
+        _translatingChapterId = targetChapterId;
+      });
       final repo = ref.read(bookRepositoryProvider);
+      final coordinator = ref.read(chapterTranslationCoordinatorProvider);
+      final runningInQueue = !coordinator.isInFlight(content.chapter.id) &&
+          await isChapterRunningInQueue(repo.db, content.chapter.id);
+      if (coordinator.isInFlight(content.chapter.id)) {
+        try {
+          // No await between checking and joining: the fallback cannot run.
+          await coordinator.runExclusive(
+            content.chapter.id,
+            () => throw StateError('Không còn bản dịch đang chạy để chờ.'),
+          );
+          if (mounted && _activeChapterId == targetChapterId) {
+            await _loadChapter(targetChapterId);
+          }
+        } catch (e) {
+          if (mounted && _activeChapterId == targetChapterId) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text(AiErrorFormatter.formatAiError(e).message)),
+            );
+          }
+        }
+        return;
+      }
+      if (runningInQueue) {
+        if (!mounted || _activeChapterId != targetChapterId) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Chương này đang được hàng đợi nền dịch. Vui lòng đợi hoàn tất.',
+            ),
+          ),
+        );
+        return;
+      }
+
+      if (!mounted) return;
+      final aiConfig = await ref.read(secureAiKeyStoreProvider).loadActiveConfig();
+      if (!mounted) return;
+      if (!aiConfig.hasApiKey &&
+          TranslationEngineFactory.requiresApiKeyFor(aiConfig.providerKind)) {
+        if (_activeChapterId != targetChapterId) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('Chưa thiết lập API Key AI để dịch chương.'),
+            action: SnackBarAction(
+              label: 'Thiết lập AI',
+              onPressed: () => context.push('/settings/ai-setup'),
+            ),
+          ),
+        );
+        return;
+      }
+
+      if (_activeChapterId == targetChapterId) {
+        setState(() {
+          _streamingPreviewText = '';
+          _translationStatusText = null;
+          _translationWarnings = const [];
+          _showOriginal = false;
+          _bilingualMode = false;
+        });
+      }
       _repo = repo;
-      final book = await repo.getBook(widget.bookId);
-      final glossary = await repo.listGlossaryTerms(widget.bookId);
-      final styleLevel = await repo.getTranslationStyleLevel();
-      final previousSummary = await repo.getPreviousChapterSummary(
-        widget.bookId,
-        content.chapter.idx,
-      );
-      final engine = await TranslationEngineFactory.create(aiConfig);
-      final pipeline = TranslationPipeline(engine: engine);
-      final paragraphs = content.rawText
-          .split(RegExp(r'\r?\n+'))
-          .where((p) => p.trim().isNotEmpty)
-          .toList();
-
-      final result = await pipeline.translateChapter(
-        TranslationRequest(
-          rawTitle: content.chapter.title,
-          paragraphs: paragraphs,
-          sourceLang: _sourceLang,
-          genreHint:
-              (book != null && book.genre.trim().isNotEmpty) ? book.genre.trim() : null,
-          previousSummary: previousSummary,
-          glossary: glossary,
-          styleLevel: styleLevel,
-        ),
-        onStreamPreview: (liveText) {
-          if (mounted) {
-            setState(() => _streamingPreviewText = liveText);
+      final result = await coordinator.runExclusive(
+        content.chapter.id,
+        () async {
+          // The queue may have finished while the Reader loaded its AI config.
+          // Keep explicit retranslation available for an already translated view.
+          if (!content.hasTranslation) {
+            final latest = await repo.getChapterContent(content.chapter.id);
+            if (latest != null && latest.hasTranslation) {
+              return TranslationResult(
+                translatedTitle: latest.displayTitle,
+                paragraphs: latest.translatedParagraphs!,
+                newTerms: const [],
+                summary: '',
+                model: 'cached',
+                tokensIn: 0,
+                tokensOut: 0,
+              );
+            }
           }
-        },
-        onStatusUpdate: (status) {
-          if (mounted) {
-            setState(() => _translationStatusText = status);
-          }
-        },
-      );
+          final book = await repo.getBook(widget.bookId);
+          final glossary = await repo.listGlossaryTerms(widget.bookId);
+          final styleLevel = await repo.getTranslationStyleLevel();
+          final previousSummary = await repo.getPreviousChapterSummary(
+            widget.bookId,
+            content.chapter.idx,
+          );
+          final engine = await TranslationEngineFactory.create(aiConfig);
+          final pipeline = TranslationPipeline(engine: engine);
+          final paragraphs = content.rawText
+              .split(RegExp(r'\r?\n+'))
+              .where((p) => p.trim().isNotEmpty)
+              .toList();
 
-      await repo.saveTranslation(
-        bookId: widget.bookId,
-        chapterId: content.chapter.id,
-        result: result,
+          final result = await pipeline.translateChapter(
+            TranslationRequest(
+              rawTitle: content.chapter.title,
+              paragraphs: paragraphs,
+              sourceLang: sourceLang,
+              genreHint: (book != null && book.genre.trim().isNotEmpty)
+                  ? book.genre.trim()
+                  : null,
+              previousSummary: previousSummary,
+              glossary: glossary,
+              styleLevel: styleLevel,
+            ),
+            onStreamPreview: (liveText) {
+              if (mounted && _activeChapterId == targetChapterId) {
+                setState(() => _streamingPreviewText = liveText);
+              }
+            },
+            onStatusUpdate: (status) {
+              if (mounted && _activeChapterId == targetChapterId) {
+                setState(() => _translationStatusText = status);
+              }
+            },
+          );
+
+          await repo.saveTranslation(
+            bookId: widget.bookId,
+            chapterId: targetChapterId,
+            result: result,
+          );
+          return result;
+        },
       );
-      if (mounted) {
+      if (mounted && _activeChapterId == targetChapterId) {
         setState(() {
           _streamingPreviewText = null;
           _translationStatusText = null;
           _translationWarnings = result.warnings;
         });
+        await _loadChapter(targetChapterId);
       }
-      await _loadChapter(content.chapter.id);
     } catch (e) {
-      if (mounted) {
+      if (mounted && _activeChapterId == targetChapterId) {
         setState(() {
           _streamingPreviewText = null;
           _translationStatusText = null;
@@ -428,7 +592,15 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       }
     } finally {
       if (mounted) {
-        setState(() => _translating = false);
+        setState(() {
+          _translating = false;
+          _translatingChapterId = null;
+          _streamingPreviewText = null;
+          _translationStatusText = null;
+        });
+      } else {
+        _translating = false;
+        _translatingChapterId = null;
       }
     }
   }
@@ -438,14 +610,19 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     if (idx < 0) return;
     final next = idx + delta;
     if (next >= 0 && next < _chapters.length) {
-      _loadChapter(_chapters[next].id);
+      unawaited(_loadChapter(_chapters[next].id));
     }
   }
 
   void _persistPageProgress(int pageIndex, int totalPages) {
     final content = _content;
     final repo = _repo;
-    if (content == null || repo == null) return;
+    if (_loading ||
+        content == null ||
+        content.chapter.id != _activeChapterId ||
+        repo == null) {
+      return;
+    }
     final pct = totalPages <= 1
         ? 1.0
         : (pageIndex / (totalPages - 1)).clamp(0.0, 1.0);
@@ -453,20 +630,22 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       _currentPageIndex = pageIndex;
       _progress = pct;
     });
-    repo
-        .saveReadingProgress(
-          bookId: widget.bookId,
-          chapterId: content.chapter.id,
-          chapterIdx: content.chapter.idx,
-          scrollPercent: pct,
-          scrollOffset: pageIndex.toDouble(),
-        )
-        .catchError((_) {});
+    unawaited(
+      repo
+          .saveReadingProgress(
+            bookId: widget.bookId,
+            chapterId: content.chapter.id,
+            chapterIdx: content.chapter.idx,
+            scrollPercent: pct,
+            scrollOffset: pageIndex.toDouble(),
+          )
+          .catchError((_) {}),
+    );
   }
 
   void _stepPageOrScroll(int delta) {
     final settings = ref.read(readerSettingsProvider);
-    if (settings.isPagedMode && !_translating) {
+    if (settings.isPagedMode && !_translatingActiveChapter) {
       final ctrl = _pageController;
       if (ctrl == null || !ctrl.hasClients) return;
       final next = _currentPageIndex + delta;
@@ -765,13 +944,17 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   Future<void> _promptAndRetranslateParagraph(int paragraphIndex) async {
     final content = _content;
     final translatedParas = content?.translatedParagraphs;
-    if (content == null ||
+    if (_loading ||
+        content == null ||
+        content.chapter.id != _activeChapterId ||
         translatedParas == null ||
         paragraphIndex < 0 ||
         paragraphIndex >= translatedParas.length ||
         _translating) {
       return;
     }
+    final targetChapterId = content.chapter.id;
+    final sourceLang = _sourceLang;
 
     final rawParas = content.rawText
         .split(RegExp(r'\r?\n+'))
@@ -836,29 +1019,42 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
         ],
       ),
     );
-    if (confirmed != true || !mounted) return;
-
-    final aiConfig = await ref.read(secureAiKeyStoreProvider).loadActiveConfig();
-    if (!aiConfig.hasApiKey &&
-        TranslationEngineFactory.requiresApiKeyFor(aiConfig.providerKind)) {
-      if (!mounted) return;
+    if (confirmed != true) return;
+    if (_translating || !mounted || _activeChapterId != targetChapterId) return;
+    if (ref.read(chapterTranslationCoordinatorProvider).isInFlight(targetChapterId)) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: const Text('Chưa thiết lập API Key AI để dịch lại đoạn.'),
-          action: SnackBarAction(
-            label: 'Thiết lập AI',
-            onPressed: () => context.push('/settings/ai-setup'),
+        const SnackBar(
+          content: Text(
+            'Chương này đang được dịch toàn bộ. Vui lòng đợi hoàn tất rồi dịch lại đoạn.',
           ),
         ),
       );
       return;
     }
 
-    setState(() {
-      _translating = true;
-      _translationStatusText = 'Đang dịch lại đoạn [${paragraphIndex + 1}]...';
-    });
     try {
+      setState(() {
+        _translating = true;
+        _translatingChapterId = targetChapterId;
+        _translationStatusText = 'Đang dịch lại đoạn [${paragraphIndex + 1}]...';
+      });
+      final aiConfig = await ref.read(secureAiKeyStoreProvider).loadActiveConfig();
+      if (!mounted) return;
+      if (!aiConfig.hasApiKey &&
+          TranslationEngineFactory.requiresApiKeyFor(aiConfig.providerKind)) {
+        if (_activeChapterId != targetChapterId) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('Chưa thiết lập API Key AI để dịch lại đoạn.'),
+            action: SnackBarAction(
+              label: 'Thiết lập AI',
+              onPressed: () => context.push('/settings/ai-setup'),
+            ),
+          ),
+        );
+        return;
+      }
+
       final repo = ref.read(bookRepositoryProvider);
       final book = await repo.getBook(widget.bookId);
       final glossary = await repo.listGlossaryTerms(widget.bookId);
@@ -868,7 +1064,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       final res = await pipeline.retranslateSingleParagraph(
         rawTitle: content.chapter.title,
         rawParagraph: rawParagraph,
-        sourceLang: _sourceLang,
+        sourceLang: sourceLang,
         genreHint:
             (book != null && book.genre.trim().isNotEmpty) ? book.genre.trim() : null,
         styleLevel: styleLevel,
@@ -882,16 +1078,16 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       );
       if (res.paragraphs.isNotEmpty && res.paragraphs.first.trim().isNotEmpty) {
         await repo.updateTranslatedParagraph(
-          chapterId: content.chapter.id,
+          chapterId: targetChapterId,
           paragraphIndex: paragraphIndex,
           newParagraphText: res.paragraphs.first.trim(),
           extraTokensIn: res.tokensIn,
           extraTokensOut: res.tokensOut,
         );
-        if (mounted) {
+        if (mounted && _activeChapterId == targetChapterId) {
           setState(() => _translationWarnings = res.warnings);
-          await _loadChapter(content.chapter.id);
-          if (mounted) {
+          await _loadChapter(targetChapterId);
+          if (mounted && _activeChapterId == targetChapterId) {
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(
                 content: Text('Đã cập nhật đoạn [${paragraphIndex + 1}].'),
@@ -901,7 +1097,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
         }
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && _activeChapterId == targetChapterId) {
         final formatted = AiErrorFormatter.formatAiError(e);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(formatted.message)),
@@ -911,8 +1107,12 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       if (mounted) {
         setState(() {
           _translating = false;
+          _translatingChapterId = null;
           _translationStatusText = null;
         });
+      } else {
+        _translating = false;
+        _translatingChapterId = null;
       }
     }
   }
@@ -923,6 +1123,27 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     final theme = settings.colorTheme;
     final title = _content?.displayTitle ?? 'Đang tải...';
     final percentText = '${(_progress * 100).round()}%';
+    final isPaged = settings.isPagedMode && !_translatingActiveChapter;
+    final viewportSize = MediaQuery.sizeOf(context);
+    if (!_loading) {
+      final switchedToScroll = _lastIsPagedMode == true && !isPaged;
+      final resizedInScroll = !isPaged &&
+          _lastScrollViewportSize != null &&
+          _lastScrollViewportSize != viewportSize;
+      if ((switchedToScroll || resizedInScroll) && _progress > 0) {
+        final targetPercent = _progress.clamp(0.0, 1.0);
+        final gen = _loadGeneration;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || gen != _loadGeneration) return;
+          if (!_scrollController.hasClients) return;
+          final max = _scrollController.position.maxScrollExtent;
+          if (max <= 0) return;
+          _scrollController.jumpTo((targetPercent * max).clamp(0.0, max));
+        });
+      }
+      _lastIsPagedMode = isPaged;
+      _lastScrollViewportSize = viewportSize;
+    }
 
     return CallbackShortcuts(
       bindings: <ShortcutActivator, VoidCallback>{
@@ -988,7 +1209,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                         ),
                       ),
                     ),
-                  if (_translating)
+                  if (_translatingActiveChapter)
                     const Padding(
                       padding: EdgeInsets.symmetric(horizontal: 10),
                       child: SizedBox(
@@ -1011,7 +1232,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                 ],
               ),
             ),
-            if (_translating) ...[
+            if (_translatingActiveChapter) ...[
               const LinearProgressIndicator(minHeight: 2),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
@@ -1030,7 +1251,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                 ),
               ),
             ],
-            if (!_translating && _translationWarnings.isNotEmpty)
+            if (!_translatingActiveChapter && _translationWarnings.isNotEmpty)
               Container(
                 width: double.infinity,
                 margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
@@ -1073,7 +1294,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
             Expanded(
               child: _loading
                   ? const Center(child: CircularProgressIndicator())
-                  : (settings.isPagedMode && !_translating)
+                  : (settings.isPagedMode && !_translatingActiveChapter)
                       ? _buildPagedBody(settings, theme, title)
                       : GestureDetector(
                           behavior: HitTestBehavior.translucent,
@@ -1105,6 +1326,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     ReaderColorTheme theme,
     String title,
   ) {
+    final gen = _loadGeneration;
     final pagedBody = _formatPagedText();
     final textToShow = pagedBody.isNotEmpty
         ? pagedBody
@@ -1190,8 +1412,10 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                   key: ValueKey(layoutKey),
                   controller: controller,
                   itemCount: pages.length,
-                  onPageChanged: (index) =>
-                      _persistPageProgress(index, pages.length),
+                  onPageChanged: (index) {
+                    if (!mounted || gen != _loadGeneration) return;
+                    _persistPageProgress(index, pages.length);
+                  },
                   itemBuilder: (context, index) {
                     final slice = pages[index];
                     return Padding(
@@ -1266,14 +1490,15 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
               ),
             ),
             const SizedBox(height: 18),
-            if (!_translating &&
+            if (!_translatingActiveChapter &&
                 !_showOriginal &&
                 _content?.hasTranslation == true &&
                 _renderedText.isNotEmpty)
               ..._buildInteractiveTranslatedParagraphs(settings, theme)
             else
               Text(
-                (_translating && _streamingPreviewText?.isNotEmpty == true)
+                (_translatingActiveChapter &&
+                        _streamingPreviewText?.isNotEmpty == true)
                     ? _streamingPreviewText!
                     : (_renderedText.isNotEmpty
                         ? _renderedText
@@ -1321,10 +1546,12 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     ReaderSettings settings,
     ReaderColorTheme theme,
   ) {
-    final paras = _renderedText
-        .split('\n\n')
-        .where((p) => p.trim().isNotEmpty)
-        .toList();
+    final paras = _renderedTranslatedParagraphs.isNotEmpty
+        ? _renderedTranslatedParagraphs
+        : _renderedText
+            .split('\n\n')
+            .where((p) => p.trim().isNotEmpty)
+            .toList();
     final rawParas = _bilingualMode
         ? (_content?.rawText ?? '')
             .split(RegExp(r'\r?\n+'))
@@ -1345,23 +1572,24 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     );
     return [
       for (var i = 0; i < paras.length; i++)
-        GestureDetector(
-          behavior: HitTestBehavior.translucent,
-          onLongPress: () => _promptAndRetranslateParagraph(i),
-          child: Padding(
-            padding: const EdgeInsets.only(bottom: 14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(paras[i], style: style),
-                if (_bilingualMode && i < rawParas.length) ...[
-                  const SizedBox(height: 4),
-                  Text(rawParas[i], style: rawStyle),
+        if (paras[i].trim().isNotEmpty)
+          GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onLongPress: () => _promptAndRetranslateParagraph(i),
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(paras[i], style: style),
+                  if (_bilingualMode && i < rawParas.length) ...[
+                    const SizedBox(height: 4),
+                    Text(rawParas[i], style: rawStyle),
+                  ],
                 ],
-              ],
+              ),
             ),
           ),
-        ),
     ];
   }
 }

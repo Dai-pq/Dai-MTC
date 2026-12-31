@@ -9,6 +9,7 @@ import '../ai/model_catalog_service.dart';
 import '../parser/source_http_client.dart';
 import '../parser/source_repo_manager.dart';
 import '../source/source_service.dart';
+import '../translator/chapter_translation_coordinator.dart';
 import 'app_database.dart';
 import 'book_repository.dart';
 import 'secure_ai_key_store.dart';
@@ -79,6 +80,11 @@ final wakelockGuardProvider = Provider<WakelockGuard>((ref) {
   return PlatformWakelockGuard();
 });
 
+final chapterTranslationCoordinatorProvider =
+    Provider<ChapterTranslationCoordinator>(
+  (ref) => ChapterTranslationCoordinator(),
+);
+
 final queueCoordinatorProvider = Provider<QueueSessionCoordinator>((ref) {
   final bookRepo = ref.watch(bookRepositoryProvider);
   final executor = RealQueueExecutor(
@@ -86,6 +92,7 @@ final queueCoordinatorProvider = Provider<QueueSessionCoordinator>((ref) {
     sourceRepoManager: ref.watch(sourceRepoManagerProvider),
     sourceService: ref.watch(sourceServiceProvider),
     aiKeyStore: ref.watch(secureAiKeyStoreProvider),
+    translationCoordinator: ref.watch(chapterTranslationCoordinatorProvider),
   );
   return QueueSessionCoordinator(
     bookRepo: bookRepo,

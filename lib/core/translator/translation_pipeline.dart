@@ -5,6 +5,21 @@ import 'translation_prompt_codec.dart';
 import 'translation_quality_checker.dart';
 import 'vietphrase_engine.dart';
 
+/// Giữ chi phí đã phát sinh khi một chunk tiếp theo thất bại.
+class PartialTranslationException implements Exception {
+  const PartialTranslationException({
+    required this.cause,
+    required this.tokensIn,
+    required this.tokensOut,
+  });
+
+  final Object cause;
+  final int tokensIn;
+  final int tokensOut;
+
+  int get totalTokens => tokensIn + tokensOut;
+}
+
 /// Pipeline dịch 3 tầng theo SPEC.md & Chặng A3:
 /// 1. Tầng 1: Lọc Glossary chỉ giữ thuật ngữ xuất hiện trong chunk hiện tại (tiết kiệm token).
 /// 2. Tầng 2: Chia chunk ≤ `maxCharsPerChunk` (mặc định 2.600 ký tự) theo ranh giới đoạn + gọi `TranslationEngine`.
@@ -26,6 +41,9 @@ class TranslationPipeline {
 
   /// Chia danh sách đoạn thành nhiều chunk không vượt quá `maxCharsPerChunk`.
   List<List<String>> splitIntoChunks(List<String> paragraphs) {
+    if (maxCharsPerChunk <= 0) {
+      throw ArgumentError.value(maxCharsPerChunk, 'maxCharsPerChunk');
+    }
     final chunks = <List<String>>[];
     var current = <String>[];
     var currentLen = 0;
@@ -34,13 +52,15 @@ class TranslationPipeline {
       final trimmed = p.trim();
       if (trimmed.isEmpty) continue;
 
-      if (current.isNotEmpty && currentLen + trimmed.length > maxCharsPerChunk) {
-        chunks.add(current);
-        current = <String>[];
-        currentLen = 0;
+      for (final part in _splitLongParagraph(trimmed)) {
+        if (current.isNotEmpty && currentLen + part.length > maxCharsPerChunk) {
+          chunks.add(current);
+          current = <String>[];
+          currentLen = 0;
+        }
+        current.add(part);
+        currentLen += part.length;
       }
-      current.add(trimmed);
-      currentLen += trimmed.length;
     }
 
     if (current.isNotEmpty) {
@@ -48,6 +68,33 @@ class TranslationPipeline {
     }
     return chunks;
   }
+
+  Iterable<String> _splitLongParagraph(String text) sync* {
+    var offset = 0;
+    while (text.length - offset > maxCharsPerChunk) {
+      final window = text.substring(offset, offset + maxCharsPerChunk);
+      final sentences = RegExp(r'[。！？.!?；;]').allMatches(window);
+      final spaces = RegExp(r'\s+').allMatches(window);
+      final end = sentences.isNotEmpty
+          ? sentences.last.end
+          : spaces.isNotEmpty
+              ? spaces.last.end
+              : maxCharsPerChunk;
+      final part = window.substring(0, end).trim();
+      if (part.isNotEmpty) yield part;
+      offset += end;
+    }
+    final tail = text.substring(offset).trim();
+    if (tail.isNotEmpty) yield tail;
+  }
+
+  static bool _isRefusalFinishReason(String? reason) => const {
+        'content_filter',
+        'safety',
+        'recitation',
+        'prohibited_content',
+        'blocklist',
+      }.contains(reason?.trim().toLowerCase());
 
   /// Tầng 1: Chỉ truyền các mục Glossary thực sự có mặt trong văn bản nguồn.
   /// Sử dụng Aho-Corasick Trie cho độ phức tạp tuyến tính `O(L + matches)` với truyện dài >3.000 chương.
@@ -159,19 +206,30 @@ class TranslationPipeline {
       );
 
       final TranslationResult chunkRes;
-      if (onStreamPreview != null && engine is OpenAiCompatibleEngine) {
-        final donePrefix = allParagraphs.join('\n\n');
-        chunkRes = await (engine as OpenAiCompatibleEngine).translateWithStream(
-          chunkReq,
-          onDelta: (chunkPreview) {
-            final combined = donePrefix.isEmpty
-                ? chunkPreview
-                : '$donePrefix\n\n$chunkPreview';
-            onStreamPreview(combined);
-          },
-        );
-      } else {
-        chunkRes = await engine.translate(chunkReq);
+      try {
+        if (onStreamPreview != null && engine is OpenAiCompatibleEngine) {
+          final donePrefix = allParagraphs.join('\n\n');
+          chunkRes = await (engine as OpenAiCompatibleEngine).translateWithStream(
+            chunkReq,
+            onDelta: (chunkPreview) {
+              final combined = donePrefix.isEmpty
+                  ? chunkPreview
+                  : '$donePrefix\n\n$chunkPreview';
+              onStreamPreview(combined);
+            },
+          );
+        } else {
+          chunkRes = await engine.translate(chunkReq);
+        }
+      } catch (e) {
+        if (totalTokensIn + totalTokensOut > 0) {
+          throw PartialTranslationException(
+            cause: e,
+            tokensIn: totalTokensIn,
+            tokensOut: totalTokensOut,
+          );
+        }
+        rethrow;
       }
 
       totalTokensIn += chunkRes.tokensIn;
@@ -224,14 +282,27 @@ class TranslationPipeline {
       var titleIssue = (i == 0 && engine is! VietPhraseEngine)
           ? TranslationQualityChecker.inspectText(translatedTitle)
           : const TextIntegrityIssue();
+      final skipRetry = _isRefusalFinishReason(chunkRes.finishReason) ||
+          (TranslationQualityChecker.isAbnormalFinishReason(
+                chunkRes.finishReason,
+              ) &&
+              slots.where((text) => text.isEmpty).length > slots.length * 0.7);
+      if (skipRetry) {
+        warnings.add(
+          'AI từ chối hoặc dừng bất thường với quá nhiều đoạn trống ở phần '
+          '${i + 1}/${chunks.length}; không tự dịch lại để tránh tốn thêm token. '
+          'Hãy kiểm tra nội dung và cấu hình AI.',
+        );
+      }
 
       // Dịch lại ĐÚNG các đoạn bị thiếu/lỗi tối đa `maxDefectRetries` lần (mặc định 1).
       if (maxDefectRetries > 0 &&
+          !skipRetry &&
           (defectiveIndices.isNotEmpty || titleIssue.hasIssue)) {
         final retryLocalIndices = List<int>.from(defectiveIndices);
         final retryRawParagraphs = retryLocalIndices.isNotEmpty
             ? [for (final idx in retryLocalIndices) chunkParagraphs[idx]]
-            : [chunkParagraphs.first];
+            : const ['(chỉ dịch tiêu đề)'];
 
         onStatusUpdate?.call(
           'Đang dịch lại ${retryLocalIndices.length} đoạn lỗi/thiếu (tối đa 1 lần)...',
@@ -322,7 +393,8 @@ class TranslationPipeline {
       if (i == 0 && titleIssue.hasIssue) {
         corruptedSamples.addAll(titleIssue.allSampleTokens.take(3));
         warnings.add(
-          'Tiêu đề chương vẫn còn ký tự ngoại lai/âm tiết lỗi sau khi dịch lại (${titleIssue.allSampleTokens.take(3).join(', ')}).',
+          'Tiêu đề chương vẫn còn ký tự ngoại lai/âm tiết lỗi '
+          '(${titleIssue.allSampleTokens.take(3).join(', ')}).',
         );
       }
 
@@ -351,7 +423,8 @@ class TranslationPipeline {
 
       if (stillMissing.isNotEmpty) {
         warnings.add(
-          'Thiếu ${stillMissing.length} đoạn (đoạn ${stillMissing.join(', ')}) sau khi thử dịch lại 1 lần.',
+          'Thiếu ${stillMissing.length} đoạn (đoạn ${stillMissing.join(', ')})'
+          '${skipRetry || maxDefectRetries <= 0 ? '.' : ' sau khi thử dịch lại 1 lần.'}',
         );
       }
       if (stillCorruptedParas.isNotEmpty) {

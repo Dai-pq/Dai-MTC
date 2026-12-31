@@ -1,4 +1,6 @@
+import '../translator/translation_pipeline.dart';
 import 'openai_compatible_engine.dart';
+import 'secret_redactor.dart';
 
 enum UserErrorAction {
   none,
@@ -19,6 +21,9 @@ class FormattedUserError {
 /// Chuyển đổi ngoại lệ kỹ thuật thành thông báo tiếng Việt thân thiện kèm hành động gợi ý (GĐ 12.2).
 class AiErrorFormatter {
   static FormattedUserError formatAiError(Object error) {
+    if (error is PartialTranslationException) {
+      return formatAiError(error.cause);
+    }
     if (error is AiEngineException) {
       final code = error.statusCode;
       final lower = error.message.toLowerCase();
@@ -82,9 +87,44 @@ class AiErrorFormatter {
       );
     }
     return FormattedUserError(
-      message: 'Dịch AI không thành công: $error',
+      message:
+          'Dịch AI không thành công: ${stripExceptionPrefix(error)}',
       action: UserErrorAction.retry,
     );
+  }
+
+  /// Bỏ tiền tố kỹ thuật của Dart (`Bad state:`, `FormatException:`, ...) và ẩn bí mật.
+  static String stripExceptionPrefix(Object error) {
+    var text = SecretRedactor.redact(error.toString()).trim();
+    const prefixes = [
+      'Bad state: ',
+      'StateError: ',
+      'FormatException: ',
+      'Invalid argument(s): ',
+      'ArgumentError: ',
+      'Exception: ',
+    ];
+    var changed = true;
+    while (changed) {
+      changed = false;
+      for (final prefix in prefixes) {
+        if (text.startsWith(prefix)) {
+          text = text.substring(prefix.length).trim();
+          changed = true;
+        }
+      }
+    }
+    return text.isEmpty ? 'Đã xảy ra lỗi không xác định.' : text;
+  }
+
+  /// Định dạng thông báo hành động thân thiện cho hộp thoại / SnackBar (USR-03).
+  static String formatActionError(
+    Object error, {
+    required String fallbackPrefix,
+  }) {
+    final cleaned = stripExceptionPrefix(error);
+    if (cleaned.startsWith(fallbackPrefix)) return cleaned;
+    return '$fallbackPrefix: $cleaned';
   }
 
   static String formatSourceError(Object error) {

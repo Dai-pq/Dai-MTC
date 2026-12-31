@@ -41,6 +41,8 @@ class EpubExporter {
     required BookRepository repo,
     required String bookId,
     bool applyReplaceRules = true,
+    int replaceBatchSize = 250,
+    void Function(int batchCount)? onReplaceIsolateBatchRun,
   }) async {
     final book = await repo.getBook(bookId);
     if (book == null) {
@@ -48,20 +50,32 @@ class EpubExporter {
     }
 
     final chapters = await repo.listChapters(bookId);
-    final epubChapters = <EpubChapterInput>[];
+    final rawItems = <({ChapterRecord chapter, String title, String text})>[];
+    final sourceMap = <String, String>{};
     for (final ch in chapters) {
       final content = await repo.getChapterContent(ch.id);
       if (content == null) continue;
       final baseText = content.displayText.trim();
       if (baseText.isEmpty) continue;
+      final title = content.displayTitle.trim().isNotEmpty
+          ? content.displayTitle.trim()
+          : ch.title;
+      rawItems.add((chapter: ch, title: title, text: baseText));
+      sourceMap[ch.id] = baseText;
+    }
 
-      final finalText = applyReplaceRules
-          ? await repo.getRenderedChapterText(
-              chapterId: ch.id,
-              sourceText: baseText,
-              bookId: bookId,
-            )
-          : baseText;
+    final renderedMap = applyReplaceRules
+        ? await repo.getRenderedChapterTextsBatch(
+            chapterSourceTexts: sourceMap,
+            bookId: bookId,
+            batchSize: replaceBatchSize,
+            onIsolateBatchRun: onReplaceIsolateBatchRun,
+          )
+        : sourceMap;
+
+    final epubChapters = <EpubChapterInput>[];
+    for (final item in rawItems) {
+      final finalText = renderedMap[item.chapter.id] ?? item.text;
       final paras = finalText
           .split(RegExp(r'\r?\n+'))
           .map((e) => e.trim())
@@ -71,9 +85,7 @@ class EpubExporter {
 
       epubChapters.add(
         EpubChapterInput(
-          title: content.displayTitle.trim().isNotEmpty
-              ? content.displayTitle.trim()
-              : ch.title,
+          title: item.title,
           paragraphs: paras,
         ),
       );
@@ -93,7 +105,7 @@ class EpubExporter {
       chapters: epubChapters,
     );
 
-    final safeName = _sanitizeFileName(book.title);
+    final safeName = sanitizeFileName(book.title);
     return EpubExportResult(
       bytes: bytes,
       chapterCount: epubChapters.length,
@@ -115,7 +127,22 @@ class EpubExporter {
     );
     final dir = await _resolveExportDir(outputDir);
     final outFile = File(p.join(dir.path, result.suggestedFileName));
-    await outFile.writeAsBytes(result.bytes, flush: true);
+    final tmpFile =
+        File('${outFile.path}.tmp_${DateTime.now().microsecondsSinceEpoch}');
+    try {
+      await tmpFile.writeAsBytes(result.bytes, flush: true);
+      // Dart thay thế tệp đích khi rename; một số hệ thống Windows cần xóa trước.
+      try {
+        await tmpFile.rename(outFile.path);
+      } on FileSystemException {
+        if (!await outFile.exists()) rethrow;
+        await outFile.delete();
+        await tmpFile.rename(outFile.path);
+      }
+    } catch (_) {
+      if (await tmpFile.exists()) await tmpFile.delete();
+      rethrow;
+    }
     return EpubExportResult(
       bytes: result.bytes,
       chapterCount: result.chapterCount,
@@ -289,17 +316,27 @@ $spineBuf  </spine>
     return dir;
   }
 
-  static String _sanitizeFileName(String raw) {
-    final cleaned = raw
+  /// Tên tệp tương thích Windows, kể cả tên thiết bị có phần mở rộng.
+  static String sanitizeFileName(String raw) {
+    var cleaned = raw
         .trim()
-        .replaceAll(RegExp(r'[\\/:*?"<>|]+'), '_')
-        .replaceAll(RegExp(r'\s+'), '_');
+        .replaceAll(RegExp(r'[\\/:*?"<>|\x00-\x1F]+'), '_')
+        .replaceAll(RegExp(r'\s+'), '_')
+        .replaceAll(RegExp(r'^[._\s]+|[._\s]+$'), '');
+    if (cleaned.length > 64) cleaned = cleaned.substring(0, 64);
+    cleaned = cleaned.replaceAll(RegExp(r'[._\s]+$'), '');
     if (cleaned.isEmpty) return 'opennovelai_book';
-    return cleaned.length > 64 ? cleaned.substring(0, 64) : cleaned;
+    final base = cleaned.split('.').first.toUpperCase();
+    if (RegExp(r'^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$').hasMatch(base)) {
+      cleaned = 'book_$cleaned';
+    }
+    if (cleaned.length > 64) cleaned = cleaned.substring(0, 64);
+    return cleaned.replaceAll(RegExp(r'[._\s]+$'), '');
   }
 
   static String _xmlEscape(String input) {
     return input
+        .replaceAll(RegExp(r'[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]'), '')
         .replaceAll('&', '&amp;')
         .replaceAll('<', '&lt;')
         .replaceAll('>', '&gt;')

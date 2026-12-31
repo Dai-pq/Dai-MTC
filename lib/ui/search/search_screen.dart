@@ -6,6 +6,7 @@ import '../../core/parser/source_repo_manager.dart';
 import '../../core/source/source_service.dart';
 import '../../core/storage/book_repository.dart';
 import '../../core/storage/providers.dart';
+import '../../core/storage/stable_id.dart';
 import '../widgets/book_cover_image.dart';
 import '../widgets/book_filter_sheet.dart';
 
@@ -88,52 +89,60 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   }
 
   Future<void> _selectItem(ExploreBookItem item) async {
-    final repo = ref.read(bookRepositoryProvider);
-    if (_isBindMode) {
-      final targetBookId = widget.bindBookId!;
-      await repo.bindPendingBook(
-        bookId: targetBookId,
-        sourceId: item.sourceId,
-        url: item.url,
-        title: item.title,
-        author: item.author,
-        coverUrl: item.coverUrl,
-        genre: item.genre,
-        status: item.status,
-        intro: item.intro,
-      );
-      ref.invalidate(historyBooksProvider);
-      ref.invalidate(bookmarkedBooksProvider);
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Đã ghép nguồn cho "${item.title}". Đang mở chi tiết...'),
+    try {
+      final repo = ref.read(bookRepositoryProvider);
+      if (_isBindMode) {
+        final resolvedBookId = await repo.bindPendingBook(
+          bookId: widget.bindBookId!,
+          sourceId: item.sourceId,
+          url: item.url,
+          title: item.title,
+          author: item.author,
+          coverUrl: item.coverUrl,
+          genre: item.genre,
+          status: item.status,
+          intro: item.intro,
+        );
+        ref.invalidate(historyBooksProvider);
+        ref.invalidate(bookmarkedBooksProvider);
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Đã ghép nguồn cho "${item.title}". Đang mở chi tiết...'),
+          ),
+        );
+        context.pushReplacement('/book/$resolvedBookId');
+        return;
+      }
+
+      final bookId = stableBookId(item.sourceId, item.url);
+      final resolvedBookId = await repo.upsertBookPreservingState(
+        BookRecord(
+          id: bookId,
+          sourceId: item.sourceId,
+          url: item.url,
+          bookIdentityKey:
+              '${item.title.toLowerCase().trim()}|${item.author.toLowerCase().trim()}',
+          title: item.title,
+          author: item.author,
+          coverUrl: item.coverUrl,
+          intro: item.intro,
+          genre: item.genre,
+          status: item.status,
+          rating: item.rating,
+          totalChapters: item.totalChapters,
         ),
       );
-      context.pushReplacement('/book/$targetBookId');
-      return;
-    }
-
-    final bookId = 'bk_${item.sourceId}_${item.url.hashCode.abs()}';
-    await repo.upsertBookPreservingState(
-      BookRecord(
-        id: bookId,
-        sourceId: item.sourceId,
-        url: item.url,
-        bookIdentityKey:
-            '${item.title.toLowerCase().trim()}|${item.author.toLowerCase().trim()}',
-        title: item.title,
-        author: item.author,
-        coverUrl: item.coverUrl,
-        intro: item.intro,
-        genre: item.genre,
-        status: item.status,
-        rating: item.rating,
-        totalChapters: item.totalChapters,
-      ),
-    );
-    if (mounted) {
-      await context.push('/book/$bookId');
+      if (mounted) {
+        await context.push('/book/$resolvedBookId');
+      }
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Không thể lưu truyện. Vui lòng thử lại.'),
+        ),
+      );
     }
   }
 

@@ -1,10 +1,80 @@
 import 'dart:io';
 
+import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:open_novel_ai/core/source/ai_auto_parser.dart';
 import 'package:open_novel_ai/core/source/source_rule.dart';
 
 void main() {
+  test('buildOpenAiCaller rejects Android emulator HTTP outside debug', () {
+    expect(
+      () => AiAutoParser.buildOpenAiCaller(
+        baseUrl: 'http://10.0.2.2:11434/v1',
+        model: 'sample',
+        apiKey: 'custom-secret',
+        allowAndroidEmulatorHost: false,
+      ),
+      throwsA(isA<FormatException>()),
+    );
+    expect(
+      () => AiAutoParser.buildOpenAiCaller(
+        baseUrl: 'http://10.0.2.2:11434/v1',
+        model: 'sample',
+        apiKey: 'custom-secret',
+        allowAndroidEmulatorHost: true,
+      ),
+      returnsNormally,
+    );
+  });
+
+  for (final type in [
+    DioExceptionType.connectionError,
+    DioExceptionType.badResponse,
+  ]) {
+    test('buildOpenAiCaller redacts DioException ${type.name}', () async {
+      final dio = Dio()
+        ..interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (options, handler) {
+              handler.reject(
+                DioException(
+                  requestOptions: options,
+                  type: type,
+                  message: 'Unavailable custom-secret sk-proj-0123456789_example '
+                      'AIza0123456789_example x-goog-api-key: header123 '
+                      'bEaReR token123',
+                ),
+              );
+            },
+          ),
+        );
+      final caller = AiAutoParser.buildOpenAiCaller(
+        baseUrl: 'https://ai.example.invalid/v1',
+        model: 'sample',
+        apiKey: ' custom-\nsecret ',
+        dio: dio,
+      );
+
+      await expectLater(
+        caller('System', 'User'),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'redacted message',
+            allOf(
+              contains('[REDACTED]'),
+              isNot(contains('custom-secret')),
+              isNot(contains('sk-proj-0123456789_example')),
+              isNot(contains('AIza0123456789_example')),
+              isNot(contains('header123')),
+              isNot(contains('token123')),
+            ),
+          ),
+        ),
+      );
+    });
+  }
+
   group('AiAutoParser (SPEC 2.1 / P1-4)', () {
     test('detectSpaOrEmptyShell flags Next.js / empty JS shells early with 0 AI tokens', () async {
       const spaHtml = '''

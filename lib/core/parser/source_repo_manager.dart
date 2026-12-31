@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -198,26 +199,58 @@ class SourceRepoManager {
   final RemoteTextFetcher _fetcher;
   final DateTime Function() _clock;
 
+  static const int _maxResponseBytes = 10 * 1024 * 1024;
+
   static Future<String> _defaultFetchText(String url) async {
     final dio = Dio(
       BaseOptions(
         connectTimeout: const Duration(seconds: 15),
         receiveTimeout: const Duration(seconds: 15),
-        responseType: ResponseType.plain,
+        responseType: ResponseType.stream,
       ),
     );
-    final res = await dio.get<String>(url);
-    if (res.statusCode != 200 || res.data == null) {
-      throw FormatException('HTTP ${res.statusCode} khi tải kho nguồn');
+    try {
+      final res = await dio.get<ResponseBody>(url);
+      final body = res.data;
+      if (res.statusCode != 200 || body == null) {
+        if (body != null) await body.stream.listen(null).cancel();
+        throw FormatException('HTTP ${res.statusCode} khi tải kho nguồn');
+      }
+      final contentLength = int.tryParse(
+        res.headers.value(Headers.contentLengthHeader) ?? '',
+      );
+      if (contentLength != null && contentLength > _maxResponseBytes) {
+        await body.stream.listen(null).cancel();
+        throw const FormatException('Kho nguồn vượt quá giới hạn 10 MB.');
+      }
+      final bytes = BytesBuilder(copy: false);
+      await for (final chunk in body.stream) {
+        if (bytes.length + chunk.length > _maxResponseBytes) {
+          throw const FormatException('Kho nguồn vượt quá giới hạn 10 MB.');
+        }
+        bytes.add(chunk);
+      }
+      return utf8.decode(bytes.takeBytes());
+    } finally {
+      dio.close(force: true);
     }
-    return res.data!;
+  }
+
+  static bool _isHttpUrl(String url) {
+    try {
+      final uri = Uri.tryParse(url);
+      return uri != null &&
+          (uri.scheme == 'http' || uri.scheme == 'https') &&
+          uri.host.isNotEmpty;
+    } on FormatException {
+      return false;
+    }
   }
 
   /// Tải và nhập Remote Source Index từ URL do người dùng cung cấp.
   Future<SourceIndexImportResult> importFromUrl(String repoUrl) async {
     final trimmed = repoUrl.trim();
-    final uri = Uri.tryParse(trimmed);
-    if (uri == null || !uri.hasScheme || (uri.scheme != 'http' && uri.scheme != 'https')) {
+    if (!_isHttpUrl(trimmed)) {
       throw const FormatException('URL kho nguồn phải bắt đầu bằng http:// hoặc https://');
     }
     final rawJson = await _fetcher(trimmed);
@@ -230,6 +263,9 @@ class SourceRepoManager {
     String? repoUrl,
     String? fallbackRepoName,
   }) async {
+    if (utf8.encode(rawJson).length > _maxResponseBytes) {
+      throw const FormatException('Kho nguồn vượt quá giới hạn 10 MB.');
+    }
     final dynamic decoded = jsonDecode(rawJson);
     final now = _clock().millisecondsSinceEpoch;
 
@@ -289,10 +325,15 @@ class SourceRepoManager {
           'Nguồn thiếu trường bắt buộc (id/name/base_url): ${entry['id'] ?? 'unknown'}',
         );
       }
+      if (!_isHttpUrl(baseUrl)) {
+        throw const FormatException(
+          'base_url phải dùng http:// hoặc https:// và có host hợp lệ.',
+        );
+      }
 
       final mirrors = (entry['mirror_urls'] as List<dynamic>? ?? const [])
           .map((e) => e.toString().trim())
-          .where((e) => e.isNotEmpty)
+          .where(_isHttpUrl)
           .toList();
       final headers = <String, String>{};
       final rawHeaders = entry['headers'];
@@ -333,29 +374,71 @@ class SourceRepoManager {
       throw const FormatException('Không tìm thấy nguồn hợp lệ nào trong JSON.');
     }
 
-    await db.transaction((txn) async {
-      await txn.insert(
+    final importedRepoId = await db.transaction((txn) async {
+      var effectiveRepoId = repoId;
+      final repoValues = <String, Object?>{
+        'url': normalizedUrl,
+        'name': repoName,
+        'last_sync_at': now,
+      };
+      final updatedRepo = await txn.update(
         'source_repos',
-        {
-          'id': repoId,
-          'url': normalizedUrl,
-          'name': repoName,
-          'trusted': 0,
-          'last_sync_at': now,
-        },
-        conflictAlgorithm: ConflictAlgorithm.replace,
+        repoValues,
+        where: 'id = ?',
+        whereArgs: [repoId],
       );
-      for (final src in parsedSources) {
-        await txn.insert(
-          'sources',
-          src,
-          conflictAlgorithm: ConflictAlgorithm.replace,
+      if (updatedRepo == 0) {
+        final matchingRepos = await txn.query(
+          'source_repos',
+          columns: ['id'],
+          where: 'url = ?',
+          whereArgs: [normalizedUrl],
+          limit: 1,
         );
+        if (matchingRepos.isNotEmpty) {
+          effectiveRepoId = matchingRepos.first['id'] as String;
+          await txn.update(
+            'source_repos',
+            repoValues,
+            where: 'url = ?',
+            whereArgs: [normalizedUrl],
+          );
+        } else {
+          await txn.insert('source_repos', {
+            'id': repoId,
+            ...repoValues,
+            'trusted': 0,
+          });
+        }
       }
+      for (final src in parsedSources) {
+        final sourceValues = <String, Object?>{
+          ...src,
+          'repo_id': effectiveRepoId,
+        };
+        final updates = Map<String, Object?>.from(sourceValues)
+          ..remove('id')
+          ..remove('enabled')
+          ..remove('health_status');
+        // A locally detected cookie requirement must survive a repo refresh.
+        if (src['requires_webview_cookie'] == 0) {
+          updates.remove('requires_webview_cookie');
+        }
+        final updatedSource = await txn.update(
+          'sources',
+          updates,
+          where: 'id = ?',
+          whereArgs: [src['id']],
+        );
+        if (updatedSource == 0) {
+          await txn.insert('sources', sourceValues);
+        }
+      }
+      return effectiveRepoId;
     });
 
     return SourceIndexImportResult(
-      repoId: repoId,
+      repoId: importedRepoId,
       repoName: repoName,
       importedCount: parsedSources.length,
       skippedCount: skippedCount,

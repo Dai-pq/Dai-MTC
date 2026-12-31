@@ -29,6 +29,32 @@ class _MockAdapter implements HttpClientAdapter {
 void main() {
   setUpAll(() => sqfliteFfiInit());
 
+  for (final preset in AiProviderPreset.onboardingPresets) {
+    // VietPhrase dùng từ điển cục bộ, không có trong catalog model AI.
+    if (preset.kind == AiProviderKind.vietphraseOffline) continue;
+
+    test('${preset.kind.name} onboarding model exists and is not deprecated', () {
+      final entry =
+          ModelCatalog.builtInDefault.findByModelId(preset.defaultModel);
+      expect(entry, isNotNull);
+      expect(entry!.providerKind, preset.kind);
+      expect(entry.displayName.toLowerCase(), isNot(contains('deprecated')));
+      expect(entry.note.toLowerCase(), isNot(contains('deprecated')));
+    });
+  }
+
+  test('Gemini and OpenRouter onboarding default to Flash-Lite', () {
+    final presets = AiProviderPreset.onboardingPresets;
+    expect(
+      presets.firstWhere((p) => p.kind == AiProviderKind.gemini).defaultModel,
+      'gemini-3.5-flash-lite',
+    );
+    expect(
+      presets.firstWhere((p) => p.kind == AiProviderKind.openRouter).defaultModel,
+      'google/gemini-3.5-flash-lite',
+    );
+  });
+
   test('assets/model-catalog.json parses cleanly with verified 2026-12-31 official pricing & sources', () {
     final raw = File('assets/model-catalog.json').readAsStringSync();
     final catalog = ModelCatalog.tryParseJson(raw, isFromRemote: true);

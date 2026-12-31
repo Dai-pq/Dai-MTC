@@ -1,8 +1,10 @@
 import 'dart:convert';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show kDebugMode;
 
 import '../translator/translation_prompt_codec.dart';
+import 'secret_redactor.dart';
 import 'translation_engine.dart';
 
 class AiEngineException implements Exception {
@@ -26,6 +28,7 @@ class OpenAiCompatibleEngine implements TranslationEngine {
     String? baseUrlOverride,
     String? modelOverride,
     Dio? dio,
+    this.allowAndroidEmulatorHost = kDebugMode,
   })  : baseUrl = (baseUrlOverride?.trim().isNotEmpty == true)
             ? baseUrlOverride!.trim()
             : preset.defaultBaseUrl,
@@ -39,6 +42,7 @@ class OpenAiCompatibleEngine implements TranslationEngine {
   final String baseUrl;
   final String model;
   final Dio _dio;
+  final bool allowAndroidEmulatorHost;
 
   @override
   String get engineId => '${preset.kind.name}:$model';
@@ -89,28 +93,19 @@ class OpenAiCompatibleEngine implements TranslationEngine {
     }
     final rawMsg = errorMap?['message']?.toString().trim();
     if (rawMsg != null && rawMsg.isNotEmpty) {
-      return _redactSecret(rawMsg);
+      return SecretRedactor.redact(rawMsg, activeKey: apiKey);
     }
     return 'HTTP $statusCode';
   }
 
-  String _redactSecret(String text) {
-    var out = text;
-    final cleanKey = apiKey.replaceAll(RegExp(r'\s+'), '');
-    if (cleanKey.isNotEmpty) {
-      out = out.replaceAll(cleanKey, '[REDACTED]');
-    }
-    out = out.replaceAll(RegExp(r'Bearer\s+\S+'), 'Bearer [REDACTED]');
-    out = out.replaceAll(RegExp(r'AIza[0-9A-Za-z_\-]{10,}'), '[REDACTED]');
-    return out;
-  }
-
-  static bool _isLoopbackHost(String host) {
-    final normalized = host.toLowerCase();
-    return normalized == 'localhost' ||
-        normalized == '127.0.0.1' ||
-        normalized == '::1' ||
-        normalized == '10.0.2.2';
+  AiEngineException _networkException(DioException error) {
+    return AiEngineException(
+      SecretRedactor.redact(
+        'Lỗi mạng khi gọi AI (${error.type.name}): ${error.message ?? ''}',
+        activeKey: apiKey,
+      ),
+      statusCode: error.response?.statusCode,
+    );
   }
 
   /// Chặn gửi API Key (`Authorization: Bearer`) qua HTTP không mã hóa ra ngoài loopback (GĐ 11.3).
@@ -123,7 +118,13 @@ class OpenAiCompatibleEngine implements TranslationEngine {
     }
     final scheme = uri.scheme.toLowerCase();
     if (scheme == 'https') return;
-    if (scheme == 'http' && _isLoopbackHost(uri.host)) return;
+    if (scheme == 'http' &&
+        SecretRedactor.isAllowedLoopbackHost(
+          uri.host,
+          allowAndroidEmulatorHost: allowAndroidEmulatorHost,
+        )) {
+      return;
+    }
     if (scheme == 'http') {
       throw AiEngineException(
         'Từ chối gửi dữ liệu/API Key qua kết nối HTTP không mã hóa (${uri.host}). '
@@ -211,11 +212,7 @@ class OpenAiCompatibleEngine implements TranslationEngine {
         missingParagraphIndices: parsed.missingParagraphIndices,
       );
     } on DioException catch (e) {
-      final detail = e.error != null ? ' - ${_redactSecret(e.error.runtimeType.toString())}' : '';
-      throw AiEngineException(
-        'Lỗi mạng khi gọi AI (${e.type.name}$detail)',
-        statusCode: e.response?.statusCode,
-      );
+      throw _networkException(e);
     }
   }
 
@@ -271,40 +268,39 @@ class OpenAiCompatibleEngine implements TranslationEngine {
     final userPrompt = TranslationPromptCodec.buildUserPrompt(request);
 
     try {
-      final response = await _dio.post<ResponseBody>(
-        _endpoint,
-        options: Options(
-          headers: {
-            ..._buildHeaders(),
-            'Accept': 'text/event-stream',
-          },
-          responseType: ResponseType.stream,
-          sendTimeout: const Duration(seconds: 30),
-          receiveTimeout: const Duration(seconds: 120),
-          validateStatus: (_) => true,
-        ),
-        data: {
-          'model': model,
-          'temperature': 0.3,
-          'stream': true,
-          'messages': [
-            {'role': 'system', 'content': systemPrompt},
-            {'role': 'user', 'content': userPrompt},
-          ],
-        },
-      );
-
-      final code = response.statusCode ?? 0;
-      final body = response.data;
-      if (body == null) {
-        throw AiEngineException(
-          'Phản hồi rỗng khi stream AI ($model).',
-          statusCode: code == 0 ? null : code,
+      var includeStreamOptions = preset.kind != AiProviderKind.ollama;
+      late final ResponseBody body;
+      while (true) {
+        final response = await _postStream(
+          systemPrompt,
+          userPrompt,
+          includeStreamOptions: includeStreamOptions,
         );
-      }
+        final code = response.statusCode ?? 0;
+        final streamBody = response.data;
+        if (streamBody == null) {
+          throw AiEngineException(
+            'Phản hồi rỗng khi stream AI ($model).',
+            statusCode: code == 0 ? null : code,
+          );
+        }
+        if (code >= 200 && code < 300) {
+          body = streamBody;
+          break;
+        }
 
-      if (code < 200 || code >= 300) {
-        final rawErrorStr = await utf8.decoder.bind(body.stream).join();
+        final rawErrorStr = await utf8.decoder.bind(streamBody.stream).join();
+        // Chỉ thử lại trước khi đọc SSE/gọi onDelta, tối đa một lần.
+        if (includeStreamOptions &&
+            code == 400 &&
+            RegExp(
+              r'stream_options|include_usage|unknown|unrecognized|'
+              r'additional properties|invalid|extra_forbidden|not supported',
+              caseSensitive: false,
+            ).hasMatch(rawErrorStr)) {
+          includeStreamOptions = false;
+          continue;
+        }
         dynamic decodedErr;
         try {
           decodedErr = jsonDecode(rawErrorStr);
@@ -326,8 +322,10 @@ class OpenAiCompatibleEngine implements TranslationEngine {
       var lastPreview = '';
       String? finishReason;
 
-      final lineStream =
-          body.stream.cast<List<int>>().transform(utf8.decoder).transform(const LineSplitter());
+      final lineStream = body.stream
+          .cast<List<int>>()
+          .transform(utf8.decoder)
+          .transform(const LineSplitter());
 
       await for (final rawLine in lineStream) {
         final line = rawLine.trim();
@@ -418,14 +416,38 @@ class OpenAiCompatibleEngine implements TranslationEngine {
         missingParagraphIndices: parsed.missingParagraphIndices,
       );
     } on DioException catch (e) {
-      final detail = e.error != null
-          ? ' - ${_redactSecret(e.error.runtimeType.toString())}'
-          : '';
-      throw AiEngineException(
-        'Lỗi mạng khi gọi AI (${e.type.name}$detail)',
-        statusCode: e.response?.statusCode,
-      );
+      throw _networkException(e);
     }
+  }
+
+  Future<Response<ResponseBody>> _postStream(
+    String systemPrompt,
+    String userPrompt, {
+    required bool includeStreamOptions,
+  }) {
+    return _dio.post<ResponseBody>(
+      _endpoint,
+      options: Options(
+        headers: {
+          ..._buildHeaders(),
+          'Accept': 'text/event-stream',
+        },
+        responseType: ResponseType.stream,
+        sendTimeout: const Duration(seconds: 30),
+        receiveTimeout: const Duration(seconds: 120),
+        validateStatus: (_) => true,
+      ),
+      data: {
+        'model': model,
+        'temperature': 0.3,
+        'stream': true,
+        if (includeStreamOptions) 'stream_options': {'include_usage': true},
+        'messages': [
+          {'role': 'system', 'content': systemPrompt},
+          {'role': 'user', 'content': userPrompt},
+        ],
+      },
+    );
   }
 
   @override
@@ -443,70 +465,74 @@ class OpenAiCompatibleEngine implements TranslationEngine {
     );
     final userPrompt = TranslationPromptCodec.buildUserPrompt(request);
 
-    final response = await _dio.post<ResponseBody>(
-      _endpoint,
-      options: Options(
-        headers: {
-          ..._buildHeaders(),
-          'Accept': 'text/event-stream',
+    try {
+      final response = await _dio.post<ResponseBody>(
+        _endpoint,
+        options: Options(
+          headers: {
+            ..._buildHeaders(),
+            'Accept': 'text/event-stream',
+          },
+          responseType: ResponseType.stream,
+          sendTimeout: const Duration(seconds: 30),
+          receiveTimeout: const Duration(seconds: 120),
+          validateStatus: (_) => true,
+        ),
+        data: {
+          'model': model,
+          'temperature': 0.3,
+          'stream': true,
+          'messages': [
+            {'role': 'system', 'content': systemPrompt},
+            {'role': 'user', 'content': userPrompt},
+          ],
         },
-        responseType: ResponseType.stream,
-        sendTimeout: const Duration(seconds: 30),
-        receiveTimeout: const Duration(seconds: 120),
-        validateStatus: (_) => true,
-      ),
-      data: {
-        'model': model,
-        'temperature': 0.3,
-        'stream': true,
-        'messages': [
-          {'role': 'system', 'content': systemPrompt},
-          {'role': 'user', 'content': userPrompt},
-        ],
-      },
-    );
-
-    final code = response.statusCode ?? 0;
-    final body = response.data;
-    if (body == null || code < 200 || code >= 300) {
-      final errText =
-          body != null ? await utf8.decoder.bind(body.stream).join() : '';
-      dynamic decoded;
-      try {
-        decoded = jsonDecode(errText);
-      } catch (_) {
-        decoded = errText;
-      }
-      throw AiEngineException(
-        'Lỗi gọi AI ($model): ${_extractErrorMessage(decoded, code)}',
-        statusCode: code == 0 ? null : code,
       );
-    }
 
-    final lineStream = body.stream
-        .cast<List<int>>()
-        .transform(utf8.decoder)
-        .transform(const LineSplitter());
-    await for (final rawLine in lineStream) {
-      final line = rawLine.trim();
-      if (!line.startsWith('data:')) continue;
-      final payload = line.substring(5).trim();
-      if (payload.isEmpty || payload == '[DONE]') continue;
-      try {
-        final decoded = jsonDecode(payload);
-        if (decoded is Map<String, dynamic>) {
-          final choices = decoded['choices'] as List<dynamic>?;
-          if (choices != null && choices.isNotEmpty) {
-            final delta =
-                (choices.first as Map<String, dynamic>)['delta']
-                    as Map<String, dynamic>?;
-            final piece = delta?['content'] as String?;
-            if (piece != null && piece.isNotEmpty) {
-              yield piece;
+      final code = response.statusCode ?? 0;
+      final body = response.data;
+      if (body == null || code < 200 || code >= 300) {
+        final errText =
+            body != null ? await utf8.decoder.bind(body.stream).join() : '';
+        dynamic decoded;
+        try {
+          decoded = jsonDecode(errText);
+        } catch (_) {
+          decoded = errText;
+        }
+        throw AiEngineException(
+          'Lỗi gọi AI ($model): ${_extractErrorMessage(decoded, code)}',
+          statusCode: code == 0 ? null : code,
+        );
+      }
+
+      final lineStream = body.stream
+          .cast<List<int>>()
+          .transform(utf8.decoder)
+          .transform(const LineSplitter());
+      await for (final rawLine in lineStream) {
+        final line = rawLine.trim();
+        if (!line.startsWith('data:')) continue;
+        final payload = line.substring(5).trim();
+        if (payload.isEmpty || payload == '[DONE]') continue;
+        try {
+          final decoded = jsonDecode(payload);
+          if (decoded is Map<String, dynamic>) {
+            final choices = decoded['choices'] as List<dynamic>?;
+            if (choices != null && choices.isNotEmpty) {
+              final delta =
+                  (choices.first as Map<String, dynamic>)['delta']
+                      as Map<String, dynamic>?;
+              final piece = delta?['content'] as String?;
+              if (piece != null && piece.isNotEmpty) {
+                yield piece;
+              }
             }
           }
-        }
-      } catch (_) {}
+        } catch (_) {}
+      }
+    } on DioException catch (e) {
+      throw _networkException(e);
     }
   }
 }

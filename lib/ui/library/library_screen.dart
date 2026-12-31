@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/ai/ai_error_formatter.dart';
 import '../../core/ai/translation_engine.dart';
 import '../../core/storage/book_repository.dart';
 import '../../core/storage/providers.dart';
@@ -342,7 +343,14 @@ class _ShelfBookTile extends ConsumerWidget {
                   } catch (e) {
                     messenger.clearSnackBars();
                     messenger.showSnackBar(
-                      SnackBar(content: Text('Không tạo được hàng đợi: $e')),
+                      SnackBar(
+                        content: Text(
+                          AiErrorFormatter.formatActionError(
+                            e,
+                            fallbackPrefix: 'Không tạo được hàng đợi',
+                          ),
+                        ),
+                      ),
                     );
                   }
                 },

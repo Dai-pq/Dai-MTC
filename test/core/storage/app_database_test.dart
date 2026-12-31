@@ -1,10 +1,70 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:open_novel_ai/core/ai/translation_engine.dart';
 import 'package:open_novel_ai/core/storage/app_database.dart';
 import 'package:open_novel_ai/ui/theme/app_theme.dart';
+import 'package:path/path.dart' as p;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
+  group('AppDatabase connection configuration (CON-05)', () {
+    AppDatabase? appDb;
+    Directory? tempDir;
+
+    tearDown(() async {
+      await appDb?.close();
+      appDb = null;
+      final directory = tempDir;
+      if (directory != null) await directory.delete(recursive: true);
+      tempDir = null;
+    });
+
+    test('file database enables foreign keys, busy timeout and WAL', () async {
+      final directory = Directory.systemTemp.createTempSync('queue_wal_');
+      tempDir = directory;
+      final database = await AppDatabase.openAtPath(
+        p.join(directory.path, 'app.db'),
+      );
+      appDb = database;
+
+      final foreignKeys = await database.db.rawQuery('PRAGMA foreign_keys;');
+      final busyTimeout = await database.db.rawQuery('PRAGMA busy_timeout;');
+      final journalMode = await database.db.rawQuery('PRAGMA journal_mode;');
+      expect(foreignKeys.single['foreign_keys'], 1);
+      expect(busyTimeout.single['timeout'], greaterThanOrEqualTo(5000));
+      expect(journalMode.single['journal_mode'], 'wal');
+    });
+
+    test('in-memory database keeps foreign keys and busy timeout', () async {
+      final database = await AppDatabase.openInMemory();
+      appDb = database;
+
+      final foreignKeys = await database.db.rawQuery('PRAGMA foreign_keys;');
+      final busyTimeout = await database.db.rawQuery('PRAGMA busy_timeout;');
+      final journalMode = await database.db.rawQuery('PRAGMA journal_mode;');
+      expect(foreignKeys.single['foreign_keys'], 1);
+      expect(busyTimeout.single['timeout'], greaterThanOrEqualTo(5000));
+      expect(journalMode.single['journal_mode'], 'memory');
+      await database.db.insert('app_settings', {
+        'key': 'configuration_test',
+        'value': 'ok',
+        'updated_at': 0,
+      });
+      expect(await database.db.query('app_settings'), hasLength(1));
+    });
+
+    test('openAtPath also supports the in-memory path without WAL', () async {
+      final database = await AppDatabase.openAtPath(inMemoryDatabasePath);
+      appDb = database;
+
+      final journalMode = await database.db.rawQuery('PRAGMA journal_mode;');
+      final busyTimeout = await database.db.rawQuery('PRAGMA busy_timeout;');
+      expect(journalMode.single['journal_mode'], 'memory');
+      expect(busyTimeout.single['timeout'], greaterThanOrEqualTo(5000));
+    });
+  });
+
   group('AppDatabase schema v1 (P0-3)', () {
     late AppDatabase appDb;
 

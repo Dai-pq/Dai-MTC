@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -20,16 +22,88 @@ class _DownloadQueueScreenState extends ConsumerState<DownloadQueueScreen> {
   List<QueueSessionOverview> _sessions = const [];
   bool _loading = true;
   String? _runningSessionId;
+  bool _schedulingBackground = false;
 
-  Future<void> _runSession(String sessionId) async {
-    if (_runningSessionId != null) return;
+  Future<bool> _canStartSession(String sessionId) async {
+    final freshRunning = await DownloadQueueWorker.hasFreshRunningItems(
+      ref.read(bookRepositoryProvider).db,
+      sessionId: sessionId,
+    );
+    if (!mounted) return false;
+    if (freshRunning) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Phiên này đang được xử lý ở tiến trình nền khác.'),
+        ),
+      );
+    }
+    return !freshRunning;
+  }
+
+  Future<void> _deleteSession(String sessionId) async {
+    final repo = ref.read(bookRepositoryProvider);
+    final freshRunning = await DownloadQueueWorker.hasFreshRunningItems(
+      repo.db,
+      sessionId: sessionId,
+    );
+    if (!mounted) return;
+    if (_runningSessionId == sessionId || freshRunning) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Hãy tạm dừng phiên trước khi xóa.'),
+        ),
+      );
+      return;
+    }
+    await repo.deleteQueueSession(sessionId);
+    await _load();
+  }
+
+  Future<void> _runSession(
+    QueueSessionOverview session, {
+    bool resume = false,
+  }) async {
+    if (_runningSessionId != null || _schedulingBackground) return;
+    final sessionId = session.id;
     setState(() => _runningSessionId = sessionId);
     try {
+      if (session.wifiOnly || session.chargingOnly) {
+        if (!mounted) return;
+        final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text(
+              'Chạy trực tiếp bỏ qua điều kiện Wi-Fi / Sạc?',
+            ),
+            content: const Text(
+              'Điều kiện Wi-Fi / Sạc chỉ tự động áp dụng khi dùng "Chạy nền" '
+              '(WorkManager Android). Chọn "Vẫn chạy ngay" sẽ chạy trực tiếp '
+              'ngay lập tức, bỏ qua các điều kiện này.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(false),
+                child: const Text('Hủy'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(ctx).pop(true),
+                child: const Text('Vẫn chạy ngay'),
+              ),
+            ],
+          ),
+        );
+        if (confirmed != true || !mounted) return;
+      }
+      if (!await _canStartSession(sessionId)) return;
+      if (resume) {
+        await ref.read(bookRepositoryProvider).resumeQueueSession(sessionId);
+        if (!mounted) return;
+      }
       final coordinator = ref.read(queueCoordinatorProvider);
       final summary = await coordinator.runSession(
         sessionId,
         onProgress: (_) {
-          if (mounted) _load();
+          if (mounted) unawaited(_load());
         },
       );
       await _load();
@@ -62,10 +136,42 @@ class _DownloadQueueScreenState extends ConsumerState<DownloadQueueScreen> {
     }
   }
 
+  Future<void> _scheduleBackgroundSession(QueueSessionOverview session) async {
+    if (_runningSessionId != null || _schedulingBackground) return;
+    setState(() => _schedulingBackground = true);
+    try {
+      if (!await _canStartSession(session.id)) return;
+      final ok =
+          await NewChapterBackgroundScheduler.scheduleBackgroundQueueSession(
+        sessionId: session.id,
+        wifiOnly: session.wifiOnly,
+        chargingOnly: session.chargingOnly,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            ok
+                ? 'Đã giao phiên cho WorkManager chạy nền (độc lập UI).'
+                : 'Không thể đăng ký chạy nền trên thiết bị này.',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Lỗi đăng ký chạy nền: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _schedulingBackground = false);
+    }
+  }
+
   @override
   void initState() {
     super.initState();
-    _load();
+    unawaited(_load());
   }
 
   Future<void> _load() async {
@@ -78,8 +184,8 @@ class _DownloadQueueScreenState extends ConsumerState<DownloadQueueScreen> {
     });
   }
 
-  void _showBatteryGuide() {
-    showDialog<void>(
+  Future<void> _showBatteryGuide() async {
+    await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Giữ chạy nền ổn định trên Android'),
@@ -196,6 +302,15 @@ class _DownloadQueueScreenState extends ConsumerState<DownloadQueueScreen> {
                                       size: 16),
                               ],
                             ),
+                            if (s.wifiOnly || s.chargingOnly)
+                              const Padding(
+                                padding: EdgeInsets.only(top: 8),
+                                child: Text(
+                                  'Lưu ý: điều kiện Wi-Fi/Sạc chỉ tự động áp dụng '
+                                  'khi bấm "Chạy nền" (WorkManager Android).',
+                                  style: TextStyle(fontSize: 12),
+                                ),
+                              ),
                             const SizedBox(height: 10),
                             Text(
                               'Chương: ${s.doneCount} / ${s.maxChapters} '
@@ -248,8 +363,9 @@ class _DownloadQueueScreenState extends ConsumerState<DownloadQueueScreen> {
                                 if (s.hasActiveOrPending &&
                                     _runningSessionId != s.id)
                                   FilledButton.tonalIcon(
-                                    onPressed: _runningSessionId == null
-                                        ? () => _runSession(s.id)
+                                    onPressed: _runningSessionId == null &&
+                                            !_schedulingBackground
+                                        ? () => _runSession(s)
                                         : null,
                                     icon: const Icon(Icons.bolt, size: 18),
                                     label: const Text('Chạy'),
@@ -260,26 +376,10 @@ class _DownloadQueueScreenState extends ConsumerState<DownloadQueueScreen> {
                                         TargetPlatform.android &&
                                     _runningSessionId != s.id)
                                   OutlinedButton.icon(
-                                    onPressed: () async {
-                                      final ok =
-                                          await NewChapterBackgroundScheduler
-                                              .scheduleBackgroundQueueSession(
-                                        sessionId: s.id,
-                                        wifiOnly: s.wifiOnly,
-                                        chargingOnly: s.chargingOnly,
-                                      );
-                                      if (!context.mounted) return;
-                                      ScaffoldMessenger.of(context)
-                                          .showSnackBar(
-                                        SnackBar(
-                                          content: Text(
-                                            ok
-                                                ? 'Đã giao phiên cho WorkManager chạy nền (độc lập UI).'
-                                                : 'Không thể đăng ký chạy nền trên thiết bị này.',
-                                          ),
-                                        ),
-                                      );
-                                    },
+                                    onPressed: _runningSessionId == null &&
+                                            !_schedulingBackground
+                                        ? () => _scheduleBackgroundSession(s)
+                                        : null,
                                     icon: const Icon(
                                       Icons.schedule_send_outlined,
                                       size: 18,
@@ -304,16 +404,9 @@ class _DownloadQueueScreenState extends ConsumerState<DownloadQueueScreen> {
                                   ),
                                 if (s.hasPausedOrFailed)
                                   FilledButton.icon(
-                                    onPressed: _runningSessionId == null
-                                        ? () async {
-                                            await ref
-                                                .read(bookRepositoryProvider)
-                                                .resumeQueueSession(s.id);
-                                            await _load();
-                                            if (mounted) {
-                                              await _runSession(s.id);
-                                            }
-                                          }
+                                    onPressed: _runningSessionId == null &&
+                                            !_schedulingBackground
+                                        ? () => _runSession(s, resume: true)
                                         : null,
                                     icon: Icon(
                                       s.failedCount > 0 && s.pausedCount == 0
@@ -330,12 +423,9 @@ class _DownloadQueueScreenState extends ConsumerState<DownloadQueueScreen> {
                                 IconButton(
                                   tooltip: 'Xóa phiên',
                                   icon: const Icon(Icons.delete_outline),
-                                  onPressed: () async {
-                                    await ref
-                                        .read(bookRepositoryProvider)
-                                        .deleteQueueSession(s.id);
-                                    await _load();
-                                  },
+                                  onPressed: _runningSessionId == s.id
+                                      ? null
+                                      : () => _deleteSession(s.id),
                                 ),
                               ],
                             ),

@@ -27,6 +27,80 @@ class _MockAiAdapter implements HttpClientAdapter {
 }
 
 void main() {
+  const securityRequest = TranslationRequest(
+    rawTitle: 'Sample',
+    paragraphs: ['Sample text.'],
+    sourceLang: 'en',
+  );
+
+  test('rejects the Android emulator HTTP host outside debug before sending',
+      () async {
+    var sent = false;
+    final dio = Dio()
+      ..httpClientAdapter = _MockAiAdapter((options) async {
+        sent = true;
+        throw StateError('Unexpected request');
+      });
+    final engine = OpenAiCompatibleEngine(
+      preset: AiProviderPreset.onboardingPresets.first,
+      apiKey: 'custom-secret',
+      baseUrlOverride: 'http://10.0.2.2:11434/v1',
+      allowAndroidEmulatorHost: false,
+      dio: dio,
+    );
+
+    await expectLater(
+      engine.translate(securityRequest),
+      throwsA(isA<AiEngineException>()),
+    );
+    await expectLater(
+      engine.translateStream(securityRequest).toList(),
+      throwsA(isA<AiEngineException>()),
+    );
+    expect(sent, isFalse);
+  });
+
+  for (final failDuringStream in [false, true]) {
+    test('redacts DioException in translateStream (body: $failDuringStream)',
+        () async {
+      final dio = Dio()
+        ..httpClientAdapter = _MockAiAdapter((options) async {
+          final error = DioException(
+            requestOptions: options,
+            type: DioExceptionType.connectionError,
+            message: 'Network failed: custom-secret sk-0123456789_example '
+                'AIza0123456789_example Bearer token123 '
+                'x-goog-api-key: header123',
+          );
+          if (!failDuringStream) throw error;
+          return ResponseBody(Stream<Uint8List>.error(error), 200);
+        });
+      final engine = OpenAiCompatibleEngine(
+        preset: AiProviderPreset.onboardingPresets.first,
+        apiKey: ' custom-\nsecret ',
+        dio: dio,
+      );
+
+      await expectLater(
+        engine.translateStream(securityRequest).toList(),
+        throwsA(
+          isA<AiEngineException>().having(
+            (e) => e.message,
+            'redacted message',
+            allOf(
+              contains('[REDACTED]'),
+              isNot(contains('custom-secret')),
+              isNot(contains('sk-0123456789_example')),
+              isNot(contains('AIza0123456789_example')),
+              isNot(contains('token123')),
+              isNot(contains('header123')),
+            ),
+          ),
+        ),
+      );
+    });
+  }
+
   test('OpenAiCompatibleEngine translates using Gemini default preset and tracks tokens',
       () async {
     final adapter = _MockAiAdapter((options) async {
@@ -251,6 +325,9 @@ void main() {
             },
           },
         ],
+      })}\n\n',
+      'data: ${jsonEncode({
+        'choices': [],
         'usage': {'prompt_tokens': 85, 'completion_tokens': 42},
       })}\n\n',
       'data: [DONE]\n\n',
@@ -296,6 +373,114 @@ void main() {
     expect(result.newTerms.single.vi, 'Lâm Phong');
     expect(result.tokensIn, 85);
     expect(result.tokensOut, 42);
+    final payload = adapter.lastRequest!.data as Map<String, dynamic>;
+    expect(payload['stream'], isTrue);
+    expect(payload['stream_options'], {'include_usage': true});
+  });
+
+  test('retries HTTP 400 without stream_options before emitting any preview',
+      () async {
+    final payloads = <Map<String, dynamic>>[];
+    final previews = <String>[];
+    final adapter = _MockAiAdapter((options) async {
+      payloads.add(options.data as Map<String, dynamic>);
+      if (payloads.length == 1) {
+        return ResponseBody.fromString('Unknown field: stream_options', 400);
+      }
+      expect(previews, isEmpty);
+      return ResponseBody.fromString(
+        'data: ${jsonEncode({
+          'choices': [
+            {
+              'delta': {'content': 'TITLE: Sample\n[1] Translated text.'},
+            },
+          ],
+        })}\n\ndata: [DONE]\n\n',
+        200,
+        headers: {
+          Headers.contentTypeHeader: ['text/event-stream'],
+        },
+      );
+    });
+    final engine = OpenAiCompatibleEngine(
+      preset: AiProviderPreset.onboardingPresets.first,
+      apiKey: 'test-key',
+      dio: Dio()..httpClientAdapter = adapter,
+    );
+
+    final result = await engine.translateWithStream(
+      securityRequest,
+      onDelta: previews.add,
+    );
+
+    expect(payloads, hasLength(2));
+    expect(payloads.first['stream_options'], {'include_usage': true});
+    expect(payloads.last.containsKey('stream_options'), isFalse);
+    expect(payloads.last['messages'], payloads.first['messages']);
+    expect(result.paragraphs, ['Translated text.']);
+    expect(previews, ['Translated text.']);
+  });
+
+  for (final scenario in [
+    (status: 400, message: 'Unknown field: stream_options', attempts: 2),
+    (status: 400, message: 'Quota exhausted', attempts: 1),
+    (status: 401, message: 'Invalid API key', attempts: 1),
+    (status: 500, message: 'Unknown stream_options', attempts: 1),
+  ]) {
+    test('bounds streaming retries for ${scenario.status}: ${scenario.message}',
+        () async {
+      var attempts = 0;
+      final previews = <String>[];
+      final adapter = _MockAiAdapter((options) async {
+        attempts++;
+        return ResponseBody.fromString(
+          jsonEncode({'error': {'message': scenario.message}}),
+          scenario.status,
+        );
+      });
+      final engine = OpenAiCompatibleEngine(
+        preset: AiProviderPreset.onboardingPresets.first,
+        apiKey: 'test-key',
+        dio: Dio()..httpClientAdapter = adapter,
+      );
+
+      await expectLater(
+        engine.translateWithStream(securityRequest, onDelta: previews.add),
+        throwsA(isA<AiEngineException>().having(
+          (error) => error.statusCode,
+          'statusCode',
+          scenario.status,
+        )),
+      );
+      expect(attempts, scenario.attempts);
+      expect(previews, isEmpty);
+    });
+  }
+
+  test('omits stream_options when streaming with Ollama', () async {
+    final adapter = _MockAiAdapter((options) async {
+      expect(
+        (options.data as Map<String, dynamic>).containsKey('stream_options'),
+        isFalse,
+      );
+      return ResponseBody.fromString(
+        jsonEncode({
+          'choices': [
+            {'message': {'content': 'TITLE: Sample\n[1] Local translation.'}},
+          ],
+        }),
+        200,
+      );
+    });
+    final engine = OpenAiCompatibleEngine(
+      preset: AiProviderPreset.onboardingPresets.last,
+      apiKey: '',
+      dio: Dio()..httpClientAdapter = adapter,
+    );
+
+    final result = await engine.translateWithStream(securityRequest);
+
+    expect(result.paragraphs, ['Local translation.']);
   });
 
   test('captures abnormal finish_reason and missing paragraph indices in translate & stream',
