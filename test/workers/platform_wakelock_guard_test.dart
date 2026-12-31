@@ -62,8 +62,8 @@ class _FakeFgsDriver implements ForegroundServiceDriver {
 }
 
 void main() {
-  group('PlatformWakelockGuard (GĐ 10.2)', () {
-    test('Android acquires wakelock + starts FGS, updates progress, forwards onTimeout, and releases both', () async {
+  group('PlatformWakelockGuard (GĐ 10.2 / PERF-12)', () {
+    test('Android starts FGS without enabling screen WakelockPlus, updates progress, forwards onTimeout, and stops FGS', () async {
       final wake = _FakeWakelockDriver();
       final fgs = _FakeFgsDriver();
       final guard = PlatformWakelockGuard(
@@ -77,7 +77,7 @@ void main() {
 
       await guard.acquire();
       expect(guard.isAcquired, isTrue);
-      expect(wake.enableCalls, 1);
+      expect(wake.enableCalls, 0);
       expect(fgs.startCalls, 1);
       expect(fgs.lastTitle, contains('OpenNovelAI'));
 
@@ -103,10 +103,10 @@ void main() {
       await guard.release();
       expect(guard.isAcquired, isFalse);
       expect(fgs.stopCalls, 1);
-      expect(wake.disableCalls, 1);
+      expect(wake.disableCalls, 0);
     });
 
-    test('Windows only toggles wakelock_plus and does not start Android FGS', () async {
+    test('Desktop only toggles wakelock_plus and does not start Android FGS', () async {
       final wake = _FakeWakelockDriver();
       final fgs = _FakeFgsDriver();
       final guard = PlatformWakelockGuard(
@@ -136,17 +136,17 @@ void main() {
       expect(fgs.stopCalls, 0);
     });
 
-    test('gracefully swallows platform plugin exceptions without breaking queue', () async {
+    test('gracefully swallows platform plugin exceptions on Android and Desktop without breaking queue', () async {
       final wake = _FakeWakelockDriver()..shouldThrow = true;
       final fgs = _FakeFgsDriver()..shouldThrow = true;
-      final guard = PlatformWakelockGuard(
+      final androidGuard = PlatformWakelockGuard(
         wakelockDriver: wake,
         foregroundServiceDriver: fgs,
         isAndroidOverride: true,
       );
 
-      await guard.acquire();
-      await guard.updateProgress(
+      await androidGuard.acquire();
+      await androidGuard.updateProgress(
         const QueueRunProgress(
           sessionId: 's3',
           completedInSession: 1,
@@ -157,7 +157,19 @@ void main() {
           maxTokens: 1000,
         ),
       );
-      await guard.release();
+      await androidGuard.release();
+      expect(wake.enableCalls, 0);
+      expect(wake.disableCalls, 0);
+      expect(fgs.startCalls, 1);
+      expect(fgs.stopCalls, 1);
+
+      final desktopGuard = PlatformWakelockGuard(
+        wakelockDriver: wake,
+        foregroundServiceDriver: fgs,
+        isAndroidOverride: false,
+      );
+      await desktopGuard.acquire();
+      await desktopGuard.release();
       expect(wake.enableCalls, 1);
       expect(wake.disableCalls, 1);
     });

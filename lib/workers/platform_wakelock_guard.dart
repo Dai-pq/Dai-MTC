@@ -154,10 +154,10 @@ class AndroidForegroundServiceDriver implements ForegroundServiceDriver {
   }
 }
 
-/// Bảo vệ tiến trình treo máy đa nền tảng (GĐ 10.2):
-/// - Windows: bật `wakelock_plus` tránh sleep giữa phiên tải/dịch.
-/// - Android: bật `wakelock_plus` + Foreground Service (`dataSync`), cập nhật tiến độ
-///   lên notification và bắt sự kiện `onTimeout` (Android 15 6h/24h).
+/// Bảo vệ tiến trình treo máy đa nền tảng (GĐ 10.2 / PERF-12):
+/// - Desktop (Windows/Linux/macOS): bật `wakelock_plus` tránh sleep giữa phiên tải/dịch.
+/// - Android: chỉ dùng Foreground Service (`dataSync` đã bật `allowWakeLock` + `allowWifiLock`
+///   cho CPU/Wi-Fi), không bật `wakelock_plus` giữ sáng màn hình để tiết kiệm pin & tránh burn-in OLED.
 class PlatformWakelockGuard implements WakelockGuard {
   PlatformWakelockGuard({
     WakelockDriver? wakelockDriver,
@@ -188,12 +188,6 @@ class PlatformWakelockGuard implements WakelockGuard {
   @override
   Future<void> acquire() async {
     _acquired = true;
-    try {
-      await _wakelockDriver.enable();
-    } catch (_) {
-      // Bỏ qua lỗi plugin trong môi trường headless/test không có platform channel.
-    }
-
     if (isAndroid) {
       try {
         await _foregroundServiceDriver.start(
@@ -204,6 +198,13 @@ class PlatformWakelockGuard implements WakelockGuard {
       } catch (_) {
         // Không làm gãy phiên tải nếu thiếu quyền notification trên thiết bị cũ.
       }
+      return;
+    }
+
+    try {
+      await _wakelockDriver.enable();
+    } catch (_) {
+      // Bỏ qua lỗi plugin trong môi trường headless/test không có platform channel.
     }
   }
 
@@ -230,6 +231,7 @@ class PlatformWakelockGuard implements WakelockGuard {
       try {
         await _foregroundServiceDriver.stop();
       } catch (_) {}
+      return;
     }
     try {
       await _wakelockDriver.disable();
