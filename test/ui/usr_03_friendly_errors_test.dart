@@ -58,6 +58,9 @@ void main() {
         child: const MaterialApp(home: AiOnboardingScreen()),
       ),
     );
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 120)),
+    );
     await tester.pump();
     final testButton = find.text('Kiểm tra kết nối');
     await tester.scrollUntilVisible(
@@ -84,6 +87,7 @@ void main() {
     expect(tester.takeException(), isNull);
 
     await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 11));
   });
 
   testWidgets(

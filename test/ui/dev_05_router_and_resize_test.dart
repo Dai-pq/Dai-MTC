@@ -103,7 +103,12 @@ void main() {
 
     // Must remain on /settings instead of resetting to /library.
     expect(find.text('Cài Đặt & AI'), findsOneWidget);
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 120)),
+    );
+    await tester.pump();
     await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 11));
   });
 
   testWidgets('ReaderScreen restores ~50% scroll position when saved offset was paged page index',
