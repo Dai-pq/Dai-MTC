@@ -168,11 +168,12 @@ void main() {
 
     // 3. Mở Chương 1 trong Trình Đọc
     await tester.tap(find.text('Đọc ngay'));
+    await tester.pumpAndSettle();
     await _pumpUntilFound(tester, find.textContaining('Gió sớm thổi qua sân đá'));
     expect(find.textContaining('Gió sớm thổi qua sân đá'), findsOneWidget);
 
     // 4. Quay về Chi tiết truyện -> nút đổi thành Đọc tiếp (Ch. 1) (BUG-FT-7)
-    await tester.tap(find.byIcon(Icons.arrow_back));
+    await tester.tap(find.byIcon(Icons.arrow_back).last);
     await tester.pumpAndSettle();
     await _pumpUntilFound(tester, find.text('Đọc tiếp (Ch. 1)'));
     expect(find.text('Đọc tiếp (Ch. 1)'), findsOneWidget);
