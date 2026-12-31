@@ -69,7 +69,18 @@ class BackupService {
     return '{}';
   }
 
+  /// Đẩy toàn bộ dữ liệu đang nằm trong tệp WAL (nếu SQLite chạy chế độ WAL) về tệp chính
+  /// trước khi sao lưu hoặc kiểm tra toàn vẹn tệp DB.
+  static Future<void> checkpointWal(Database db) async {
+    try {
+      await db.rawQuery('PRAGMA wal_checkpoint(TRUNCATE);');
+    } catch (_) {
+      // Bỏ qua an toàn trên in-memory DB hoặc nền tảng không bật WAL.
+    }
+  }
+
   static Future<BackupExportSummary> exportBackup(Database db) async {
+    await checkpointWal(db);
     final repos = await db.query('source_repos');
     final rawSources = await db.query('sources');
     final sanitizedSources = rawSources.map((row) {

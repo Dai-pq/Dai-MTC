@@ -205,6 +205,22 @@ class ReadingProgressRecord {
   }
 }
 
+class BookChapterSearchHit {
+  const BookChapterSearchHit({
+    required this.chapterId,
+    required this.chapterIdx,
+    required this.chapterTitle,
+    required this.snippet,
+    required this.isFromTranslation,
+  });
+
+  final String chapterId;
+  final int chapterIdx;
+  final String chapterTitle;
+  final String snippet;
+  final bool isFromTranslation;
+}
+
 class BookRepository {
   BookRepository(this.db);
 
@@ -697,6 +713,110 @@ class BookRepository {
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
     return result.renderedText;
+  }
+
+  /// Tìm kiếm toàn văn trong các chương đã tải/dịch của 1 bộ truyện (GĐ 16.2, 0 đổi DB).
+  Future<List<BookChapterSearchHit>> searchChaptersInBook({
+    required String bookId,
+    required String query,
+    int limit = 60,
+  }) async {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) return const [];
+    final lowerQuery = trimmed.toLowerCase();
+
+    final rows = await db.rawQuery(
+      '''
+      SELECT c.id, c.idx, c.title,
+             t.translated_title, t.paragraphs_json,
+             r.raw_text
+      FROM chapters c
+      LEFT JOIN translations t ON t.chapter_id = c.id
+      LEFT JOIN chapter_raw r ON r.chapter_id = c.id
+      WHERE c.book_id = ?
+        AND (t.chapter_id IS NOT NULL OR r.chapter_id IS NOT NULL)
+      ORDER BY c.idx ASC
+      ''',
+      [bookId],
+    );
+
+    final hits = <BookChapterSearchHit>[];
+    for (final row in rows) {
+      if (hits.length >= limit) break;
+      final chapterId = row['id']! as String;
+      final idx = (row['idx'] as int?) ?? 0;
+      final rawTitle = (row['title'] as String?) ?? '';
+      final trTitle = (row['translated_title'] as String?)?.trim();
+      final displayTitle =
+          (trTitle != null && trTitle.isNotEmpty) ? trTitle : rawTitle;
+
+      String? translatedBody;
+      final paraJson = row['paragraphs_json'] as String?;
+      if (paraJson != null && paraJson.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(paraJson);
+          if (decoded is List) {
+            translatedBody = decoded.map((e) => e.toString()).join('\n');
+          }
+        } catch (_) {}
+      }
+
+      if (translatedBody != null &&
+          translatedBody.toLowerCase().contains(lowerQuery)) {
+        hits.add(
+          BookChapterSearchHit(
+            chapterId: chapterId,
+            chapterIdx: idx,
+            chapterTitle: displayTitle,
+            snippet: _buildSearchSnippet(translatedBody, lowerQuery),
+            isFromTranslation: true,
+          ),
+        );
+        continue;
+      }
+
+      final rawBody = (row['raw_text'] as String?) ?? '';
+      if (rawBody.isNotEmpty && rawBody.toLowerCase().contains(lowerQuery)) {
+        hits.add(
+          BookChapterSearchHit(
+            chapterId: chapterId,
+            chapterIdx: idx,
+            chapterTitle: displayTitle,
+            snippet: _buildSearchSnippet(rawBody, lowerQuery),
+            isFromTranslation: false,
+          ),
+        );
+        continue;
+      }
+
+      if (displayTitle.toLowerCase().contains(lowerQuery)) {
+        hits.add(
+          BookChapterSearchHit(
+            chapterId: chapterId,
+            chapterIdx: idx,
+            chapterTitle: displayTitle,
+            snippet: displayTitle,
+            isFromTranslation: trTitle != null && trTitle.isNotEmpty,
+          ),
+        );
+      }
+    }
+    return hits;
+  }
+
+  static String _buildSearchSnippet(String body, String lowerQuery) {
+    final normalized = body.replaceAll(RegExp(r'\s+'), ' ').trim();
+    final pos = normalized.toLowerCase().indexOf(lowerQuery);
+    if (pos < 0) {
+      return normalized.length > 120
+          ? '${normalized.substring(0, 120)}...'
+          : normalized;
+    }
+    final start = (pos - 45).clamp(0, normalized.length);
+    final end = (pos + lowerQuery.length + 75).clamp(0, normalized.length);
+    final prefix = start > 0 ? '...' : '';
+    final suffix = end < normalized.length ? '...' : '';
+    return '$prefix${normalized.substring(start, end)}$suffix';
   }
 
   Future<Map<String, String>> listTranslatedTitlesByBookId(String bookId) async {

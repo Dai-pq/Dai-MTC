@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import '../book_detail/book_content_search_screen.dart';
 import '../book_detail/book_detail_screen.dart';
 import '../explore/explore_screen.dart';
 import '../library/import_shelf_screen.dart';
@@ -134,6 +135,14 @@ GoRouter createAppRouter({String initialLocation = '/library'}) {
         builder: (context, state) => BookDetailScreen(
           bookId: state.pathParameters['bookId']!,
         ),
+        routes: [
+          GoRoute(
+            path: 'search',
+            builder: (context, state) => BookContentSearchScreen(
+              bookId: state.pathParameters['bookId']!,
+            ),
+          ),
+        ],
       ),
       GoRoute(
         path: '/reader/:bookId/:chapterId',

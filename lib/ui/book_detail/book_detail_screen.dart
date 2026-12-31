@@ -3,8 +3,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/ai/ai_error_formatter.dart';
-import '../../core/ai/openai_compatible_engine.dart';
 import '../../core/ai/translation_engine.dart';
+import '../../core/ai/translation_engine_factory.dart';
+import '../../core/exporter/epub_exporter.dart';
 import '../../core/source/source_service.dart';
 import '../../core/storage/book_repository.dart';
 import '../../core/storage/providers.dart';
@@ -32,6 +33,7 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
   bool _loading = true;
   bool _syncingToc = false;
   bool _translatingIntro = false;
+  bool _exportingEpub = false;
   bool _showTranslatedIntro = true;
   String? _syncError;
   bool _reverseToc = false;
@@ -98,7 +100,8 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
     }
 
     final aiConfig = await ref.read(secureAiKeyStoreProvider).loadActiveConfig();
-    if (!aiConfig.hasApiKey && aiConfig.providerKind != AiProviderKind.ollama) {
+    if (!aiConfig.hasApiKey &&
+        TranslationEngineFactory.requiresApiKeyFor(aiConfig.providerKind)) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -116,16 +119,7 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
     try {
       final repo = ref.read(bookRepositoryProvider);
       final styleLevel = await repo.getTranslationStyleLevel();
-      final preset = AiProviderPreset.onboardingPresets.firstWhere(
-        (p) => p.kind == aiConfig.providerKind,
-        orElse: () => AiProviderPreset.onboardingPresets.first,
-      );
-      final engine = OpenAiCompatibleEngine(
-        preset: preset,
-        apiKey: aiConfig.apiKey,
-        baseUrlOverride: aiConfig.baseUrl,
-        modelOverride: aiConfig.model,
-      );
+      final engine = await TranslationEngineFactory.create(aiConfig);
       final pipeline = TranslationPipeline(engine: engine);
       final introParas = book.intro
           .split(RegExp(r'\r?\n+'))
@@ -396,6 +390,35 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
     }
   }
 
+  Future<void> _exportBookEpub() async {
+    final book = _book;
+    if (book == null || _exportingEpub) return;
+    setState(() => _exportingEpub = true);
+    try {
+      final res = await EpubExporter.exportBookToFile(
+        repo: ref.read(bookRepositoryProvider),
+        bookId: book.id,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          duration: const Duration(seconds: 6),
+          content: Text(
+            'Đã xuất EPUB (${res.chapterCount} chương): ${res.savedFilePath ?? res.suggestedFileName}',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Không xuất được EPUB: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _exportingEpub = false);
+    }
+  }
+
   Future<void> _enqueueBatch(String action, {int limit = 20}) async {
     final book = _book;
     if (book == null) return;
@@ -460,6 +483,11 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
               pinned: true,
               title: Text(book.title, maxLines: 1, overflow: TextOverflow.ellipsis),
               actions: [
+                IconButton(
+                  tooltip: 'Tìm trong truyện',
+                  icon: const Icon(Icons.search),
+                  onPressed: () => context.push('/book/${book.id}/search'),
+                ),
                 IconButton(
                   tooltip: book.notifyEnabled
                       ? 'Tắt thông báo chương mới'
@@ -785,6 +813,22 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
                     ),
                     trailing: const Icon(Icons.chevron_right),
                     onTap: () => context.push('/replace-rules/${book.id}'),
+                  ),
+                  const Divider(),
+                  ListTile(
+                    leading: const Icon(Icons.menu_book_outlined),
+                    title: const Text('Xuất tệp EPUB 3.0 offline'),
+                    subtitle: const Text(
+                      'Đóng gói các chương đã tải/dịch (có áp quy tắc thay chữ, không sửa bản gốc)',
+                    ),
+                    trailing: _exportingEpub
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.download_outlined),
+                    onTap: _exportingEpub ? null : _exportBookEpub,
                   ),
                 ],
               ),

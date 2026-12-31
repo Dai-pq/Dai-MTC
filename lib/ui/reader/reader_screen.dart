@@ -6,8 +6,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/ai/ai_error_formatter.dart';
-import '../../core/ai/openai_compatible_engine.dart';
 import '../../core/ai/translation_engine.dart';
+import '../../core/ai/translation_engine_factory.dart';
 import '../../core/source/source_service.dart';
 import '../../core/storage/book_repository.dart';
 import '../../core/storage/providers.dart';
@@ -53,6 +53,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   bool _showOriginal = false;
   bool _loading = true;
   bool _translating = false;
+  bool _autoScrolling = false;
+  double _autoScrollSpeed = 1.0;
+  Timer? _autoScrollTimer;
   double _progress = 0.0;
   DateTime _lastProgressSavedAt = DateTime.fromMillisecondsSinceEpoch(0);
 
@@ -66,10 +69,40 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
 
   @override
   void dispose() {
+    _stopAutoScroll(updateState: false);
     _persistCurrentScroll(force: true);
     _scrollController.dispose();
     _pageController?.dispose();
     super.dispose();
+  }
+
+  void _startAutoScroll() {
+    _autoScrollTimer?.cancel();
+    setState(() => _autoScrolling = true);
+    _autoScrollTimer = Timer.periodic(const Duration(milliseconds: 40), (_) {
+      if (!mounted || !_scrollController.hasClients) {
+        _stopAutoScroll();
+        return;
+      }
+      final pos = _scrollController.position;
+      final next = pos.pixels + (1.4 * _autoScrollSpeed);
+      if (next >= pos.maxScrollExtent) {
+        _scrollController.jumpTo(pos.maxScrollExtent);
+        _stopAutoScroll();
+      } else {
+        _scrollController.jumpTo(next);
+      }
+    });
+  }
+
+  void _stopAutoScroll({bool updateState = true}) {
+    _autoScrollTimer?.cancel();
+    _autoScrollTimer = null;
+    if (updateState && mounted && _autoScrolling) {
+      setState(() => _autoScrolling = false);
+    } else {
+      _autoScrolling = false;
+    }
   }
 
   void _onScroll() {
@@ -250,7 +283,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     }
 
     final aiConfig = await ref.read(secureAiKeyStoreProvider).loadActiveConfig();
-    if (!aiConfig.hasApiKey && aiConfig.providerKind != AiProviderKind.ollama) {
+    if (!aiConfig.hasApiKey &&
+        TranslationEngineFactory.requiresApiKeyFor(aiConfig.providerKind)) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -281,16 +315,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
         widget.bookId,
         content.chapter.idx,
       );
-      final preset = AiProviderPreset.onboardingPresets.firstWhere(
-        (p) => p.kind == aiConfig.providerKind,
-        orElse: () => AiProviderPreset.onboardingPresets.first,
-      );
-      final engine = OpenAiCompatibleEngine(
-        preset: preset,
-        apiKey: aiConfig.apiKey,
-        baseUrlOverride: aiConfig.baseUrl,
-        modelOverride: aiConfig.model,
-      );
+      final engine = await TranslationEngineFactory.create(aiConfig);
       final pipeline = TranslationPipeline(engine: engine);
       final paragraphs = content.rawText
           .split(RegExp(r'\r?\n+'))
@@ -435,6 +460,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   }
 
   void _openOverlaySheet({int initialTab = 0}) {
+    _stopAutoScroll();
     final canRetranslatePara = !_translating &&
         _content?.hasTranslation == true &&
         (_content?.translatedParagraphs?.isNotEmpty ?? false);
@@ -447,6 +473,19 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
         canPrev: _currentIndex > 0,
         canNext: _currentIndex >= 0 && _currentIndex < _chapters.length - 1,
         canRetranslateParagraph: canRetranslatePara,
+        autoScrolling: _autoScrolling,
+        autoScrollSpeed: _autoScrollSpeed,
+        onToggleAutoScroll: () {
+          Navigator.pop(sheetCtx);
+          if (_autoScrolling) {
+            _stopAutoScroll();
+          } else {
+            _startAutoScroll();
+          }
+        },
+        onChangeAutoScrollSpeed: (speed) {
+          setState(() => _autoScrollSpeed = speed);
+        },
         onPrev: () {
           Navigator.pop(sheetCtx);
           _goRelativeChapter(-1);
@@ -587,7 +626,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     if (confirmed != true || !mounted) return;
 
     final aiConfig = await ref.read(secureAiKeyStoreProvider).loadActiveConfig();
-    if (!aiConfig.hasApiKey && aiConfig.providerKind != AiProviderKind.ollama) {
+    if (!aiConfig.hasApiKey &&
+        TranslationEngineFactory.requiresApiKeyFor(aiConfig.providerKind)) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -610,16 +650,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       final book = await repo.getBook(widget.bookId);
       final glossary = await repo.listGlossaryTerms(widget.bookId);
       final styleLevel = await repo.getTranslationStyleLevel();
-      final preset = AiProviderPreset.onboardingPresets.firstWhere(
-        (p) => p.kind == aiConfig.providerKind,
-        orElse: () => AiProviderPreset.onboardingPresets.first,
-      );
-      final engine = OpenAiCompatibleEngine(
-        preset: preset,
-        apiKey: aiConfig.apiKey,
-        baseUrlOverride: aiConfig.baseUrl,
-        modelOverride: aiConfig.model,
-      );
+      final engine = await TranslationEngineFactory.create(aiConfig);
       final pipeline = TranslationPipeline(engine: engine);
       final res = await pipeline.retranslateSingleParagraph(
         rawTitle: content.chapter.title,
@@ -835,6 +866,17 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                           child: _buildScrollBody(settings, theme, title),
                         ),
             ),
+            if (_autoScrolling)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: FilledButton.tonalIcon(
+                  onPressed: _stopAutoScroll,
+                  icon: const Icon(Icons.pause_circle_outline, size: 18),
+                  label: Text(
+                    'Đang tự động cuộn (${_autoScrollSpeed.toStringAsFixed(1)}x) • Dừng',
+                  ),
+                ),
+              ),
           ],
         ),
       ),
@@ -1094,6 +1136,10 @@ class _ReaderOverlaySheet extends ConsumerWidget {
     required this.canPrev,
     required this.canNext,
     required this.canRetranslateParagraph,
+    required this.autoScrolling,
+    required this.autoScrollSpeed,
+    required this.onToggleAutoScroll,
+    required this.onChangeAutoScrollSpeed,
     required this.onPrev,
     required this.onNext,
     required this.onPickParagraphToRetranslate,
@@ -1104,6 +1150,10 @@ class _ReaderOverlaySheet extends ConsumerWidget {
   final bool canPrev;
   final bool canNext;
   final bool canRetranslateParagraph;
+  final bool autoScrolling;
+  final double autoScrollSpeed;
+  final VoidCallback onToggleAutoScroll;
+  final ValueChanged<double> onChangeAutoScrollSpeed;
   final VoidCallback onPrev;
   final VoidCallback onNext;
   final VoidCallback onPickParagraphToRetranslate;
@@ -1162,6 +1212,54 @@ class _ReaderOverlaySheet extends ConsumerWidget {
                               ),
                             ],
                           ),
+                          if (!settings.isPagedMode) ...[
+                            const SizedBox(height: 12),
+                            StatefulBuilder(
+                              builder: (ctx, setSpeedState) {
+                                var speed = autoScrollSpeed;
+                                return Column(
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  children: [
+                                    OutlinedButton.icon(
+                                      onPressed: onToggleAutoScroll,
+                                      icon: Icon(
+                                        autoScrolling
+                                            ? Icons.pause
+                                            : Icons.play_arrow,
+                                        size: 18,
+                                      ),
+                                      label: Text(
+                                        autoScrolling
+                                            ? 'Dừng tự động cuộn'
+                                            : 'Tự động cuộn (${speed.toStringAsFixed(1)}x)',
+                                      ),
+                                    ),
+                                    Row(
+                                      children: [
+                                        const Text(
+                                          'Tốc độ',
+                                          style: TextStyle(fontSize: 12),
+                                        ),
+                                        Expanded(
+                                          child: Slider(
+                                            min: 0.5,
+                                            max: 2.5,
+                                            divisions: 8,
+                                            value: speed.clamp(0.5, 2.5),
+                                            label: '${speed.toStringAsFixed(1)}x',
+                                            onChanged: (v) {
+                                              setSpeedState(() => speed = v);
+                                              onChangeAutoScrollSpeed(v);
+                                            },
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ],
+                                );
+                              },
+                            ),
+                          ],
                           if (canRetranslateParagraph) ...[
                             const SizedBox(height: 14),
                             OutlinedButton.icon(

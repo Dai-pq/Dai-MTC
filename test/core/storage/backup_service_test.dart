@@ -1,4 +1,7 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 import 'package:open_novel_ai/core/parser/source_repo_manager.dart';
 import 'package:open_novel_ai/core/storage/app_database.dart';
 import 'package:open_novel_ai/core/storage/backup_service.dart';
@@ -99,5 +102,60 @@ void main() {
     expect((await repo2.listGlossaryTerms('bk_1')).single.vi, 'Lâm Phong');
     expect((await repo2.listReplaceRules(bookId: 'bk_1')).single.replacement, 'chữ mới');
     expect(await repo2.getSetting('reader.font_family'), 'Literata');
+  });
+
+  test('BackupService flushes WAL checkpoint and round-trips real on-disk SQLite files cleanly', () async {
+    final tempDir = await Directory.systemTemp.createTemp('wal_backup_test_');
+    addTearDown(() async {
+      if (await tempDir.exists()) {
+        await tempDir.delete(recursive: true);
+      }
+    });
+
+    final srcDbPath = p.join(tempDir.path, 'src.db');
+    final dstDbPath = p.join(tempDir.path, 'dst.db');
+
+    final db1 = await AppDatabase.openAtPath(srcDbPath, singleInstance: false);
+    addTearDown(db1.close);
+    await db1.db.rawQuery('PRAGMA journal_mode = WAL;');
+
+    final repo1 = BookRepository(db1.db);
+    await repo1.upsertBook(
+      const BookRecord(
+        id: 'bk_wal',
+        bookIdentityKey: 'wal|book',
+        title: 'Truyện WAL Test',
+        author: 'Tác Giả WAL',
+        inBookmark: true,
+        lastReadChapterIdx: 77,
+      ),
+    );
+    await repo1.upsertGlossaryTermRecord(
+      const GlossaryTermRecord(
+        id: 'gl_wal',
+        bookId: 'bk_wal',
+        src: '陆清羽',
+        vi: 'Lục Thanh Vũ',
+        type: 'char_f',
+        locked: true,
+      ),
+    );
+
+    final exported = await BackupService.exportBackup(db1.db);
+    expect(exported.booksCount, 1);
+    expect(exported.glossaryCount, 1);
+
+    final db2 = await AppDatabase.openAtPath(dstDbPath, singleInstance: false);
+    addTearDown(db2.close);
+    final restored = await BackupService.importBackup(db2.db, exported.jsonText);
+    expect(restored.booksRestored, 1);
+    expect(restored.glossaryRestored, 1);
+
+    final repo2 = BookRepository(db2.db);
+    final bk = await repo2.getBook('bk_wal');
+    expect(bk?.title, 'Truyện WAL Test');
+    expect(bk?.lastReadChapterIdx, 77);
+    final gl = await repo2.listGlossaryTermRecords(bookId: 'bk_wal');
+    expect(gl.single.type, 'char_f');
   });
 }
