@@ -58,7 +58,7 @@ class BookFilterCriteria {
     List<ExploreBookItem> items, {
     Map<String, String> sourceLangBySourceId = const {},
   }) {
-    var out = items.where((item) {
+    final out = items.where((item) {
       if (status != 'all' && item.status.toLowerCase() != status) {
         return false;
       }

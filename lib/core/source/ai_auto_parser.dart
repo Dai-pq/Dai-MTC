@@ -339,7 +339,6 @@ class AiAutoParser {
 
     final heuristicValidation = _verifySelectors(
       detailDoc: detailDoc,
-      detailHtml: detailHtml,
       detailUri: detailUri,
       chapterDoc: chapterDoc,
       chapterHtml: chapterHtml,
@@ -442,7 +441,6 @@ class AiAutoParser {
 
       final check = _verifySelectors(
         detailDoc: detailDoc,
-        detailHtml: detailHtml,
         detailUri: detailUri,
         chapterDoc: chapterDoc,
         chapterHtml: chapterHtml,
@@ -660,7 +658,6 @@ class AiAutoParser {
   static ({bool isValid, AutoParsePreview? preview, List<String> errors})
       _verifySelectors({
     required Document detailDoc,
-    required String detailHtml,
     required Uri detailUri,
     required Document? chapterDoc,
     required String? chapterHtml,
@@ -803,7 +800,12 @@ class AiAutoParser {
     required String tocSelector,
     required String contentSelector,
   }) {
-    final baseUrl = '${detailUri.scheme}://${detailUri.host}';
+    final defaultPort = detailUri.scheme.toLowerCase() == 'https' ? 443 : 80;
+    final portSuffix =
+        (detailUri.hasPort && detailUri.port != defaultPort)
+            ? ':${detailUri.port}'
+            : '';
+    final baseUrl = '${detailUri.scheme}://${detailUri.host}$portSuffix';
     final safeId =
         'auto_${detailUri.host.replaceAll(RegExp(r'[^a-zA-Z0-9]+'), '_').toLowerCase()}';
     final name = (sourceNameOverride != null && sourceNameOverride.trim().isNotEmpty)

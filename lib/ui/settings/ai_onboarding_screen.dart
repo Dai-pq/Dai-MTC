@@ -488,7 +488,8 @@ class _AiOnboardingScreenState extends ConsumerState<AiOnboardingScreen> {
               child: Text(
                 _testMessage!,
                 style: TextStyle(
-                  color: _testMessage!.contains('thành công')
+                  color: (_testMessage!.contains('thành công') ||
+                          _testMessage!.contains('sẵn sàng'))
                       ? Colors.green.shade300
                       : Colors.amber.shade300,
                 ),

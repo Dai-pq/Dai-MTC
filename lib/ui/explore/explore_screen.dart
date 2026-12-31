@@ -336,18 +336,29 @@ class _ExploreSourceBodyState extends ConsumerState<_ExploreSourceBody> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        _refreshing
-                            ? 'Đang tự động tải danh sách đề cử (0 token AI)...'
-                            : 'Chưa có cache đề cử cho nguồn này (chỉ tải metadata khi đồng bộ).',
+                        _filter.isActive && rawFeatured.isNotEmpty
+                            ? 'Không có truyện đề cử khớp bộ lọc nâng cao.'
+                            : (_refreshing
+                                ? 'Đang tự động tải danh sách đề cử (0 token AI)...'
+                                : 'Chưa có cache đề cử cho nguồn này (chỉ tải metadata khi đồng bộ).'),
                       ),
                       const SizedBox(height: 8),
-                      OutlinedButton.icon(
-                        onPressed: _refreshing
-                            ? null
-                            : () => _refreshExplore(showFeedback: true),
-                        icon: const Icon(Icons.sync, size: 18),
-                        label: const Text('Đồng bộ ngay'),
-                      ),
+                      if (_filter.isActive && rawFeatured.isNotEmpty)
+                        OutlinedButton.icon(
+                          onPressed: () => setState(
+                            () => _filter = const BookFilterCriteria(),
+                          ),
+                          icon: const Icon(Icons.filter_alt_off, size: 18),
+                          label: const Text('Xóa bộ lọc'),
+                        )
+                      else
+                        OutlinedButton.icon(
+                          onPressed: _refreshing
+                              ? null
+                              : () => _refreshExplore(showFeedback: true),
+                          icon: const Icon(Icons.sync, size: 18),
+                          label: const Text('Đồng bộ ngay'),
+                        ),
                     ],
                   ),
                 )
@@ -363,9 +374,11 @@ class _ExploreSourceBodyState extends ConsumerState<_ExploreSourceBody> {
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 12),
                   child: Text(
-                    _refreshing
-                        ? 'Đang tải mục Mới cập nhật...'
-                        : 'Chưa có cache mục Mới cập nhật.',
+                    _filter.isActive && rawLatest.isNotEmpty
+                        ? 'Không có truyện mới cập nhật khớp bộ lọc nâng cao.'
+                        : (_refreshing
+                            ? 'Đang tải mục Mới cập nhật...'
+                            : 'Chưa có cache mục Mới cập nhật.'),
                   ),
                 )
               else

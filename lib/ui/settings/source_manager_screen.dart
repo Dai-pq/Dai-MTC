@@ -212,7 +212,12 @@ class _SourceManagerScreenState extends ConsumerState<SourceManagerScreen> {
 
     try {
       final httpClient = ref.read(sourceHttpClientProvider);
-      final baseOrigin = '${detailUri.scheme}://${detailUri.host}';
+      final detailPort = detailUri.hasPort &&
+              detailUri.port !=
+                  (detailUri.scheme.toLowerCase() == 'https' ? 443 : 80)
+          ? ':${detailUri.port}'
+          : '';
+      final baseOrigin = '${detailUri.scheme}://${detailUri.host}$detailPort';
       final detailResp = await httpClient.fetch(
         SourceEndpointConfig(baseUrl: baseOrigin),
         detailUri.toString(),
@@ -233,7 +238,13 @@ class _SourceManagerScreenState extends ConsumerState<SourceManagerScreen> {
       if (chapUrlRaw.isNotEmpty) {
         chapterUri = Uri.tryParse(chapUrlRaw);
         if (chapterUri != null && chapterUri.hasScheme && chapterUri.host.isNotEmpty) {
-          final chapOrigin = '${chapterUri.scheme}://${chapterUri.host}';
+          final chapPort = chapterUri.hasPort &&
+                  chapterUri.port !=
+                      (chapterUri.scheme.toLowerCase() == 'https' ? 443 : 80)
+              ? ':${chapterUri.port}'
+              : '';
+          final chapOrigin =
+              '${chapterUri.scheme}://${chapterUri.host}$chapPort';
           final chapResp = await httpClient.fetch(
             SourceEndpointConfig(baseUrl: chapOrigin),
             chapterUri.toString(),

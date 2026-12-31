@@ -202,8 +202,11 @@ class VietPhraseDictionary {
     '«',
   };
 
+  static final RegExp _letterRegex = RegExp(r'\p{L}', unicode: true);
+
   static String _polishConvertedText(List<String> tokens) {
     final buf = StringBuffer();
+    var lastChar = '';
     var prevWasOpenQuote = false;
     var openQuoteCount = 0;
 
@@ -215,16 +218,17 @@ class VietPhraseDictionary {
         final isOpening = openQuoteCount.isEven;
         openQuoteCount++;
         if (isOpening) {
-          if (buf.isNotEmpty) {
-            final last = buf.toString()[buf.length - 1];
-            if (last != ' ' && !_noSpaceAfter.contains(last)) {
-              buf.write(' ');
-            }
+          if (lastChar.isNotEmpty &&
+              lastChar != ' ' &&
+              !_noSpaceAfter.contains(lastChar)) {
+            buf.write(' ');
           }
           buf.write('"');
+          lastChar = '"';
           prevWasOpenQuote = true;
         } else {
           buf.write('"');
+          lastChar = '"';
           prevWasOpenQuote = false;
         }
         continue;
@@ -232,17 +236,18 @@ class VietPhraseDictionary {
 
       if (_noSpaceBefore.contains(tok)) {
         buf.write(tok);
+        lastChar = tok[tok.length - 1];
         prevWasOpenQuote = false;
         continue;
       }
 
-      if (buf.isNotEmpty && !prevWasOpenQuote) {
-        final last = buf.toString()[buf.length - 1];
-        if (last != ' ' && !_noSpaceAfter.contains(last)) {
+      if (lastChar.isNotEmpty && !prevWasOpenQuote) {
+        if (lastChar != ' ' && !_noSpaceAfter.contains(lastChar)) {
           buf.write(' ');
         }
       }
       buf.write(tok);
+      lastChar = tok[tok.length - 1];
       prevWasOpenQuote = false;
     }
 
@@ -264,7 +269,7 @@ class VietPhraseDictionary {
     var capNext = true;
     for (var i = 0; i < chars.length; i++) {
       final ch = chars[i];
-      if (capNext && RegExp(r'\p{L}', unicode: true).hasMatch(ch)) {
+      if (capNext && _letterRegex.hasMatch(ch)) {
         chars[i] = ch.toUpperCase();
         capNext = false;
       } else if (ch == '.' || ch == '!' || ch == '?') {

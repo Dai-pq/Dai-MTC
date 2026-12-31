@@ -1453,51 +1453,55 @@ class _ReaderOverlaySheet extends ConsumerWidget {
                           ),
                           if (!settings.isPagedMode) ...[
                             const SizedBox(height: 12),
-                            StatefulBuilder(
-                              builder: (ctx, setSpeedState) {
-                                var speed = autoScrollSpeed;
-                                return Column(
-                                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                                  children: [
-                                    OutlinedButton.icon(
-                                      onPressed: onToggleAutoScroll,
-                                      icon: Icon(
-                                        autoScrolling
-                                            ? Icons.pause
-                                            : Icons.play_arrow,
-                                        size: 18,
-                                      ),
-                                      label: Text(
-                                        autoScrolling
-                                            ? 'Dừng tự động cuộn'
-                                            : 'Tự động cuộn (${speed.toStringAsFixed(1)}x)',
-                                      ),
-                                    ),
-                                    Row(
-                                      children: [
-                                        const Text(
-                                          'Tốc độ',
-                                          style: TextStyle(fontSize: 12),
+                            () {
+                              var speed = autoScrollSpeed;
+                              return StatefulBuilder(
+                                builder: (ctx, setSpeedState) {
+                                  return Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
+                                      OutlinedButton.icon(
+                                        onPressed: onToggleAutoScroll,
+                                        icon: Icon(
+                                          autoScrolling
+                                              ? Icons.pause
+                                              : Icons.play_arrow,
+                                          size: 18,
                                         ),
-                                        Expanded(
-                                          child: Slider(
-                                            min: 0.5,
-                                            max: 2.5,
-                                            divisions: 8,
-                                            value: speed.clamp(0.5, 2.5),
-                                            label: '${speed.toStringAsFixed(1)}x',
-                                            onChanged: (v) {
-                                              setSpeedState(() => speed = v);
-                                              onChangeAutoScrollSpeed(v);
-                                            },
+                                        label: Text(
+                                          autoScrolling
+                                              ? 'Dừng tự động cuộn'
+                                              : 'Tự động cuộn (${speed.toStringAsFixed(1)}x)',
+                                        ),
+                                      ),
+                                      Row(
+                                        children: [
+                                          const Text(
+                                            'Tốc độ',
+                                            style: TextStyle(fontSize: 12),
                                           ),
-                                        ),
-                                      ],
-                                    ),
-                                  ],
-                                );
-                              },
-                            ),
+                                          Expanded(
+                                            child: Slider(
+                                              min: 0.5,
+                                              max: 2.5,
+                                              divisions: 8,
+                                              value: speed.clamp(0.5, 2.5),
+                                              label:
+                                                  '${speed.toStringAsFixed(1)}x',
+                                              onChanged: (v) {
+                                                setSpeedState(() => speed = v);
+                                                onChangeAutoScrollSpeed(v);
+                                              },
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ],
+                                  );
+                                },
+                              );
+                            }(),
                           ],
                           if (canRetranslateParagraph) ...[
                             const SizedBox(height: 14),

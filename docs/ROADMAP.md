@@ -28,7 +28,7 @@
 | **Chặng A** | **Chất lượng dịch (Hán-Việt/Hàn), Sửa giá Catalog & Kiểm tra `finish_reason`** | **`0.2.1 → 0.3.0`** | **ĐÃ XONG CODE** | Chấm mù Bước 1.0 (Mức 2 thắng 2/2, `temp = 0.3` thắng 3/3), A3 kiểm tra thiếu đoạn/`finish_reason`/chữ sót/âm tiết hỏng + dịch lại 1 lần + banner cảnh báo, A2 System Prompt mới tách Trung/Hàn + 3 mức Hán-Việt (mặc định Mức 2), sửa bảng giá chính thức `2026-12-31` trong `assets/model-catalog.json`. |
 | **Chặng B** | **Khám phá, Văn án (PiaoTia + Dịch nhanh) & Giãn dòng Reader** | **`0.3.0`** | **ĐÃ XONG CODE** | B1 vá `_queryText` (`@index` + `<br>`) + tự dò văn án khi selector trúng thẻ rỗng; B2 nút **"Dịch giới thiệu"** theo yêu cầu (cache RAM) + hiện tiêu đề chương đã dịch trên TOC; B3 Khám phá tự tải metadata + lưới bìa 3 cột; B4 thanh kéo `Giãn dòng` trong `ReaderScreen`. |
 | **Chặng C** | **Khóa đại từ nhẹ (0 đổi DB) & Dịch lại 1 đoạn ngay trong Reader** | **`0.3.0`** | **ĐÃ XONG CODE** | C1 truyền 2 đoạn dịch cuối + giữ nhân vật qua ranh giới chunk; C2 mã hóa giới tính trong cột `type` Glossary (`char_m`/`char_f`/`char_n`) + UI thêm/sửa giới tính trên `GlossaryScreen`; C3 **"Dịch lại đoạn này"** (±1 đoạn ngữ cảnh + ghi chú tùy chọn) ngay trong `ReaderScreen`. |
-| **GĐ 16** | Hệ sinh thái OSS, VietPhrase Offline, EPUB, AI Auto-Parser & UX Parity | **`0.4.0 / v0.5`** | **ĐÃ XONG CODE CỤC BỘ (CHỜ TEST)** | `CONTRIBUTING.md`, Issue/PR templates, `distribution/obtainium.json`, `fastlane/metadata/` (EN/VI); `VietPhraseEngine` offline 0 API Key + `VietPhraseDictionaryStore`; `EpubExporter` thuần Dart (0 dep ngoài, non-destructive); `BookContentSearchScreen`; `Auto-scroll` + **Song ngữ** + Thay chữ/Glossary nhanh trong Reader; Đổi nguồn giữ tiến độ; `BookFilterSheet`; `AiAutoParser` (SPA pre-check + heuristic 0 token + 2 vòng AI tự sửa); WAL checkpoint; Audit UI thực tế Windows EXE `0.3.0` (`docs/WINDOWS_UI_AUDIT_0_3_0.md`) + vá bố cục desktop. Đang giữ trên nhánh cục bộ `feat/phase-16-offline-epub-search` (chưa push CI). |
+| **GĐ 16** | Hệ sinh thái OSS, VietPhrase Offline, EPUB, AI Auto-Parser & UX Parity | **`0.4.0+5`** | **ĐÃ MERGE `main` — ĐANG CHẠY CI / CHỜ TEST THẬT** | `CONTRIBUTING.md`, Issue/PR templates, `distribution/obtainium.json`, `fastlane/metadata/` (EN/VI); `VietPhraseEngine` offline 0 API Key + `VietPhraseDictionaryStore`; `EpubExporter` thuần Dart (0 dep ngoài, non-destructive); `BookContentSearchScreen`; `Auto-scroll` + **Song ngữ** + Thay chữ/Glossary nhanh trong Reader; Đổi nguồn giữ tiến độ; `BookFilterSheet`; `AiAutoParser` (SPA pre-check + heuristic 0 token + 2 vòng AI tự sửa); WAL checkpoint; Audit UI thực tế Windows EXE `0.3.0` (`docs/WINDOWS_UI_AUDIT_0_3_0.md`) + vá bố cục desktop & lint/UX audit. |
 
 ---
 
@@ -65,9 +65,11 @@
 
 ---
 
-### GĐ 16 (`v0.4.0+` / `v0.5.0`) — TẠM DỪNG (Mở lại sau Chặng C)
-- **16.1 Phân phối OSS & Cộng đồng:** `CONTRIBUTING.md`, Issue/PR templates, cấu hình Obtainium & đánh giá IzzyOnDroid/F-Droid (GPL-3.0 reproducible build).
-- **16.2 Mở rộng theo nhu cầu thực tế:** `VietPhraseEngine` offline (`v0.5`) cắm thẳng vào `TranslationEngine` (0 API Key), FTS5 tìm kiếm toàn truyện, TTS & xuất EPUB.
+### GĐ 16 (`0.4.0+5`) — Đã hoàn tất mã nguồn & đẩy CI (chờ test thiết bị thật trước khi gắn tag)
+- **16.1 Phân phối OSS & Cộng đồng:** `CONTRIBUTING.md`, Issue/PR templates, `distribution/obtainium.json` & `fastlane/metadata/android/{en-US,vi}/`.
+- **16.2 VietPhrase Offline, EPUB 3.0 & Tìm kiếm trong truyện:** `VietPhraseEngine` (0 API Key, Trie Longest-Match-First), `VietPhraseDictionaryStore`, `EpubExporter` thuần Dart (0 dep ngoài, non-destructive), `BookContentSearchScreen`, `Auto-scroll`, WAL checkpoint backup.
+- **16.3 Trải nghiệm đọc chuẩn Novel Fever:** Đọc 3 chế độ `Dịch → Song ngữ → Gốc`, Thay chữ nhanh & Khóa Glossary nhanh ngay trong Reader, Đổi nguồn giữ tiến độ, `BookFilterSheet`, hướng dẫn pin MIUI/ColorOS/One UI.
+- **16.4 AI Auto-Parser & Audit UI Windows EXE:** `AiAutoParser` (tiền kiểm SPA 0 token + Readability Heuristic 0 token + 2 vòng AI tự sửa có xác thực `SourceRuleValidator`), audit thực tế Windows EXE & vá bố cục desktop.
 
 ---
 
