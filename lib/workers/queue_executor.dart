@@ -94,96 +94,110 @@ class RealQueueExecutor {
 
     // 2. Dịch AI / VietPhrase offline bằng TranslationPipeline 3 tầng.
     final chapterId = content.chapter.id;
-    final outcome = await translationCoordinator.runExclusiveTracked(
-      chapterId,
-      () async {
-        final latest = await bookRepo.getChapterContent(chapterId);
-        if (latest == null) {
-          throw StateError('Không tìm thấy chương $chapterId.');
-        }
-        if (latest.hasTranslation) {
-          return TranslationResult(
-            translatedTitle: latest.displayTitle,
-            paragraphs: latest.translatedParagraphs!,
-            newTerms: const [],
-            summary: '',
-            model: 'cached',
-            tokensIn: 0,
-            tokensOut: 0,
+    String? activeApiKey;
+    final ({TranslationResult result, bool joinedExisting}) outcome;
+    try {
+      outcome = await translationCoordinator.runExclusiveTracked(
+        chapterId,
+        () async {
+          final latest = await bookRepo.getChapterContent(chapterId);
+          if (latest == null) {
+            throw StateError('Không tìm thấy chương $chapterId.');
+          }
+          if (latest.hasTranslation) {
+            return TranslationResult(
+              translatedTitle: latest.displayTitle,
+              paragraphs: latest.translatedParagraphs!,
+              newTerms: const [],
+              summary: '',
+              model: 'cached',
+              tokensIn: 0,
+              tokensOut: 0,
+            );
+          }
+
+          final aiConfig = await aiKeyStore.loadActiveConfig();
+          activeApiKey = aiConfig.apiKey;
+          if (!aiConfig.hasApiKey &&
+              TranslationEngineFactory.requiresApiKeyFor(
+                aiConfig.providerKind,
+              )) {
+            throw const QueueFatalException(
+              'Chưa thiết lập API Key AI để dịch nền.',
+            );
+          }
+
+          final glossary = await bookRepo.listGlossaryTerms(book.id);
+          final styleLevel = await bookRepo.getTranslationStyleLevel();
+          final previousSummary = await bookRepo.getPreviousChapterSummary(
+            book.id,
+            latest.chapter.idx,
           );
-        }
+          final engine = _engineFactory != null
+              ? _engineFactory(aiConfig)
+              : await TranslationEngineFactory.create(aiConfig);
+          final pipeline = TranslationPipeline(engine: engine);
+          final paragraphs = latest.rawText
+              .split(RegExp(r'\r?\n+'))
+              .where((p) => p.trim().isNotEmpty)
+              .toList();
 
-        final aiConfig = await aiKeyStore.loadActiveConfig();
-        if (!aiConfig.hasApiKey &&
-            TranslationEngineFactory.requiresApiKeyFor(aiConfig.providerKind)) {
-          throw StateError('Chưa thiết lập API Key AI để dịch nền.');
-        }
-
-        final glossary = await bookRepo.listGlossaryTerms(book.id);
-        final styleLevel = await bookRepo.getTranslationStyleLevel();
-        final previousSummary = await bookRepo.getPreviousChapterSummary(
-          book.id,
-          latest.chapter.idx,
-        );
-        final engine = _engineFactory != null
-            ? _engineFactory(aiConfig)
-            : await TranslationEngineFactory.create(aiConfig);
-        final pipeline = TranslationPipeline(engine: engine);
-        final paragraphs = latest.rawText
-            .split(RegExp(r'\r?\n+'))
-            .where((p) => p.trim().isNotEmpty)
-            .toList();
-
-        final TranslationResult result;
-        try {
-          result = await pipeline.translateChapter(
+          final result = await pipeline.translateChapter(
             TranslationRequest(
               rawTitle: latest.chapter.title,
               paragraphs: paragraphs,
               sourceLang: source.lang.toLowerCase(),
-              genreHint: book.genre.trim().isNotEmpty ? book.genre.trim() : null,
+              genreHint:
+                  book.genre.trim().isNotEmpty ? book.genre.trim() : null,
               previousSummary: previousSummary,
               glossary: glossary,
               styleLevel: styleLevel,
             ),
           );
-        } on AiEngineException catch (e) {
-          final safeMsg = SecretRedactor.redact(
-            e.message,
-            activeKey: aiConfig.apiKey,
-          );
-          final code = e.statusCode;
-          final lower = safeMsg.toLowerCase();
-          if (code == 429 ||
-              lower.contains('rate limit') ||
-              lower.contains('quota') ||
-              lower.contains('resource_exhausted')) {
-            throw QueueRateLimitException(safeMsg);
-          }
-          if ((code != null && code >= 500) ||
-              lower.contains('timeout') ||
-              lower.contains('connection') ||
-              lower.contains('socketexception')) {
-            throw QueueTransientException(safeMsg);
-          }
-          if (code == 401 ||
-              code == 403 ||
-              code == 404 ||
-              lower.contains('invalid api key') ||
-              lower.contains('thiếu api key')) {
-            throw QueueFatalException(safeMsg, statusCode: code);
-          }
-          throw AiEngineException(safeMsg, statusCode: code);
-        }
 
-        await bookRepo.saveTranslation(
-          bookId: book.id,
-          chapterId: chapterId,
-          result: result,
-        );
-        return result;
-      },
-    );
+          await bookRepo.saveTranslation(
+            bookId: book.id,
+            chapterId: chapterId,
+            result: result,
+          );
+          return result;
+        },
+      );
+    } on AiEngineException catch (e) {
+      final safeMsg = SecretRedactor.redact(
+        e.message,
+        activeKey: activeApiKey,
+      );
+      final code = e.statusCode;
+      // Ưu tiên mã HTTP tường minh trước khi xét từ khóa trong thông báo lỗi.
+      if (code == 401 || code == 403 || code == 404) {
+        throw QueueFatalException(safeMsg, statusCode: code);
+      }
+      if (code == 429) {
+        throw QueueRateLimitException(safeMsg);
+      }
+      if (code != null && code >= 500) {
+        throw QueueTransientException(safeMsg);
+      }
+      if (code == null) {
+        final lower = safeMsg.toLowerCase();
+        if (lower.contains('invalid api key') ||
+            lower.contains('thiếu api key')) {
+          throw QueueFatalException(safeMsg);
+        }
+        if (lower.contains('rate limit') ||
+            lower.contains('quota') ||
+            lower.contains('resource_exhausted')) {
+          throw QueueRateLimitException(safeMsg);
+        }
+        if (lower.contains('timeout') ||
+            lower.contains('connection') ||
+            lower.contains('socketexception')) {
+          throw QueueTransientException(safeMsg);
+        }
+      }
+      throw AiEngineException(safeMsg, statusCode: code);
+    }
 
     return QueueStepResult(
       tokensUsed: outcome.joinedExisting
