@@ -7,6 +7,7 @@ import '../core/parser/source_repo_manager.dart';
 import '../core/source/source_service.dart';
 import '../core/storage/book_repository.dart';
 import '../core/storage/secure_ai_key_store.dart';
+import '../core/translator/chapter_translation_coordinator.dart';
 import '../core/translator/translation_pipeline.dart';
 import 'download_queue_worker.dart';
 import 'platform_wakelock_guard.dart';
@@ -25,13 +26,17 @@ class RealQueueExecutor {
     required this.sourceService,
     required this.aiKeyStore,
     QueueEngineFactory? engineFactory,
-  }) : _engineFactory = engineFactory;
+    ChapterTranslationCoordinator? translationCoordinator,
+  }) : _engineFactory = engineFactory,
+        translationCoordinator =
+            translationCoordinator ?? ChapterTranslationCoordinator();
 
   final BookRepository bookRepo;
   final SourceRepoManager sourceRepoManager;
   final SourceService sourceService;
   final SecureAiKeyStore aiKeyStore;
   final QueueEngineFactory? _engineFactory;
+  final ChapterTranslationCoordinator translationCoordinator;
 
   Future<QueueStepResult> execute(QueueItem item) async {
     var content = await bookRepo.getChapterContent(item.chapterId);
@@ -85,46 +90,73 @@ class RealQueueExecutor {
     }
 
     // 2. Dịch AI / VietPhrase offline bằng TranslationPipeline 3 tầng.
-    final aiConfig = await aiKeyStore.loadActiveConfig();
-    if (!aiConfig.hasApiKey &&
-        TranslationEngineFactory.requiresApiKeyFor(aiConfig.providerKind)) {
-      throw StateError('Chưa thiết lập API Key AI để dịch nền.');
-    }
+    final chapterId = content.chapter.id;
+    final outcome = await translationCoordinator.runExclusiveTracked(
+      chapterId,
+      () async {
+        final latest = await bookRepo.getChapterContent(chapterId);
+        if (latest == null) {
+          throw StateError('Không tìm thấy chương $chapterId.');
+        }
+        if (latest.hasTranslation) {
+          return TranslationResult(
+            translatedTitle: latest.displayTitle,
+            paragraphs: latest.translatedParagraphs!,
+            newTerms: const [],
+            summary: '',
+            model: 'cached',
+            tokensIn: 0,
+            tokensOut: 0,
+          );
+        }
 
-    final glossary = await bookRepo.listGlossaryTerms(book.id);
-    final styleLevel = await bookRepo.getTranslationStyleLevel();
-    final previousSummary = await bookRepo.getPreviousChapterSummary(
-      book.id,
-      content.chapter.idx,
+        final aiConfig = await aiKeyStore.loadActiveConfig();
+        if (!aiConfig.hasApiKey &&
+            TranslationEngineFactory.requiresApiKeyFor(aiConfig.providerKind)) {
+          throw StateError('Chưa thiết lập API Key AI để dịch nền.');
+        }
+
+        final glossary = await bookRepo.listGlossaryTerms(book.id);
+        final styleLevel = await bookRepo.getTranslationStyleLevel();
+        final previousSummary = await bookRepo.getPreviousChapterSummary(
+          book.id,
+          latest.chapter.idx,
+        );
+        final engine = _engineFactory != null
+            ? _engineFactory(aiConfig)
+            : await TranslationEngineFactory.create(aiConfig);
+        final pipeline = TranslationPipeline(engine: engine);
+        final paragraphs = latest.rawText
+            .split(RegExp(r'\r?\n+'))
+            .where((p) => p.trim().isNotEmpty)
+            .toList();
+
+        final result = await pipeline.translateChapter(
+          TranslationRequest(
+            rawTitle: latest.chapter.title,
+            paragraphs: paragraphs,
+            sourceLang: source.lang.toLowerCase(),
+            genreHint: book.genre.trim().isNotEmpty ? book.genre.trim() : null,
+            previousSummary: previousSummary,
+            glossary: glossary,
+            styleLevel: styleLevel,
+          ),
+        );
+
+        await bookRepo.saveTranslation(
+          bookId: book.id,
+          chapterId: chapterId,
+          result: result,
+        );
+        return result;
+      },
     );
-    final engine = _engineFactory != null
-        ? _engineFactory(aiConfig)
-        : await TranslationEngineFactory.create(aiConfig);
-    final pipeline = TranslationPipeline(engine: engine);
-    final paragraphs = content.rawText
-        .split(RegExp(r'\r?\n+'))
-        .where((p) => p.trim().isNotEmpty)
-        .toList();
 
-    final result = await pipeline.translateChapter(
-      TranslationRequest(
-        rawTitle: content.chapter.title,
-        paragraphs: paragraphs,
-        sourceLang: source.lang.toLowerCase(),
-        genreHint: book.genre.trim().isNotEmpty ? book.genre.trim() : null,
-        previousSummary: previousSummary,
-        glossary: glossary,
-        styleLevel: styleLevel,
-      ),
+    return QueueStepResult(
+      tokensUsed: outcome.joinedExisting
+          ? 0
+          : outcome.result.tokensIn + outcome.result.tokensOut,
     );
-
-    await bookRepo.saveTranslation(
-      bookId: book.id,
-      chapterId: content.chapter.id,
-      result: result,
-    );
-
-    return QueueStepResult(tokensUsed: result.tokensIn + result.tokensOut);
   }
 }
 

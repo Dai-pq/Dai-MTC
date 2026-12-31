@@ -11,6 +11,7 @@ import '../../core/ai/translation_engine_factory.dart';
 import '../../core/source/source_service.dart';
 import '../../core/storage/book_repository.dart';
 import '../../core/storage/providers.dart';
+import '../../core/translator/chapter_translation_coordinator.dart';
 import '../../core/translator/translation_pipeline.dart';
 import '../../core/translator/translation_prompt_codec.dart';
 import '../settings/cloudflare_verify_screen.dart';
@@ -322,6 +323,39 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       return;
     }
 
+    final repo = ref.read(bookRepositoryProvider);
+    final coordinator = ref.read(chapterTranslationCoordinatorProvider);
+    final runningInQueue = !coordinator.isInFlight(content.chapter.id) &&
+        await isChapterRunningInQueue(repo.db, content.chapter.id);
+    if (coordinator.isInFlight(content.chapter.id)) {
+      try {
+        // No await between checking and joining: the fallback cannot run.
+        await coordinator.runExclusive(
+          content.chapter.id,
+          () => throw StateError('Không còn bản dịch đang chạy để chờ.'),
+        );
+        if (mounted) await _loadChapter(content.chapter.id);
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(AiErrorFormatter.formatAiError(e).message)),
+          );
+        }
+      }
+      return;
+    }
+    if (runningInQueue) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Chương này đang được hàng đợi nền dịch. Vui lòng đợi hoàn tất.',
+          ),
+        ),
+      );
+      return;
+    }
+
     final aiConfig = await ref.read(secureAiKeyStoreProvider).loadActiveConfig();
     if (!aiConfig.hasApiKey &&
         TranslationEngineFactory.requiresApiKeyFor(aiConfig.providerKind)) {
@@ -347,49 +381,71 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       _bilingualMode = false;
     });
     try {
-      final repo = ref.read(bookRepositoryProvider);
       _repo = repo;
-      final book = await repo.getBook(widget.bookId);
-      final glossary = await repo.listGlossaryTerms(widget.bookId);
-      final styleLevel = await repo.getTranslationStyleLevel();
-      final previousSummary = await repo.getPreviousChapterSummary(
-        widget.bookId,
-        content.chapter.idx,
-      );
-      final engine = await TranslationEngineFactory.create(aiConfig);
-      final pipeline = TranslationPipeline(engine: engine);
-      final paragraphs = content.rawText
-          .split(RegExp(r'\r?\n+'))
-          .where((p) => p.trim().isNotEmpty)
-          .toList();
-
-      final result = await pipeline.translateChapter(
-        TranslationRequest(
-          rawTitle: content.chapter.title,
-          paragraphs: paragraphs,
-          sourceLang: _sourceLang,
-          genreHint:
-              (book != null && book.genre.trim().isNotEmpty) ? book.genre.trim() : null,
-          previousSummary: previousSummary,
-          glossary: glossary,
-          styleLevel: styleLevel,
-        ),
-        onStreamPreview: (liveText) {
-          if (mounted) {
-            setState(() => _streamingPreviewText = liveText);
+      final result = await coordinator.runExclusive(
+        content.chapter.id,
+        () async {
+          // The queue may have finished while the Reader loaded its AI config.
+          // Keep explicit retranslation available for an already translated view.
+          if (!content.hasTranslation) {
+            final latest = await repo.getChapterContent(content.chapter.id);
+            if (latest != null && latest.hasTranslation) {
+              return TranslationResult(
+                translatedTitle: latest.displayTitle,
+                paragraphs: latest.translatedParagraphs!,
+                newTerms: const [],
+                summary: '',
+                model: 'cached',
+                tokensIn: 0,
+                tokensOut: 0,
+              );
+            }
           }
-        },
-        onStatusUpdate: (status) {
-          if (mounted) {
-            setState(() => _translationStatusText = status);
-          }
-        },
-      );
+          final book = await repo.getBook(widget.bookId);
+          final glossary = await repo.listGlossaryTerms(widget.bookId);
+          final styleLevel = await repo.getTranslationStyleLevel();
+          final previousSummary = await repo.getPreviousChapterSummary(
+            widget.bookId,
+            content.chapter.idx,
+          );
+          final engine = await TranslationEngineFactory.create(aiConfig);
+          final pipeline = TranslationPipeline(engine: engine);
+          final paragraphs = content.rawText
+              .split(RegExp(r'\r?\n+'))
+              .where((p) => p.trim().isNotEmpty)
+              .toList();
 
-      await repo.saveTranslation(
-        bookId: widget.bookId,
-        chapterId: content.chapter.id,
-        result: result,
+          final result = await pipeline.translateChapter(
+            TranslationRequest(
+              rawTitle: content.chapter.title,
+              paragraphs: paragraphs,
+              sourceLang: _sourceLang,
+              genreHint: (book != null && book.genre.trim().isNotEmpty)
+                  ? book.genre.trim()
+                  : null,
+              previousSummary: previousSummary,
+              glossary: glossary,
+              styleLevel: styleLevel,
+            ),
+            onStreamPreview: (liveText) {
+              if (mounted) {
+                setState(() => _streamingPreviewText = liveText);
+              }
+            },
+            onStatusUpdate: (status) {
+              if (mounted) {
+                setState(() => _translationStatusText = status);
+              }
+            },
+          );
+
+          await repo.saveTranslation(
+            bookId: widget.bookId,
+            chapterId: content.chapter.id,
+            result: result,
+          );
+          return result;
+        },
       );
       if (mounted) {
         setState(() {
