@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+import 'package:webview_windows/webview_windows.dart' as win_wv;
 
 import '../../core/parser/source_http_client.dart';
 import '../../core/storage/providers.dart';
@@ -29,10 +30,10 @@ class CloudflareCookieHelper {
   }
 }
 
-/// Màn hình xác minh Cloudflare THỦ CÔNG (GĐ 10.4 / RULES.md):
+/// Màn hình xác minh Cloudflare THỦ CÔNG (GĐ 10.4 / GĐ 15.4 / RULES.md):
 /// - Tuyệt đối không tự động vượt CAPTCHA/Cloudflare.
-/// - Android: hiển thị WebView thật để người dùng tự hoàn tất xác minh rồi bấm lưu Cookie phiên.
-/// - Windows/Desktop: hiển thị URL để người dùng tự mở trình duyệt và dán Cookie nếu muốn.
+/// - Android/iOS: hiển thị WebView thật (`webview_flutter`).
+/// - Windows: hiển thị WebView2 nhúng (`webview_windows`), tự fallback sang dán tay nếu thiếu WebView2 Runtime.
 class CloudflareVerifyScreen extends ConsumerStatefulWidget {
   const CloudflareVerifyScreen({
     required this.sourceId,
@@ -66,6 +67,10 @@ class CloudflareVerifyScreen extends ConsumerStatefulWidget {
 class _CloudflareVerifyScreenState
     extends ConsumerState<CloudflareVerifyScreen> {
   WebViewController? _webController;
+  win_wv.WebviewController? _windowsWebController;
+  StreamSubscription<win_wv.LoadingState>? _windowsLoadingSub;
+  bool _windowsWebViewReady = false;
+  bool _windowsWebViewUnavailable = false;
   final _cookieCtrl = TextEditingController();
   final _userAgentCtrl = TextEditingController(
     text: SourceHttpClient.defaultUserAgent,
@@ -74,16 +79,24 @@ class _CloudflareVerifyScreenState
   bool _saving = false;
   String? _error;
 
-  bool get _useWebView =>
+  bool get _useMobileWebView =>
       !widget.forceDesktopFallback &&
       !kIsWeb &&
       (defaultTargetPlatform == TargetPlatform.android ||
           defaultTargetPlatform == TargetPlatform.iOS);
 
+  bool get _useWindowsWebView =>
+      !widget.forceDesktopFallback &&
+      !_windowsWebViewUnavailable &&
+      !kIsWeb &&
+      defaultTargetPlatform == TargetPlatform.windows;
+
+  bool get _useEmbeddedWebView => _useMobileWebView || _useWindowsWebView;
+
   @override
   void initState() {
     super.initState();
-    if (_useWebView) {
+    if (_useMobileWebView) {
       final uri = Uri.tryParse(widget.url);
       if (uri != null && uri.hasScheme) {
         final controller = WebViewController()
@@ -113,21 +126,104 @@ class _CloudflareVerifyScreenState
         _pageLoading = false;
         _error = 'URL không hợp lệ: ${widget.url}';
       }
+    } else if (_useWindowsWebView) {
+      unawaited(_initWindowsWebView2());
     } else {
       _pageLoading = false;
     }
   }
 
+  Future<void> _initWindowsWebView2() async {
+    final uri = Uri.tryParse(widget.url);
+    if (uri == null || !uri.hasScheme) {
+      if (mounted) {
+        setState(() {
+          _pageLoading = false;
+          _windowsWebViewUnavailable = true;
+          _error = 'URL không hợp lệ: ${widget.url}';
+        });
+      }
+      return;
+    }
+    final ctrl = win_wv.WebviewController();
+    try {
+      await ctrl.initialize();
+      await ctrl.setUserAgent(SourceHttpClient.defaultUserAgent);
+      _windowsLoadingSub = ctrl.loadingState.listen((state) {
+        if (!mounted) return;
+        setState(() {
+          _pageLoading = state == win_wv.LoadingState.loading;
+        });
+      });
+      await ctrl.loadUrl(uri.toString());
+      if (!mounted) {
+        unawaited(ctrl.dispose());
+        return;
+      }
+      setState(() {
+        _windowsWebController = ctrl;
+        _windowsWebViewReady = true;
+      });
+    } catch (e) {
+      unawaited(ctrl.dispose().catchError((_) {}));
+      if (!mounted) return;
+      setState(() {
+        _windowsWebViewUnavailable = true;
+        _pageLoading = false;
+        _error =
+            'Không khởi tạo được Microsoft Edge WebView2 ($e). Đã chuyển sang chế độ dán Cookie thủ công.';
+      });
+    }
+  }
+
   @override
   void dispose() {
+    unawaited(_windowsLoadingSub?.cancel());
+    final winCtrl = _windowsWebController;
+    if (winCtrl != null) {
+      unawaited(winCtrl.dispose().catchError((_) {}));
+    }
     _cookieCtrl.dispose();
     _userAgentCtrl.dispose();
     super.dispose();
   }
 
   Future<void> _saveFromWebView() async {
+    if (_saving) return;
+    if (_useWindowsWebView) {
+      final winCtrl = _windowsWebController;
+      if (winCtrl == null || !_windowsWebViewReady) return;
+      setState(() {
+        _saving = true;
+        _error = null;
+      });
+      try {
+        final rawCookie = await winCtrl.executeScript('document.cookie');
+        final rawUa = await winCtrl.executeScript('navigator.userAgent');
+        final cookie = CloudflareCookieHelper.normalizeJsString(rawCookie);
+        final ua = CloudflareCookieHelper.normalizeJsString(rawUa);
+        if (cookie.isEmpty) {
+          if (mounted) {
+            setState(() {
+              _error = 'Chưa thấy cookie phiên từ WebView2. '
+                  'Hãy hoàn tất xác minh Cloudflare và chờ trang tải xong trước khi bấm lưu.';
+            });
+          }
+          return;
+        }
+        await _persistHeaders(cookie: cookie, userAgent: ua);
+      } catch (e) {
+        if (mounted) {
+          setState(() => _error = 'Không đọc được cookie từ WebView2: $e');
+        }
+      } finally {
+        if (mounted) setState(() => _saving = false);
+      }
+      return;
+    }
+
     final controller = _webController;
-    if (controller == null || _saving) return;
+    if (controller == null) return;
     setState(() {
       _saving = true;
       _error = null;
@@ -214,12 +310,21 @@ class _CloudflareVerifyScreenState
       appBar: AppBar(
         title: const Text('Xác minh Cloudflare thủ công'),
         actions: [
-          if (_useWebView && _webController != null)
+          if (_useMobileWebView && _webController != null)
             IconButton(
               tooltip: 'Tải lại trang',
               icon: const Icon(Icons.refresh),
               onPressed: () {
                 final c = _webController;
+                if (c != null) unawaited(c.reload());
+              },
+            )
+          else if (_useWindowsWebView && _windowsWebController != null)
+            IconButton(
+              tooltip: 'Tải lại trang',
+              icon: const Icon(Icons.refresh),
+              onPressed: () {
+                final c = _windowsWebController;
                 if (c != null) unawaited(c.reload());
               },
             ),
@@ -237,9 +342,9 @@ class _CloudflareVerifyScreenState
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      _useWebView
+                      _useEmbeddedWebView
                           ? 'Hoàn tất bước kiểm tra trên trang web bên dưới, sau đó bấm "Đã xong & Lưu phiên".'
-                          : 'Nền tảng Desktop chưa nhúng WebView. Mở URL bằng trình duyệt để xác minh thủ công rồi dán Cookie tại đây.',
+                          : 'Chế độ dán Cookie thủ công. Mở URL bằng trình duyệt để xác minh rồi dán Cookie tại đây.',
                       style: const TextStyle(fontSize: 12),
                     ),
                   ),
@@ -259,9 +364,13 @@ class _CloudflareVerifyScreenState
               ],
             ),
           Expanded(
-            child: _useWebView && _webController != null
+            child: _useMobileWebView && _webController != null
                 ? WebViewWidget(controller: _webController!)
-                : _buildDesktopFallback(),
+                : (_useWindowsWebView
+                    ? (_windowsWebViewReady && _windowsWebController != null
+                        ? win_wv.Webview(_windowsWebController!)
+                        : const Center(child: CircularProgressIndicator()))
+                    : _buildDesktopFallback()),
           ),
           SafeArea(
             top: false,
@@ -272,7 +381,9 @@ class _CloudflareVerifyScreenState
                 child: FilledButton.icon(
                   onPressed: _saving
                       ? null
-                      : (_useWebView ? _saveFromWebView : _saveManualDesktop),
+                      : (_useEmbeddedWebView
+                          ? _saveFromWebView
+                          : _saveManualDesktop),
                   icon: _saving
                       ? const SizedBox(
                           width: 16,
