@@ -1,0 +1,66 @@
+# Lộ Trình Phát Triển Theo Giai Đoạn — OpenNovelAI (`Dai-MTC`)
+
+> **Tài liệu theo dõi tổng thể (Single Source of Truth)** cho toàn bộ vòng đời dự án OpenNovelAI (GPL-3.0, Local-First, BYOK, Android & Windows).
+> Cập nhật lần cuối: `2026-12-31`
+
+---
+
+## 1. Bảng tổng quan tất cả giai đoạn (GĐ 0 → GĐ 16)
+
+| GĐ | Tên giai đoạn | Phiên bản / Mốc | Trạng thái | Tóm tắt đầu ra chính |
+|---|---|---|---|---|
+| **GĐ 0** | Khung dự án, CI/CD & Giấy phép GPL-3.0 | Nền tảng | **ĐÃ XONG** | Flutter scaffold, `LICENSE` (GPL-3.0), `DISCLAIMER.md`, GitHub Actions CI, hạ tầng `.agent/`. |
+| **GĐ 1** | Core Storage, Parser & Fixtures | Nền tảng | **ĐÃ XONG** | SQLite `sqflite`/`sqflite_common_ffi`, `HTML/CSS` parser, giải mã `GB18030`, phát hiện Cloudflare, fixtures VN/CN giả lập. |
+| **GĐ 2** | MVP-1 Tủ Truyện, Trình Đọc & Nhập Novel Fever | MVP-1 | **ĐÃ XONG** | `LibraryScreen`, `BookDetailScreen`, `ReaderScreen`, `NovelFeverShelfImporter` (`pending_match`), `TextReplacer` non-destructive. |
+| **GĐ 3** | AI Engine & Pipeline Dịch 3 Tầng | Core AI | **ĐÃ XONG** | `TranslationEngine` interface, `OpenAiCompatibleEngine` (Gemini mặc định, DeepSeek #2, Ollama), chunking `[1]..[n]` + `<<<META` + Glossary + Regex hậu xử lý. |
+| **GĐ 4** | Thay thế chữ lỗi (`replace_rules`) & `render_cache` | Core Reader | **ĐÃ XONG** | `whole_word` Unicode tiếng Việt, chạy trên `Isolate`, `render_cache` không sửa bản gốc `chapter_raw`. |
+| **GĐ 5** | Hàng đợi tải/dịch & Kiểm tra chương mới | Core Worker | **ĐÃ XONG** | `DownloadQueueWorker`, `NewChapterChecker`, `DownloadQueueScreen`, `GlossaryScreen`. |
+| **GĐ 6** | Kho nguồn từ xa, Khám Phá & Xếp Hạng | Core Discovery | **ĐÃ XONG** | `SourceRepoManager`, `ExploreScreen` (chỉ tải metadata, 0 token AI), `RankingScreen`. |
+| **GĐ 7** | Rà soát kiến trúc & Lập kế hoạch kiểm thử thật | QA Prep | **ĐÃ XONG** | Báo cáo rà soát, bộ test case hiện trường TC-01 → TC-15. |
+| **GĐ 8** | Nguồn End-to-End, Tìm kiếm đa nguồn & Ghép nguồn | Core Flow | **ĐÃ XONG** | Tìm kiếm đa nguồn, ghép `pending_match`, làm mới Khám Phá / Xếp Hạng end-to-end. |
+| **GĐ 9** | Đóng gói Android/Windows & SQLite v2 | Release Prep | **ĐÃ XONG** | Commit `android/` & `windows/`, quyền `INTERNET`, migration SQLite v2, lưu bền vững `ReaderSettings` & `scroll_offset`, `RELEASE_SIGNING.md`. |
+| **GĐ 10** | Hàng đợi thật, FGS/Wakelock, WorkManager & CF WebView | Runtime | **ĐÃ XONG** | `RealQueueExecutor`, Android FGS `dataSync` + Windows `wakelock_plus`, WorkManager + Local Notifications, `CloudflareVerifyScreen` (Android). |
+| **GĐ 11** | Pháp lý, Bảo mật, Keystore cố định & Field Test thật | Hardening | **ĐÃ XONG** | Xóa tên miền thật khỏi repo (`sources/example-index.json`), khóa HTTP cleartext ngoài loopback (`network_security_config.xml`), 4 Secrets keystore, PASS thật TC-06 (`gemini-3.5-flash`), TC-08b/09/10/11/15 trên Android thật. |
+| **GĐ 12** | Dọn "Vỏ rỗng", Font/Bìa thật & E2E Windows | **`v0.1.0-beta`** | **ĐÃ XONG** | 3 bộ font SIL OFL 1.1 nhúng thật (`Noto Serif`, `Literata`, `Noto Sans`), `BookCoverImage` có `Referer`, vá `BUG-FT-9`, nối `previousSummary` & `genreHint`, `integration_test/app_e2e_test.dart`, phát hành `v0.1.0-beta`. |
+| **GĐ 13** | Kiểm chứng trải nghiệm người dùng mới (Synthetic QA) | QA Gate | **ĐÃ XONG** | Kiểm thử mô phỏng luồng fresh-user & lỗi biên trên APK `v0.1.0-beta` thật, ghi nhận trung thực trong `docs/BETA_FEEDBACK.md` → Go sang GĐ 14. |
+| **GĐ 14** | Giảm Ma sát, Legado Import, SSE Streaming, Backup & Lật trang | **`v0.2.0`** | **ĐÃ XONG** | Onboarding 2 bước & lỗi thân thiện (`14.1`), `LegadoSourceImporter` (`14.2`), HTTP SSE streaming thật (`14.3`), Backup/Restore lọc key/cookie + mã hóa Cookie CF (`14.4`), Lật trang `TextPainter` + phím tắt Windows (`14.5`). CI `52935281291` PASS (`89/89` tests), smoke test cài đè Android thật OK → gắn tag **`v0.2.0`**. |
+| **GĐ 15** | Chạy nền Chuẩn, Batch API (-50%), WebView2 & Model Catalog | **`v0.3.0`** | **ĐANG LÀM** | Remote Model Catalog + kiểm tra bản mới (`15.1`), Batch API -50% + Aho-Corasick/Trie Glossary + thống kê token/chi phí (`15.2`), chạy nền `DownloadQueueWorker` độc lập UI + Android 15 `onTimeout` + `wifi_only`/`charging_only` thật (`15.3`), Windows WebView2 xác minh Cloudflare (`15.4`). |
+| **GĐ 16** | Hệ sinh thái OSS, Phân phối & Mở rộng (`v0.5` VietPhrase) | **`v0.4.0+`** | **KẾ HOẠCH** | `CONTRIBUTING.md`, Issue/PR templates, cấu hình Obtainium / IzzyOnDroid / F-Droid, VietPhrase offline (`v0.5`), FTS5 tìm toàn truyện, TTS / xuất EPUB. |
+
+---
+
+## 2. Chi tiết 2 giai đoạn hiện tại & kế tiếp
+
+### GĐ 14 (`v0.2.0`) — Đã hoàn tất & Gắn tag phát hành
+- **14.1 (`95f35fd`, `c29aa9a`):** Onboarding 2 bước trên `LibraryScreen`, chuẩn hóa lỗi nguồn/JSON/AI bằng tiếng Việt (`AiErrorFormatter`), template Release Notes tự động trong `.github/workflows/ci.yml`.
+- **14.2 (`d1fd442`):** `LegadoSourceImporter` chuyển đổi nguồn Legado 3.0 HTML/CSS tĩnh sang `SourceRule v1`, tự lọc & báo cáo nguồn chứa JS/XPath động.
+- **14.3 (`da721e6`):** Streaming dịch AI thật qua HTTP SSE (`OpenAiCompatibleEngine.translateWithStream`), ẩn khối `<<<META` khi hiển thị trực tiếp trên `ReaderScreen`.
+- **14.4 (`ed9b665`):** `BackupService` + `BackupRestoreScreen` (`/settings/backup`) xuất/nhập JSON an toàn (lọc tuyệt đối API Key & `Cookie`/`Authorization`) + `SecureSourceCookieStore` chuyển Cookie Cloudflare từ SQLite sang `flutter_secure_storage`.
+- **14.5 (`9b1b2e5`):** `ReaderPaginator` chia trang chuẩn `TextPainter` (khớp cỡ chữ, `textScaler`, chạm 3 vùng trái/giữa/phải, lưu tiến độ trang) + phím tắt đọc Windows (`←`/`→`, `Space`, `PageUp`/`PageDown`, `Esc`).
+- **Xác minh:** CI run `52935281291` xanh 100% (`No issues found`, `89/89` unit/widget tests, Windows EXE + E2E PASS, Android APK ký release PASS) + cài đè smoke test thật trên `YPQS6PI7JBCY4LHE`.
+
+---
+
+### GĐ 15 (`v0.3.0`) — Đang triển khai
+
+| Task | Trọng tâm | Tiêu chí xong (Exit Criteria) |
+|---|---|---|
+| **15.1 — Remote Model Catalog & Kiểm tra cập nhật** | Nạp danh mục preset model AI từ JSON công khai có cache cục bộ + fallback preset mặc định (`gemini-3.5-flash`, `deepseek-flash`...); thêm nút kiểm tra phiên bản mới qua GitHub Releases API trong `SettingsScreen`. | Cập nhật danh sách model mà không cần build lại APK; có unit test parse catalog & so sánh semver. |
+| **15.2 — Batch API (-50%), Trie Glossary & Thống kê Token/Chi phí** | Thêm adapter Batch API cho Gemini/OpenAI khi treo máy ≥ 10 chương (giảm ~50% chi phí token); tối ưu `filterRelevantGlossary` bằng cấu trúc Trie/Aho-Corasick cho truyện >3.000 chương; thêm màn thống kê token & chi phí ước tính theo ngày/truyện. | Unit test Batch request/poll/parse + benchmark Trie trên ≥ 2.000 thuật ngữ + UI thống kê chi phí hiển thị chính xác từ SQLite `translations`. |
+| **15.3 — Chạy nền Chuẩn (Android 15 + `wifi_only`/`charging_only`)** | Tách thực thi hàng đợi an toàn với vòng đời Android 15 (`onTimeout` gọi `stopSelf()` sạch, tránh `RemoteServiceException`), nối thật kiểm tra điều kiện mạng `wifi_only` & sạc pin `charging_only` từ `queue_sessions` trước mỗi bước, và cho phép Worker nền (`WorkManager` / `FlutterForegroundTask` task handler) tiếp tục/resume bền vững kể cả khi đóng UI. | Unit test chặn/chờ đúng khi vi phạm `wifi_only`/`charging_only`, test `onTimeout` checkpoint không mất trạng thái, CI Android + Windows xanh 100%. |
+| **15.4 — Desktop Parity (Windows WebView2 Cloudflare)** | Tích hợp luồng xác minh Cloudflare trên Windows bằng WebView2 (`webview_windows` hoặc bridge tương thích GPL-3.0, fallback mượt nếu máy thiếu WebView2 Runtime) để lấy `cf_clearance` trực tiếp vào `SecureSourceCookieStore` thay vì copy tay từ DevTools. | Build `Build Windows EXE` + `integration_test/` xanh trên CI; Android không bị ảnh hưởng. |
+
+---
+
+### GĐ 16 (`v0.4.0+` / `v0.5.0`) — Kế hoạch dài hạn
+- **16.1 Phân phối OSS & Cộng đồng:** `CONTRIBUTING.md`, Issue/PR templates, cấu hình Obtainium & đánh giá IzzyOnDroid/F-Droid (GPL-3.0 reproducible build).
+- **16.2 Mở rộng theo nhu cầu thực tế:** `VietPhraseEngine` offline (`v0.5`) cắm thẳng vào `TranslationEngine` (0 API Key), FTS5 tìm kiếm toàn truyện, TTS & xuất EPUB.
+
+---
+
+## 3. Tài liệu liên quan
+- Đặc tả kỹ thuật: [docs/SPEC.md](SPEC.md)
+- Báo cáo kiểm thử thiết bị thật: [docs/FIELD_TEST_REPORT.md](FIELD_TEST_REPORT.md)
+- Báo cáo Synthetic Beta QA (`v0.1.0-beta`): [docs/BETA_FEEDBACK.md](BETA_FEEDBACK.md)
+- Chuẩn cấu trúc nguồn `SourceRule v1`: [docs/SOURCE_RULE_SCHEMA.md](SOURCE_RULE_SCHEMA.md)
+- Hướng dẫn ký bản phát hành Android: [docs/RELEASE_SIGNING.md](RELEASE_SIGNING.md)

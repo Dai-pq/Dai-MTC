@@ -1,6 +1,6 @@
 # FIELD TEST REPORT — OpenNovelAI (Dai-MTC)
 
-> Ngày cập nhật: 2026-12-31 · CI Release Build ký cố định mới nhất: run `52829211061` (`6e09e16` — Analyze & Tests ✓, Android APK `arm64-v8a` `23.1 MB` ký release ✓, Windows EXE ✓)
+> Ngày cập nhật: 2026-12-31 · CI Release Build ký cố định mới nhất: run `52935281291` (`9b1b2e5` — GĐ 14 `v0.2.0`: Analyze & `89/89` Tests ✓, Windows EXE + E2E ✓, Android APK `arm64-v8a` `23.63 MB` ký release ✓)
 
 ## 1. Kết quả kiểm chứng theo kịch bản (`docs/REVIEW_AND_NEXT_PLAN.md` Mục 5)
 
@@ -33,4 +33,9 @@
 6. **BUG-FT-6 (P0 Gemini AI):** Google Gemini OpenAI-compatible trả lỗi dạng mảng JSON `[{"error": ...}]` làm Dio văng `DioException(unknown)` che mất mã lỗi/thông điệp thật → **Đã vá trong `fe114ef`** (`_dio.post<dynamic>`, parse cả List/Map, lọc khoảng trắng API key, redact secret, thêm nút `Kiểm tra kết nối` + unit test).
 7. **BUG-FT-7 (P1 UX):** `BookDetailScreen` chưa reload `lastReadChapterIdx` sau khi quay về từ Reader → **Đã vá trong `fe114ef`**.
 8. **BUG-FT-8 (P0 Dữ liệu):** Mở lại truyện từ `Khám Phá` / `Tìm Kiếm` gọi `upsertBook` mặc định làm reset `in_history`, `in_bookmark`, `notify_enabled`, `last_read_chapter_idx`, `total_chapters` → **Đã vá trong `cf4f49f`** (`upsertBookPreservingState` + unit test).
-9. **BUG-FT-9 (P1 UX — phát hiện ở TC-11):** Khi mất mạng giữa hàng đợi, các chương lỗi chuyển sang `Lỗi: N` (`failed`), nhưng thẻ phiên trên `DownloadQueueScreen` chưa có nút **"Thử lại chương lỗi"** sau khi các mục `Chờ` đã chạy xong → **Ghi vào backlog sửa ở GĐ 12.2**.
+9. **BUG-FT-9 (P1 UX — phát hiện ở TC-11):** Khi mất mạng giữa hàng đợi, các chương lỗi chuyển sang `Lỗi: N` (`failed`), nhưng thẻ phiên trên `DownloadQueueScreen` chưa có nút **"Thử lại chương lỗi"** sau khi các mục `Chờ` đã chạy xong → **Đã vá ở GĐ 12 (`DownloadQueueScreen`: nút `Thử lại lỗi` / `Tiếp tục` 1 chạm)**.
+
+## 3. Smoke test cài đè GĐ 14 (`v0.2.0` — 2026-12-31)
+- **Bản build kiểm chứng:** `OpenNovelAI-android-arm64-v8a.apk` (`24,779,017 bytes`, `SHA256_MATCH=True`, `apkSigningVersion=2`) từ CI run `52935281291` (`9b1b2e5`).
+- **Cài đè bảo toàn dữ liệu (`adb install -r` trên `YPQS6PI7JBCY4LHE`):** `Success` (`firstInstallTime=2026-12-31 14:36:08` giữ nguyên, `lastUpdateTime=2026-12-31 16:15:54`) — toàn bộ DB, nguồn và Gemini API Key (`gemini-3.5-flash`) giữ nguyên không mất.
+- **Kết quả người dùng xác nhận:** Duyệt smoke test GĐ 14 (SSE streaming, Lật trang `TextPainter`, Backup/Restore, Legado import) và cho phép gắn tag **`v0.2.0`** phát hành trên GitHub Releases + chuyển sang **GĐ 15 (`v0.3.0`)**.
