@@ -115,7 +115,22 @@ class EpubExporter {
     );
     final dir = await _resolveExportDir(outputDir);
     final outFile = File(p.join(dir.path, result.suggestedFileName));
-    await outFile.writeAsBytes(result.bytes, flush: true);
+    final tmpFile =
+        File('${outFile.path}.tmp_${DateTime.now().microsecondsSinceEpoch}');
+    try {
+      await tmpFile.writeAsBytes(result.bytes, flush: true);
+      // Dart thay thế tệp đích khi rename; một số hệ thống Windows cần xóa trước.
+      try {
+        await tmpFile.rename(outFile.path);
+      } on FileSystemException {
+        if (!await outFile.exists()) rethrow;
+        await outFile.delete();
+        await tmpFile.rename(outFile.path);
+      }
+    } catch (_) {
+      if (await tmpFile.exists()) await tmpFile.delete();
+      rethrow;
+    }
     return EpubExportResult(
       bytes: result.bytes,
       chapterCount: result.chapterCount,

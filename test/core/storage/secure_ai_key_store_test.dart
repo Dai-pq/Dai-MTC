@@ -1,8 +1,46 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:open_novel_ai/core/ai/translation_engine.dart';
 import 'package:open_novel_ai/core/storage/secure_ai_key_store.dart';
 
+class _BrokenKeystore extends InMemorySecretStore {
+  bool failReads = true;
+
+  @override
+  Future<String?> read(String key) async {
+    if (failReads) throw PlatformException(code: 'BadPaddingException');
+    return super.read(key);
+  }
+}
+
 void main() {
+  test('recovers from a keystore read error and allows saving a new key',
+      () async {
+    final secrets = _BrokenKeystore();
+    final store = SecureAiKeyStore(secrets);
+
+    final config = await store.loadActiveConfig();
+    final preset = AiProviderPreset.onboardingPresets.first;
+    expect(config.providerKind, AiProviderKind.gemini);
+    expect(config.model, preset.defaultModel);
+    expect(config.baseUrl, preset.defaultBaseUrl);
+    expect(config.apiKey, isEmpty);
+    expect(config.hasApiKey, isFalse);
+
+    await store.saveConfig(
+      providerKind: AiProviderKind.gemini,
+      apiKey: 'replacement-test-key',
+      model: preset.defaultModel,
+      baseUrl: preset.defaultBaseUrl,
+    );
+    secrets.failReads = false;
+
+    final saved = await store.loadActiveConfig();
+    expect(saved.providerKind, AiProviderKind.gemini);
+    expect(saved.apiKey, 'replacement-test-key');
+    expect(saved.hasApiKey, isTrue);
+  });
+
   test('SecureAiKeyStore defaults to Gemini #1 and persists DeepSeek #2 safely',
       () async {
     final store = SecureAiKeyStore(InMemorySecretStore());

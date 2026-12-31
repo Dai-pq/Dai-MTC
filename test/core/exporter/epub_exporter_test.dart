@@ -233,6 +233,28 @@ void main() {
       expect(exported.savedFilePath, isNotNull);
       expect(File(exported.savedFilePath!).existsSync(), isTrue);
 
+      // Xuất lại cùng đường dẫn phải ghi đè an toàn cả trên Windows.
+      await File(exported.savedFilePath!).writeAsString('old incomplete file');
+      final overwritten = await EpubExporter.exportBookToFile(
+        repo: repo,
+        bookId: 'bk_exp',
+        outputDir: tempDir,
+      );
+      expect(overwritten.savedFilePath, exported.savedFilePath);
+      final entries = _readEpubTextEntries(
+        await File(overwritten.savedFilePath!).readAsBytes(),
+      );
+      expect(entries['mimetype'], 'application/epub+zip');
+      expect(entries['OEBPS/content.opf'], contains('Kiếm Đồ Thử Nghiệm'));
+      expect(entries['OEBPS/ch_0001.xhtml'], contains('kiếm ý sắc bén'));
+      expect(entries['OEBPS/ch_0002.xhtml'], contains('Hắc Tùng Lâm'));
+      final remainingFiles = await tempDir.list().toList();
+      expect(remainingFiles, hasLength(1));
+      expect(
+        remainingFiles.where((entry) => entry.path.contains('.tmp_')),
+        isEmpty,
+      );
+
       // Bản gốc trong SQLite KHÔNG bị sửa khi xuất EPUB
       final content1 = await repo.getChapterContent('ch_exp_1');
       expect(content1?.rawText, '原文第一段。');

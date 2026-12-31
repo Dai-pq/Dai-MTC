@@ -67,17 +67,26 @@ class SecureAiKeyStore {
   static String _kModel(AiProviderKind kind) => 'open_novel_ai.model.${kind.name}';
   static String _kBaseUrl(AiProviderKind kind) => 'open_novel_ai.base_url.${kind.name}';
 
+  Future<String?> _safeRead(String key) async {
+    try {
+      return await _store.read(key);
+    } catch (_) {
+      // Keystore có thể không giải mã được sau backup/restore hoặc cài lại.
+      return null;
+    }
+  }
+
   Future<SavedAiConfig> loadActiveConfig() async {
-    final savedKindName = await _store.read(_kActiveProvider);
+    final savedKindName = await _safeRead(_kActiveProvider);
     final preset = AiProviderPreset.onboardingPresets.firstWhere(
       (p) => p.kind.name == savedKindName,
       orElse: () => AiProviderPreset.onboardingPresets.first, // Gemini mặc định #1
     );
 
-    final apiKey = (await _store.read(_kApiKey(preset.kind))) ?? '';
-    final model = (await _store.read(_kModel(preset.kind))) ?? preset.defaultModel;
+    final apiKey = (await _safeRead(_kApiKey(preset.kind))) ?? '';
+    final model = (await _safeRead(_kModel(preset.kind))) ?? preset.defaultModel;
     final baseUrl =
-        (await _store.read(_kBaseUrl(preset.kind))) ?? preset.defaultBaseUrl;
+        (await _safeRead(_kBaseUrl(preset.kind))) ?? preset.defaultBaseUrl;
 
     return SavedAiConfig(
       providerKind: preset.kind,
