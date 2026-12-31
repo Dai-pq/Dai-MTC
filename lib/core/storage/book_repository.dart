@@ -472,11 +472,53 @@ class BookRepository {
     String bookId,
     List<ChapterRecord> chapters,
   ) async {
-    final batch = db.batch();
-    for (final ch in chapters) {
-      batch.insert(
+    await db.transaction((txn) async {
+      final books = await txn.query(
+        'books',
+        columns: ['id'],
+        where: 'id = ?',
+        whereArgs: [bookId],
+        limit: 1,
+      );
+      if (books.isEmpty) return;
+
+      final existing = await txn.query(
         'chapters',
-        {
+        columns: ['id', 'url', 'idx', 'title', 'published_at'],
+        where: 'book_id = ?',
+        whereArgs: [bookId],
+      );
+      final existingByUrl = {
+        for (final row in existing) row['url']! as String: row,
+      };
+      final existingIds = existing.map((row) => row['id']! as String).toSet();
+
+      for (final ch in chapters) {
+        final stored = existingByUrl[ch.url];
+        if (stored != null) {
+          if (stored['idx'] != ch.idx ||
+              stored['title'] != ch.title ||
+              (ch.publishedAt != null &&
+                  stored['published_at'] != ch.publishedAt)) {
+            final values = <String, Object?>{
+              'idx': ch.idx,
+              'title': ch.title,
+              if (ch.publishedAt != null) 'published_at': ch.publishedAt,
+            };
+            // Preserve the stored ID and content to avoid cascading deletes.
+            await txn.update(
+              'chapters',
+              values,
+              where: 'book_id = ? AND url = ?',
+              whereArgs: [bookId, ch.url],
+            );
+            existingByUrl[ch.url] = {...stored, ...values};
+          }
+          continue;
+        }
+
+        if (existingIds.contains(ch.id)) continue;
+        final values = <String, Object?>{
           'id': ch.id,
           'book_id': bookId,
           'idx': ch.idx,
@@ -485,22 +527,31 @@ class BookRepository {
           'published_at': ch.publishedAt,
           'raw_hash': ch.rawHash,
           'content_status': ch.contentStatus,
-        },
-        conflictAlgorithm: ConflictAlgorithm.ignore,
+        };
+        await txn.insert(
+          'chapters',
+          values,
+          conflictAlgorithm: ConflictAlgorithm.ignore,
+        );
+        // IDs can belong to another book. Ignored inserts keep last_insert_rowid.
+        final changes = await txn.rawQuery('SELECT changes() AS cnt');
+        if (changes.single['cnt'] == 0) continue;
+        existingByUrl[ch.url] = values;
+        existingIds.add(ch.id);
+      }
+
+      final countRows = await txn.rawQuery(
+        'SELECT COUNT(*) AS cnt FROM chapters WHERE book_id = ?',
+        [bookId],
       );
-    }
-    await batch.commit(noResult: true);
-    final countRows = await db.rawQuery(
-      'SELECT COUNT(*) AS cnt FROM chapters WHERE book_id = ?',
-      [bookId],
-    );
-    final totalCount = (countRows.first['cnt'] as int?) ?? chapters.length;
-    await db.update(
-      'books',
-      {'total_chapters': totalCount},
-      where: 'id = ?',
-      whereArgs: [bookId],
-    );
+      final totalCount = (countRows.first['cnt'] as int?) ?? 0;
+      await txn.update(
+        'books',
+        {'total_chapters': totalCount},
+        where: 'id = ?',
+        whereArgs: [bookId],
+      );
+    });
   }
 
   Future<void> saveChapterRaw({

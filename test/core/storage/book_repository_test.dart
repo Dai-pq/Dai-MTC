@@ -75,6 +75,286 @@ void main() {
     expect((await appDb.db.query('render_cache')).single['rendered_text'], 'X');
   });
 
+  group('NET-03 chapter metadata upsert', () {
+    const chapter1 = ChapterRecord(
+      id: 'chapter1',
+      bookId: 'book1',
+      idx: 1,
+      title: 'Ch 1',
+      url: 'u1',
+    );
+    const chapter2 = ChapterRecord(
+      id: 'chapter2',
+      bookId: 'book1',
+      idx: 2,
+      title: 'Ch 2',
+      url: 'u2',
+    );
+
+    setUp(() async {
+      await repo.upsertBook(
+        const BookRecord(
+          id: 'book1',
+          bookIdentityKey: 'sample',
+          title: 'Sample',
+        ),
+      );
+    });
+
+    test('inserts and reorders chapters without losing translated content',
+        () async {
+      await repo.upsertChapters('book1', const [chapter1, chapter2]);
+      await repo.saveChapterRaw(
+        chapterId: 'chapter1',
+        rawText: 'Sample original.',
+        rawHash: 'original_hash',
+      );
+      const result = TranslationResult(
+        translatedTitle: 'Translated sample',
+        paragraphs: ['Sample translation.'],
+        newTerms: [],
+        summary: 'Sample summary.',
+        model: 'test',
+        tokensIn: 10,
+        tokensOut: 20,
+      );
+      await repo.saveTranslation(
+        bookId: 'book1',
+        chapterId: 'chapter1',
+        result: result,
+      );
+      await appDb.db.insert('download_queue', {
+        'id': 'queue1',
+        'chapter_id': 'chapter1',
+        'updated_at': 123,
+      });
+      final raw = await appDb.db.query('chapter_raw');
+      final translations = await appDb.db.query('translations');
+      final queue = await appDb.db.query('download_queue');
+
+      await repo.upsertChapters('book1', const [
+        ChapterRecord(
+          id: 'chapter0',
+          bookId: 'book1',
+          idx: 1,
+          title: 'Ch 0',
+          url: 'u0',
+        ),
+        ChapterRecord(
+          id: 'incoming_chapter1',
+          bookId: 'book1',
+          idx: 2,
+          title: 'Ch 1 (sửa)',
+          url: 'u1',
+          rawHash: 'incoming_hash',
+        ),
+        ChapterRecord(
+          id: 'chapter2',
+          bookId: 'book1',
+          idx: 3,
+          title: 'Ch 2',
+          url: 'u2',
+        ),
+      ]);
+
+      final chapters = await repo.listChapters('book1');
+      expect(chapters, hasLength(3));
+      expect(chapters.map((ch) => ch.idx), [1, 2, 3]);
+      expect(chapters.map((ch) => ch.url), ['u0', 'u1', 'u2']);
+      expect(chapters[1].id, 'chapter1');
+      expect(chapters[1].title, 'Ch 1 (sửa)');
+      expect(chapters[1].rawHash, 'original_hash');
+      expect(chapters[1].contentStatus, 'translated');
+      expect(await appDb.db.query('chapter_raw'), raw);
+      expect(await appDb.db.query('translations'), translations);
+      expect(await appDb.db.query('download_queue'), queue);
+      final content = (await repo.getChapterContent('chapter1'))!;
+      expect(content.rawText, 'Sample original.');
+      expect(content.translatedTitle, result.translatedTitle);
+      expect(content.translatedParagraphs, result.paragraphs);
+      expect((await repo.getBook('book1'))!.totalChapters, 3);
+    });
+
+    test('ignores late chapters for a missing or deleted book', () async {
+      await expectLater(
+        repo.upsertChapters('missing_book', const [chapter1]),
+        completes,
+      );
+      await repo.upsertChapters('book1', const [chapter1]);
+      await appDb.db.delete('books');
+
+      await expectLater(
+        repo.upsertChapters('book1', const [chapter1, chapter2]),
+        completes,
+      );
+
+      expect(await appDb.db.query('chapters'), isEmpty);
+      expect(await appDb.db.query('books'), isEmpty);
+    });
+
+    test('updates publication dates and skips unchanged or absent metadata',
+        () async {
+      await repo.upsertChapters('book1', const [chapter1]);
+      const datedChapter = ChapterRecord(
+        id: 'incoming_chapter1',
+        bookId: 'book1',
+        idx: 1,
+        title: 'Ch 1',
+        url: 'u1',
+        publishedAt: '2026-12-30',
+      );
+      await repo.upsertChapters('book1', const [datedChapter]);
+      expect(
+        (await repo.listChapters('book1')).single.publishedAt,
+        '2026-12-30',
+      );
+      const revisedChapter = ChapterRecord(
+        id: 'incoming_chapter1',
+        bookId: 'book1',
+        idx: 1,
+        title: 'Ch 1',
+        url: 'u1',
+        publishedAt: '2026-12-31',
+      );
+      await repo.upsertChapters('book1', const [revisedChapter]);
+      final stored = await appDb.db.query('chapters');
+      expect(stored.single['published_at'], '2026-12-31');
+      await appDb.db.execute('''
+        CREATE TRIGGER reject_chapter_updates BEFORE UPDATE ON chapters
+        BEGIN
+          SELECT RAISE(ABORT, 'Unexpected chapter update');
+        END;
+      ''');
+
+      await repo.upsertChapters(
+        'book1',
+        const [revisedChapter, revisedChapter],
+      );
+      await repo.upsertChapters('book1', const [chapter1]);
+      await repo.upsertChapters('book1', const []);
+
+      expect(await appDb.db.query('chapters'), stored);
+      expect((await repo.getBook('book1'))!.totalChapters, 1);
+    });
+
+    test('deduplicates input URLs and tracks their latest metadata', () async {
+      const revisedChapter = ChapterRecord(
+        id: 'duplicate_chapter1',
+        bookId: 'book1',
+        idx: 3,
+        title: 'Revised Ch 1',
+        url: 'u1',
+      );
+      await repo.upsertChapters(
+        'book1',
+        const [chapter1, revisedChapter, chapter1, chapter2],
+      );
+
+      final chapters = await repo.listChapters('book1');
+      expect(chapters.map((ch) => ch.id), ['chapter1', 'chapter2']);
+      expect(chapters.map((ch) => ch.idx), [1, 2]);
+      expect(chapters.first.title, 'Ch 1');
+      expect((await repo.getBook('book1'))!.totalChapters, 2);
+    });
+
+    test('ignores ID collisions without caching unsuccessful inserts',
+        () async {
+      await repo.upsertBook(
+        const BookRecord(id: 'book2', bookIdentityKey: 'other', title: 'Other'),
+      );
+      await repo.upsertChapters('book2', const [
+        ChapterRecord(
+          id: 'other_chapter',
+          bookId: 'book2',
+          idx: 1,
+          title: 'Other chapter',
+          url: 'other_url',
+        ),
+      ]);
+      final otherChapters = await appDb.db.query(
+        'chapters',
+        where: 'book_id = ?',
+        whereArgs: ['book2'],
+      );
+      await repo.upsertChapters('book1', const [chapter1]);
+      await repo.upsertChapters('book1', const [
+        ChapterRecord(
+          id: 'chapter1',
+          bookId: 'book1',
+          idx: 2,
+          title: 'Colliding chapter',
+          url: 'collision_url',
+        ),
+        chapter2,
+        ChapterRecord(
+          id: 'chapter2',
+          bookId: 'book1',
+          idx: 3,
+          title: 'Colliding input chapter',
+          url: 'batch_collision_url',
+        ),
+        ChapterRecord(
+          id: 'other_chapter',
+          bookId: 'book1',
+          idx: 3,
+          title: 'Colliding other book chapter',
+          url: 'u3',
+        ),
+        ChapterRecord(
+          id: 'chapter3',
+          bookId: 'book1',
+          idx: 3,
+          title: 'Ch 3',
+          url: 'u3',
+        ),
+      ]);
+
+      final chapters = await repo.listChapters('book1');
+      expect(chapters.map((ch) => ch.id), ['chapter1', 'chapter2', 'chapter3']);
+      expect(chapters.map((ch) => ch.url), ['u1', 'u2', 'u3']);
+      expect((await repo.getBook('book1'))!.totalChapters, 3);
+      expect(
+        await appDb.db.query(
+          'chapters',
+          where: 'book_id = ?',
+          whereArgs: ['book2'],
+        ),
+        otherChapters,
+      );
+      expect((await repo.getBook('book2'))!.totalChapters, 1);
+    });
+
+    test('rolls back chapter changes when updating the book count fails',
+        () async {
+      await repo.upsertChapters('book1', const [chapter1]);
+      final books = await appDb.db.query('books');
+      final chapters = await appDb.db.query('chapters');
+      await appDb.db.execute('''
+        CREATE TRIGGER reject_book_count BEFORE UPDATE OF total_chapters ON books
+        BEGIN
+          SELECT RAISE(ABORT, 'Simulated book count failure');
+        END;
+      ''');
+
+      await expectLater(
+        repo.upsertChapters('book1', const [
+          ChapterRecord(
+            id: 'incoming_chapter1',
+            bookId: 'book1',
+            idx: 3,
+            title: 'Revised Ch 1',
+            url: 'u1',
+          ),
+          chapter2,
+        ]),
+        throwsA(isA<Exception>()),
+      );
+
+      expect(await appDb.db.query('chapters'), chapters);
+      expect(await appDb.db.query('books'), books);
+    });
+  });
+
   group('NET-02 raw content refresh status', () {
     const result = TranslationResult(
       translatedTitle: 'Translated sample',
