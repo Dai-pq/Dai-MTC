@@ -1,5 +1,15 @@
 # OpenNovelAI (`Dai-MTC`)
 
+[![CI & Release Build](https://github.com/Dai-pq/Dai-MTC/actions/workflows/ci.yml/badge.svg)](https://github.com/Dai-pq/Dai-MTC/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Dai-pq/Dai-MTC?style=flat-square&color=blue)](https://github.com/Dai-pq/Dai-MTC/releases)
+[![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-green?style=flat-square)](LICENSE)
+![Flutter](https://img.shields.io/badge/Flutter-02569B?style=flat-square&logo=flutter&logoColor=white)
+![Dart](https://img.shields.io/badge/Dart-0175C2?style=flat-square&logo=dart&logoColor=white)
+![SQLite](https://img.shields.io/badge/SQLite-003B57?style=flat-square&logo=sqlite&logoColor=white)
+![Platforms](https://img.shields.io/badge/Platform-Android%20%7C%20Windows-informational?style=flat-square)
+
+> **Overview:** Local-first open-source AI web novel reader & translator for Android and Windows — featuring BYOK LLM providers (Gemini, DeepSeek, OpenRouter, Ollama), a 3-stage Glossary translation pipeline, non-destructive Unicode find/replace on Isolates, and 403/403 automated tests.
+
 Ứng dụng đọc truyện chữ và dịch thuật AI mã nguồn mở, hoạt động **Local-First** trên **Android** và **Windows** (Flutter + SQLite `sqflite`/`sqflite_common_ffi`, giấy phép **GNU GPL-3.0**).
 
 > **Đối tượng mục tiêu (`v0.1.0-beta`):** Độc giả truyện chữ Trung/Việt muốn đọc đa nền tảng (Android & Windows) và tự chủ dịch bằng API Key riêng (BYOK) có từ điển thuật ngữ (**Glossary**) và tóm tắt mạch truyện liên chương.
