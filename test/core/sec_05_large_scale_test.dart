@@ -7,6 +7,7 @@ import 'package:open_novel_ai/core/replacer/text_replacer.dart';
 import 'package:open_novel_ai/core/storage/app_database.dart';
 import 'package:open_novel_ai/core/storage/book_repository.dart';
 import 'package:open_novel_ai/core/translator/vietphrase_dictionary_store.dart';
+import 'package:open_novel_ai/core/translator/vietphrase_engine.dart';
 
 void main() {
   test('searchChaptersInBook handles 300+ chapters accurately for ASCII, CJK, and Vietnamese case-folding',
@@ -164,7 +165,15 @@ void main() {
     final stats = await store.loadStats();
     expect(stats.vietPhraseCount, 2);
     final dict = await store.loadDictionary();
-    expect(dict.vietPhrase['灵剑'], 'linh kiếm');
+    expect(dict.vietPhraseCount, 2);
+    final translated = await VietPhraseEngine(dictionary: dict).translate(
+      const TranslationRequest(
+        rawTitle: '灵剑',
+        paragraphs: ['灵剑修仙'],
+        sourceLang: 'zh',
+      ),
+    );
+    expect(translated.paragraphs.single.toLowerCase(), contains('linh kiếm'));
 
     final oversizedFile = File('${tmpDir.path}/oversized_vp.txt')
       ..writeAsStringSync('a=b\n' * 60);
