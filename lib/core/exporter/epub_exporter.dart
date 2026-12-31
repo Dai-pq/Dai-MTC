@@ -93,7 +93,7 @@ class EpubExporter {
       chapters: epubChapters,
     );
 
-    final safeName = _sanitizeFileName(book.title);
+    final safeName = sanitizeFileName(book.title);
     return EpubExportResult(
       bytes: bytes,
       chapterCount: epubChapters.length,
@@ -289,17 +289,27 @@ $spineBuf  </spine>
     return dir;
   }
 
-  static String _sanitizeFileName(String raw) {
-    final cleaned = raw
+  /// Tên tệp tương thích Windows, kể cả tên thiết bị có phần mở rộng.
+  static String sanitizeFileName(String raw) {
+    var cleaned = raw
         .trim()
-        .replaceAll(RegExp(r'[\\/:*?"<>|]+'), '_')
-        .replaceAll(RegExp(r'\s+'), '_');
+        .replaceAll(RegExp(r'[\\/:*?"<>|\x00-\x1F]+'), '_')
+        .replaceAll(RegExp(r'\s+'), '_')
+        .replaceAll(RegExp(r'^[._\s]+|[._\s]+$'), '');
+    if (cleaned.length > 64) cleaned = cleaned.substring(0, 64);
+    cleaned = cleaned.replaceAll(RegExp(r'[._\s]+$'), '');
     if (cleaned.isEmpty) return 'opennovelai_book';
-    return cleaned.length > 64 ? cleaned.substring(0, 64) : cleaned;
+    final base = cleaned.split('.').first.toUpperCase();
+    if (RegExp(r'^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$').hasMatch(base)) {
+      cleaned = 'book_$cleaned';
+    }
+    if (cleaned.length > 64) cleaned = cleaned.substring(0, 64);
+    return cleaned.replaceAll(RegExp(r'[._\s]+$'), '');
   }
 
   static String _xmlEscape(String input) {
     return input
+        .replaceAll(RegExp(r'[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]'), '')
         .replaceAll('&', '&amp;')
         .replaceAll('<', '&lt;')
         .replaceAll('>', '&gt;')
