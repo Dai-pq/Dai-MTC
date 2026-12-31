@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -11,6 +12,196 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 void main() {
   setUpAll(() {
     sqfliteFfiInit();
+  });
+
+  test('Restoring sources preserves local books, cache and repo links', () async {
+    final appDb = await AppDatabase.openInMemory();
+    addTearDown(appDb.close);
+    final db = appDb.db;
+    await db.insert('source_repos', {
+      'id': 'repo_1',
+      'url': 'https://example.invalid/index.json',
+      'name': 'Local repo',
+    });
+    for (final sourceId in ['s1', 's2']) {
+      await db.insert('sources', {
+        'id': sourceId,
+        'repo_id': 'repo_1',
+        'name': 'Local source',
+        'base_url': 'https://example.invalid',
+        'rule_json': '{}',
+      });
+    }
+    await BookRepository(db).upsertBook(
+      const BookRecord(
+        id: 'local_only_book',
+        sourceId: 's1',
+        bookIdentityKey: 'local|book',
+        title: 'Local book',
+      ),
+    );
+    await db.insert('explore_cache', {
+      'source_id': 's1',
+      'section': 'latest',
+      'payload_json': '[{"title":"Cached book"}]',
+      'expires_at': 12345,
+    });
+    final cachedBefore = await db.query('explore_cache');
+
+    final report = await BackupService.importBackup(db, jsonEncode({
+      'backup_version': 1,
+      'source_repos': [
+        {
+          'id': 'repo_1',
+          'url': 'https://example.invalid/index.json',
+          'name': 'Restored repo',
+        },
+      ],
+      'sources': [
+        {
+          'id': 's1',
+          'repo_id': 'repo_1',
+          'name': 'Restored source',
+          'base_url': 'https://example.invalid',
+        },
+      ],
+    }));
+
+    expect(report.sourcesRestored, 1);
+    expect(report.booksRestored, 0);
+    expect((await db.query('books')).single['source_id'], 's1');
+    expect(await db.query('explore_cache'), cachedBefore);
+    final sources = await db.query('sources', orderBy: 'id');
+    expect(sources.map((row) => row['repo_id']), everyElement('repo_1'));
+    expect(sources.first['name'], 'Restored source');
+    expect((await db.query('source_repos')).single['name'], 'Restored repo');
+    expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
+  });
+
+  for (final backupUrl in [
+    'https://example.invalid/book/1',
+    'https://EXAMPLE.invalid:443/book/1/#reader',
+  ]) {
+    test('Restore maps device book IDs and children for $backupUrl', () async {
+      final appDb = await AppDatabase.openInMemory();
+      addTearDown(appDb.close);
+      final db = appDb.db;
+      final repo = BookRepository(db);
+      await db.insert('sources', {
+        'id': 's1',
+        'name': 'Source',
+        'base_url': 'https://example.invalid',
+        'rule_json': '{}',
+      });
+      await repo.upsertBook(
+        const BookRecord(
+          id: 'bk_device_a',
+          sourceId: 's1',
+          url: 'https://example.invalid/book/1',
+          bookIdentityKey: 'same|book',
+          title: 'Local title',
+        ),
+      );
+      await repo.upsertChapters('bk_device_a', const [
+        ChapterRecord(
+          id: 'local_chapter',
+          bookId: 'bk_device_a',
+          idx: 1,
+          title: 'Local chapter',
+          url: 'https://example.invalid/book/1/chapter/1',
+        ),
+      ]);
+
+      final report = await BackupService.importBackup(db, jsonEncode({
+        'backup_version': 1,
+        'books': [
+          {
+            'id': 'bk_device_b',
+            'source_id': 's1',
+            'url': backupUrl,
+            'title': 'Restored title',
+          },
+        ],
+        'reading_progress': [
+          {'book_id': 'bk_device_b', 'scroll_percent': 0.75},
+        ],
+        'glossary_terms': [
+          {'id': 'g_b', 'book_id': 'bk_device_b', 'src': '山', 'vi': 'núi'},
+        ],
+        'replace_rules': [
+          {
+            'id': 'r_b',
+            'book_id': 'bk_device_b',
+            'pattern': 'chữ lỗi',
+            'replacement': 'chữ đúng',
+          },
+        ],
+      }));
+
+      expect(report.booksRestored, 1);
+      expect(report.progressRestored, 1);
+      expect(report.glossaryRestored, 1);
+      expect(report.replaceRulesRestored, 1);
+      final books = await db.query('books');
+      expect(books, hasLength(1));
+      expect(books.single['id'], 'bk_device_a');
+      expect(books.single['title'], 'Restored title');
+      expect((await db.query('chapters')).single['id'], 'local_chapter');
+      for (final table in ['reading_progress', 'glossary_terms', 'replace_rules']) {
+        expect((await db.query(table)).single['book_id'], 'bk_device_a');
+      }
+      expect((await repo.getReadingProgress('bk_device_a'))?.scrollPercent, 0.75);
+      expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
+    });
+  }
+
+  test('Restore maps repo URLs and clears missing repo/source references', () async {
+    final appDb = await AppDatabase.openInMemory();
+    addTearDown(appDb.close);
+    final db = appDb.db;
+    await db.insert('source_repos', {
+      'id': 'repo_device_a',
+      'url': 'https://example.invalid/index.json',
+      'name': 'Local repo',
+    });
+
+    final report = await BackupService.importBackup(db, jsonEncode({
+      'backup_version': 1,
+      'source_repos': [
+        {
+          'id': 'repo_device_b',
+          'url': 'https://example.invalid/index.json',
+          'name': 'Restored repo',
+        },
+      ],
+      'sources': [
+        {
+          'id': 's1',
+          'repo_id': 'repo_device_b',
+          'name': 'Mapped source',
+          'base_url': 'https://example.invalid',
+        },
+        {
+          'id': 's2',
+          'repo_id': 'missing_repo',
+          'name': 'Source without repo',
+          'base_url': 'https://example.invalid',
+        },
+      ],
+      'books': [
+        {'id': 'b1', 'source_id': 'missing_source', 'title': 'Book without source'},
+      ],
+    }));
+
+    expect(report.sourcesRestored, 2);
+    expect(report.booksRestored, 1);
+    expect((await db.query('source_repos')).single['id'], 'repo_device_a');
+    expect((await db.query('source_repos')).single['name'], 'Restored repo');
+    final sources = await db.query('sources', orderBy: 'id');
+    expect(sources.first['repo_id'], 'repo_device_a');
+    expect(sources.last['repo_id'], isNull);
+    expect((await db.query('books')).single['source_id'], isNull);
+    expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
   });
 
   test('BackupService exports full data stripping Cookie/Authorization and restores cleanly into fresh DB',

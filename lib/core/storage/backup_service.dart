@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import 'stable_id.dart';
+
 class BackupExportSummary {
   const BackupExportSummary({
     required this.jsonText,
@@ -155,19 +157,47 @@ class BackupService {
     var settingsRestored = 0;
 
     await db.transaction((txn) async {
+      final repoIdMap = <String, String>{};
       for (final r in repos) {
         if (r['id'] == null || r['url'] == null || r['name'] == null) continue;
-        await txn.insert(
+        final id = r['id'].toString();
+        final url = r['url'].toString();
+        final values = <String, Object?>{
+          'url': url,
+          'name': r['name'].toString(),
+          'trusted': (r['trusted'] as num?)?.toInt() ?? 0,
+          'last_sync_at': (r['last_sync_at'] as num?)?.toInt(),
+        };
+        final updated = await txn.update(
           'source_repos',
-          {
-            'id': r['id'].toString(),
-            'url': r['url'].toString(),
-            'name': r['name'].toString(),
-            'trusted': (r['trusted'] as num?)?.toInt() ?? 0,
-            'last_sync_at': (r['last_sync_at'] as num?)?.toInt(),
-          },
-          conflictAlgorithm: ConflictAlgorithm.replace,
+          values,
+          where: 'id = ?',
+          whereArgs: [id],
         );
+        if (updated > 0) {
+          repoIdMap[id] = id;
+          continue;
+        }
+        final existing = await txn.query(
+          'source_repos',
+          columns: ['id'],
+          where: 'url = ?',
+          whereArgs: [url],
+          limit: 1,
+        );
+        if (existing.isNotEmpty) {
+          final resolvedId = existing.first['id'] as String;
+          await txn.update(
+            'source_repos',
+            values,
+            where: 'url = ?',
+            whereArgs: [url],
+          );
+          repoIdMap[id] = resolvedId;
+        } else {
+          await txn.insert('source_repos', {'id': id, ...values});
+          repoIdMap[id] = id;
+        }
       }
 
       for (final s in sources) {
@@ -177,41 +207,113 @@ class BackupService {
         final safeHeaders = sanitizeHeadersJson(
           (s['headers_json'] as String?) ?? '{}',
         );
-        await txn.insert(
+        final rawRepoId = s['repo_id']?.toString();
+        final mappedRepoId = repoIdMap[rawRepoId] ?? rawRepoId;
+        final existingRepo = mappedRepoId == null
+            ? const <Map<String, Object?>>[]
+            : await txn.query(
+                'source_repos',
+                columns: ['id'],
+                where: 'id = ?',
+                whereArgs: [mappedRepoId],
+                limit: 1,
+              );
+        final values = <String, Object?>{
+          'id': s['id'].toString(),
+          'repo_id': existingRepo.isEmpty ? null : mappedRepoId,
+          'name': s['name'].toString(),
+          'base_url': s['base_url'].toString(),
+          'mirror_urls_json': (s['mirror_urls_json'] as String?) ?? '[]',
+          'lang': (s['lang'] as String?) ?? 'vi',
+          'type': (s['type'] as String?) ?? 'rule',
+          'charset': (s['charset'] as String?) ?? 'auto',
+          'headers_json': safeHeaders,
+          'requires_webview_cookie':
+              (s['requires_webview_cookie'] as num?)?.toInt() ?? 0,
+          'timeout_ms': (s['timeout_ms'] as num?)?.toInt() ?? 15000,
+          'rule_json': (s['rule_json'] as String?) ?? '{}',
+          'version': (s['version'] as num?)?.toInt() ?? 1,
+          'enabled': (s['enabled'] as num?)?.toInt() ?? 1,
+          'health_status': (s['health_status'] as String?) ?? 'unknown',
+        };
+        final updated = await txn.update(
           'sources',
-          {
-            'id': s['id'].toString(),
-            'repo_id': s['repo_id']?.toString(),
-            'name': s['name'].toString(),
-            'base_url': s['base_url'].toString(),
-            'mirror_urls_json': (s['mirror_urls_json'] as String?) ?? '[]',
-            'lang': (s['lang'] as String?) ?? 'vi',
-            'type': (s['type'] as String?) ?? 'rule',
-            'charset': (s['charset'] as String?) ?? 'auto',
-            'headers_json': safeHeaders,
-            'requires_webview_cookie':
-                (s['requires_webview_cookie'] as num?)?.toInt() ?? 0,
-            'timeout_ms': (s['timeout_ms'] as num?)?.toInt() ?? 15000,
-            'rule_json': (s['rule_json'] as String?) ?? '{}',
-            'version': (s['version'] as num?)?.toInt() ?? 1,
-            'enabled': (s['enabled'] as num?)?.toInt() ?? 1,
-            'health_status': (s['health_status'] as String?) ?? 'unknown',
-          },
-          conflictAlgorithm: ConflictAlgorithm.replace,
+          values,
+          where: 'id = ?',
+          whereArgs: [values['id']],
         );
+        if (updated == 0) {
+          await txn.insert('sources', values);
+        }
         sourcesRestored++;
       }
 
+      final bookIdMap = <String, String>{};
       for (final b in books) {
         final id = b['id']?.toString();
         final title = b['title']?.toString();
         if (id == null || id.isEmpty || title == null || title.isEmpty) {
           continue;
         }
+        final rawSourceId = b['source_id']?.toString();
+        final existingSource = rawSourceId == null
+            ? const <Map<String, Object?>>[]
+            : await txn.query(
+                'sources',
+                columns: ['id'],
+                where: 'id = ?',
+                whereArgs: [rawSourceId],
+                limit: 1,
+              );
+        final sourceId = existingSource.isEmpty ? null : rawSourceId;
+        final url = b['url']?.toString();
+        final existingById = await txn.query(
+          'books',
+          columns: ['id'],
+          where: 'id = ?',
+          whereArgs: [id],
+          limit: 1,
+        );
+        String? existingId = existingById.isEmpty
+            ? null
+            : existingById.first['id'] as String;
+        if (existingId == null &&
+            sourceId != null &&
+            sourceId.isNotEmpty &&
+            url != null &&
+            url.trim().isNotEmpty) {
+          final exactMatch = await txn.query(
+            'books',
+            columns: ['id'],
+            where: 'source_id = ? AND url = ?',
+            whereArgs: [sourceId, url],
+            limit: 1,
+          );
+          if (exactMatch.isNotEmpty) {
+            existingId = exactMatch.first['id'] as String;
+          } else {
+            final normalizedUrl = normalizeUrlForId(url);
+            final candidates = await txn.query(
+              'books',
+              columns: ['id', 'url'],
+              where: 'source_id = ?',
+              whereArgs: [sourceId],
+            );
+            for (final candidate in candidates) {
+              final candidateUrl = candidate['url'] as String?;
+              if (candidateUrl != null &&
+                  normalizeUrlForId(candidateUrl) == normalizedUrl) {
+                existingId = candidate['id'] as String;
+                break;
+              }
+            }
+          }
+        }
+        final resolvedId = existingId ?? id;
         final values = <String, Object?>{
-          'id': id,
-          'source_id': b['source_id']?.toString(),
-          'url': b['url']?.toString(),
+          'id': resolvedId,
+          'source_id': sourceId,
+          'url': url,
           'book_identity_key':
               (b['book_identity_key'] as String?) ?? title.toLowerCase(),
           'match_status': (b['match_status'] as String?) ?? 'matched',
@@ -236,24 +338,23 @@ class BackupService {
           'last_check_at': (b['last_check_at'] as num?)?.toInt(),
         };
         // UPDATE trước rồi mới INSERT để không kích hoạt ON DELETE CASCADE trên chapters.
-        final updated = await txn.update(
-          'books',
-          values,
-          where: 'id = ?',
-          whereArgs: [id],
-        );
-        if (updated == 0) {
-          await txn.insert(
+        if (existingId != null) {
+          await txn.update(
             'books',
             values,
-            conflictAlgorithm: ConflictAlgorithm.ignore,
+            where: 'id = ?',
+            whereArgs: [existingId],
           );
+        } else {
+          await txn.insert('books', values);
         }
+        bookIdMap[id] = resolvedId;
         booksRestored++;
       }
 
       for (final p in progress) {
-        final bookId = p['book_id']?.toString();
+        final rawBookId = p['book_id']?.toString();
+        final bookId = bookIdMap[rawBookId] ?? rawBookId;
         if (bookId == null || bookId.isEmpty) continue;
         await txn.insert(
           'reading_progress',
@@ -279,7 +380,8 @@ class BackupService {
           'glossary_terms',
           {
             'id': id,
-            'book_id': g['book_id']?.toString(),
+            'book_id': bookIdMap[g['book_id']?.toString()] ??
+                g['book_id']?.toString(),
             'src': src,
             'vi': vi,
             'type': (g['type'] as String?) ?? 'term',
@@ -300,7 +402,8 @@ class BackupService {
           {
             'id': id,
             'scope': (rr['scope'] as String?) ?? 'book',
-            'book_id': rr['book_id']?.toString(),
+            'book_id': bookIdMap[rr['book_id']?.toString()] ??
+                rr['book_id']?.toString(),
             'pattern': pattern,
             'replacement': (rr['replacement'] as String?) ?? '',
             'is_regex': (rr['is_regex'] as num?)?.toInt() ?? 0,
