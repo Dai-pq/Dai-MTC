@@ -387,36 +387,44 @@ class SourceService {
       throw const SourceServiceException('Truyện chưa có URL nguồn để tải mục lục.');
     }
 
+    var bookWasPersisted = await bookRepo.getBook(book.id) != null;
     Future<void> persistSnapshot(
       FetchedBookDetail detail,
       List<ParsedTocItem> chaptersToUpsert,
     ) async {
+      final storedBook = await bookRepo.getBook(book.id);
+      // Keep legacy callers that pass a new book, but never restore a deleted one.
+      if (storedBook == null && bookWasPersisted) return;
+      final latestBook = storedBook ?? book;
       final updatedBook = BookRecord(
         id: book.id,
-        sourceId: book.sourceId ?? source.id,
+        sourceId: latestBook.sourceId ?? source.id,
         url: url,
-        bookIdentityKey: book.bookIdentityKey,
+        bookIdentityKey: latestBook.bookIdentityKey,
         matchStatus: 'matched',
-        title: detail.title.isNotEmpty ? detail.title : book.title,
-        author: detail.author.isNotEmpty ? detail.author : book.author,
-        coverUrl: detail.coverUrl ?? book.coverUrl,
-        intro: detail.intro.isNotEmpty ? detail.intro : book.intro,
-        genre: detail.genre.isNotEmpty ? detail.genre : book.genre,
+        title: detail.title.isNotEmpty ? detail.title : latestBook.title,
+        author: detail.author.isNotEmpty ? detail.author : latestBook.author,
+        coverUrl: detail.coverUrl ?? latestBook.coverUrl,
+        intro: detail.intro.isNotEmpty ? detail.intro : latestBook.intro,
+        genre: detail.genre.isNotEmpty ? detail.genre : latestBook.genre,
         status: detail.status,
-        rating: book.rating,
-        totalChapters: detail.chapters.length,
+        rating: latestBook.rating,
+        totalChapters: latestBook.totalChapters > detail.chapters.length
+            ? latestBook.totalChapters
+            : detail.chapters.length,
         latestChapterTitle: detail.chapters.isNotEmpty
             ? detail.chapters.last.title
-            : book.latestChapterTitle,
-        inHistory: book.inHistory,
-        inBookmark: book.inBookmark,
-        notifyEnabled: book.notifyEnabled,
-        lastReadChapterIdx: book.lastReadChapterIdx,
-        lastReadAt: book.lastReadAt,
-        bookmarkedAt: book.bookmarkedAt,
+            : latestBook.latestChapterTitle,
+        inHistory: latestBook.inHistory,
+        inBookmark: latestBook.inBookmark,
+        notifyEnabled: latestBook.notifyEnabled,
+        lastReadChapterIdx: latestBook.lastReadChapterIdx,
+        lastReadAt: latestBook.lastReadAt,
+        bookmarkedAt: latestBook.bookmarkedAt,
         lastCheckAt: DateTime.now().millisecondsSinceEpoch,
       );
       await bookRepo.upsertBook(updatedBook);
+      bookWasPersisted = true;
 
       if (chaptersToUpsert.isNotEmpty) {
         final chapterRecords = chaptersToUpsert

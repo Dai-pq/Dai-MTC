@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -38,11 +40,31 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
   String? _syncError;
   bool _reverseToc = false;
   bool _autoSyncedOnce = false;
+  bool _reloadInFlight = false;
+  bool _reloadQueued = false;
 
   @override
   void initState() {
     super.initState();
-    _load();
+    unawaited(_scheduleReload());
+  }
+
+  Future<void> _scheduleReload() async {
+    if (!mounted) return;
+    if (_reloadInFlight) {
+      _reloadQueued = true;
+      return;
+    }
+    _reloadInFlight = true;
+    try {
+      do {
+        _reloadQueued = false;
+        await _load();
+      } while (mounted && _reloadQueued);
+    } finally {
+      _reloadInFlight = false;
+      _reloadQueued = false;
+    }
   }
 
   Future<void> _load() async {
@@ -198,12 +220,12 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
         source: source,
         book: book,
         onProgress: (_) {
-          if (mounted) _load();
+          if (mounted) unawaited(_scheduleReload());
         },
       );
       ref.invalidate(historyBooksProvider);
       ref.invalidate(bookmarkedBooksProvider);
-      await _load();
+      await _scheduleReload();
       if (showFeedback && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -257,7 +279,7 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
         .read(bookRepositoryProvider)
         .toggleBookmark(book.id, !book.inBookmark);
     ref.invalidate(bookmarkedBooksProvider);
-    await _load();
+    await _scheduleReload();
   }
 
   Future<void> _toggleNotify() async {
@@ -265,7 +287,7 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
     if (book == null) return;
     final next = !book.notifyEnabled;
     await ref.read(bookRepositoryProvider).toggleNotify(book.id, next);
-    await _load();
+    await _scheduleReload();
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -315,7 +337,7 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
       target = _chapters.first;
     }
     await context.push('/reader/${widget.bookId}/${target.id}');
-    if (mounted) await _load();
+    if (mounted) await _scheduleReload();
   }
 
   Future<void> _promptAndEnqueueTranslate() async {
@@ -774,7 +796,7 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
                                 onTap: () async {
                                   await context
                                       .push('/reader/${book.id}/${ch.id}');
-                                  if (mounted) await _load();
+                                  if (mounted) await _scheduleReload();
                                 },
                               );
                             },
