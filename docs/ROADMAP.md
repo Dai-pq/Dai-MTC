@@ -24,8 +24,11 @@
 | **GĐ 12** | Dọn "Vỏ rỗng", Font/Bìa thật & E2E Windows | **`v0.1.0-beta`** | **ĐÃ XONG** | 3 bộ font SIL OFL 1.1 nhúng thật (`Noto Serif`, `Literata`, `Noto Sans`), `BookCoverImage` có `Referer`, vá `BUG-FT-9`, nối `previousSummary` & `genreHint`, `integration_test/app_e2e_test.dart`, phát hành `v0.1.0-beta`. |
 | **GĐ 13** | Kiểm chứng trải nghiệm người dùng mới (Synthetic QA) | QA Gate | **ĐÃ XONG** | Kiểm thử mô phỏng luồng fresh-user & lỗi biên trên APK `v0.1.0-beta` thật, ghi nhận trung thực trong `docs/BETA_FEEDBACK.md` → Go sang GĐ 14. |
 | **GĐ 14** | Giảm Ma sát, Legado Import, SSE Streaming, Backup & Lật trang | **`v0.2.0`** | **ĐÃ XONG** | Onboarding 2 bước & lỗi thân thiện (`14.1`), `LegadoSourceImporter` (`14.2`), HTTP SSE streaming thật (`14.3`), Backup/Restore lọc key/cookie + mã hóa Cookie CF (`14.4`), Lật trang `TextPainter` + phím tắt Windows (`14.5`). CI `52935281291` PASS (`89/89` tests), smoke test cài đè Android thật OK → gắn tag **`v0.2.0`**. |
-| **GĐ 15** | Chạy nền Chuẩn, Batch API (-50%), WebView2 & Model Catalog | **`v0.3.0`** | **CI XANH 100% (CHỜ SMOKE TEST / TAG)** | Remote Model Catalog + kiểm tra bản mới (`15.1`), Batch API -50% + Aho-Corasick Glossary + thống kê token/chi phí (`15.2`), chạy nền WorkManager độc lập UI + Android 15 `onTimeout` + `wifi_only`/`charging_only` thật (`15.3`), Windows WebView2 xác minh Cloudflare (`15.4`). CI `52941235435` PASS (`99/99` tests, Windows EXE + WebView2 + E2E, Android APK ký release). |
-| **GĐ 16** | Hệ sinh thái OSS, Phân phối & Mở rộng (`v0.5` VietPhrase) | **`v0.4.0+`** | **KẾ HOẠCH** | `CONTRIBUTING.md`, Issue/PR templates, cấu hình Obtainium / IzzyOnDroid / F-Droid, VietPhrase offline (`v0.5`), FTS5 tìm toàn truyện, TTS / xuất EPUB. |
+| **GĐ 15** | Chạy nền Chuẩn, Batch API (-50%), WebView2 & Model Catalog | **Gộp vào Chặng A (`0.2.1`)** | **CI XANH — GỘP CHẶNG A** | Remote Model Catalog + kiểm tra bản mới (`15.1`), Batch API -50% + Aho-Corasick Glossary + thống kê token/chi phí (`15.2`), chạy nền WorkManager độc lập UI + Android 15 `onTimeout` + `wifi_only`/`charging_only` thật (`15.3`), Windows WebView2 (`15.4`). CI `52941235435` PASS (`99/99` tests); **không gắn tag `v0.3.0` riêng**, gộp vào APK `0.2.1` cùng Chặng A. |
+| **Chặng A** | **Chất lượng dịch (Hán-Việt/Hàn), Sửa giá Catalog & Kiểm tra `finish_reason`** | **`APK 0.2.1`** | **ĐANG LÀM (BƯỚC 1.0)** | **Ưu tiên số 1:** Chạy bộ thử chấm mù Bước 1.0 (~35 req Free Tier) → chốt System Prompt mới (tách Trung/Hàn, 3 mức Hán-Việt, khóa đại từ), kiểm tra thiếu đoạn `[1]..[n]` & `finish_reason`, sửa sai lệch giá trong `assets/model-catalog.json` (kèm `gemini-3.5-flash-lite` & giá `01/01/2027`). Không đổi schema DB. |
+| **Chặng B** | **Khám phá, Văn án (PiaoTia + Dịch nhanh) & Giãn dòng Reader** | **`APK 0.2.2`** | **KẾ TIẾP** | Sửa `_queryText` (`@index` + giữ `<br>`), sửa selector văn án PiaoTia, thêm nút "Dịch giới thiệu" theo yêu cầu (in-memory cache, 0 đổi DB), tự tải Khám phá dạng lưới bìa 3 cột, thêm thanh kéo giãn dòng `lineHeight` trong `ReaderScreen`. |
+| **Chặng C** | **Khóa đại từ nhẹ (0 đổi DB) & Dịch lại 1 đoạn ngay trong Reader** | **`APK 0.3.0`** | **KẾ TIẾP** | Truyền 2 đoạn dịch cuối qua ranh giới chunk, mã hóa giới tính/đại từ trong cột `type` sẵn có của Glossary (`char_m`/`char_f`/`char_n`), bổ sung thao tác "Dịch lại đoạn này" (±1 đoạn ngữ cảnh) ngay trên màn đọc. |
+| **GĐ 16** | Hệ sinh thái OSS, Phân phối & Mở rộng (`v0.5` VietPhrase) | **`v0.4.0+`** | **TẠM DỪNG** | Tạm hoãn theo quyết định sản phẩm ngày `2026-12-31` để tập trung 100% vào trải nghiệm đọc, khám phá và chất lượng dịch (Chặng A → C). Sẽ mở lại sau khi người đọc xác nhận bản `0.3.0` đọc mượt. |
 
 ---
 
@@ -41,18 +44,28 @@
 
 ---
 
-### GĐ 15 (`v0.3.0`) — Đang triển khai
+### GĐ 15 — Đã xong code (`15.1 → 15.4`, gộp vào `APK 0.2.1` của Chặng A)
 
 | Task | Trọng tâm | Tiêu chí xong (Exit Criteria) |
 |---|---|---|
-| **15.1 — Remote Model Catalog & Kiểm tra cập nhật** | Nạp danh mục preset model AI từ JSON công khai có cache cục bộ + fallback preset mặc định (`gemini-3.5-flash`, `deepseek-flash`...); thêm nút kiểm tra phiên bản mới qua GitHub Releases API trong `SettingsScreen`. | Cập nhật danh sách model mà không cần build lại APK; có unit test parse catalog & so sánh semver. |
+| **15.1 — Remote Model Catalog & Kiểm tra cập nhật** | Nạp danh mục preset model AI từ JSON công khai có cache cục bộ + fallback preset mặc định (`gemini-3.5-flash-lite`, `gemini-3.8-flash`, `deepseek-flash`...); thêm nút kiểm tra phiên bản mới qua GitHub Releases API trong `SettingsScreen`. | Cập nhật danh sách model mà không cần build lại APK; có unit test parse catalog & so sánh semver. |
 | **15.2 — Batch API (-50%), Trie Glossary & Thống kê Token/Chi phí** | Thêm adapter Batch API cho Gemini/OpenAI khi treo máy ≥ 10 chương (giảm ~50% chi phí token); tối ưu `filterRelevantGlossary` bằng cấu trúc Trie/Aho-Corasick cho truyện >3.000 chương; thêm màn thống kê token & chi phí ước tính theo ngày/truyện. | Unit test Batch request/poll/parse + benchmark Trie trên ≥ 2.000 thuật ngữ + UI thống kê chi phí hiển thị chính xác từ SQLite `translations`. |
 | **15.3 — Chạy nền Chuẩn (Android 15 + `wifi_only`/`charging_only`)** | Tách thực thi hàng đợi an toàn với vòng đời Android 15 (`onTimeout` gọi `stopSelf()` sạch, tránh `RemoteServiceException`), nối thật kiểm tra điều kiện mạng `wifi_only` & sạc pin `charging_only` từ `queue_sessions` trước mỗi bước, và cho phép Worker nền (`WorkManager` / `FlutterForegroundTask` task handler) tiếp tục/resume bền vững kể cả khi đóng UI. | Unit test chặn/chờ đúng khi vi phạm `wifi_only`/`charging_only`, test `onTimeout` checkpoint không mất trạng thái, CI Android + Windows xanh 100%. |
 | **15.4 — Desktop Parity (Windows WebView2 Cloudflare)** | Tích hợp luồng xác minh Cloudflare trên Windows bằng WebView2 (`webview_windows` hoặc bridge tương thích GPL-3.0, fallback mượt nếu máy thiếu WebView2 Runtime) để lấy `cf_clearance` trực tiếp vào `SecureSourceCookieStore` thay vì copy tay từ DevTools. | Build `Build Windows EXE` + `integration_test/` xanh trên CI; Android không bị ảnh hưởng. |
 
 ---
 
-### GĐ 16 (`v0.4.0+` / `v0.5.0`) — Kế hoạch dài hạn
+### Chặng A → B → C (Ưu tiên hiện tại — Tập trung trải nghiệm người đọc, 0 đổi schema DB)
+
+| Chặng | Bản APK mục tiêu | Hạng mục chính | Tiêu chí đạt (Exit Criteria) |
+|---|---|---|---|
+| **Chặng A** | **`APK 0.2.1`** *(gộp GĐ 15)* | **Bước 1.0** chấm mù Prompt → áp System Prompt mới (tách Trung/Hàn, 3 mức Hán-Việt, khóa đại từ), kiểm tra thiếu đoạn `[1]..[n]` & `finish_reason`, sửa giá & bổ sung `gemini-3.5-flash-lite` trong `assets/model-catalog.json`. | Chấm mù xác nhận Prompt mới thắng rõ về Hán-Việt & giới tính; unit test thiếu đoạn/`finish_reason` PASS; CI xanh; cài đè test thật trên Android. |
+| **Chặng B** | **`APK 0.2.2`** | Vá `_queryText` (`@index` + giữ `<br>`), sửa selector văn án PiaoTia, nút **"Dịch giới thiệu"** theo yêu cầu (cache RAM), Khám phá tự tải lưới 3 cột bìa, thêm thanh kéo `lineHeight` trong `ReaderScreen`. | PiaoTia hiện đủ văn án & bấm dịch 1 chạm ra tiếng Việt; Khám phá mở là thấy lưới 3 cột; kéo giãn dòng đổi ngay trong Reader. |
+| **Chặng C** | **`APK 0.3.0`** | Truyền 2 đoạn dịch cuối qua ranh giới chunk, mã hóa giới tính/đại từ trong cột `type` sẵn có của Glossary (`char_m`/`char_f`/`char_n`), nút **"Dịch lại đoạn này"** (±1 đoạn ngữ cảnh) trong `ReaderScreen`. | Giảm lỗi đảo giới tính qua ranh giới chunk mà không nâng DB v3; bấm dịch lại 1 đoạn lỗi cập nhật tức thì không ảnh hưởng đoạn khác. |
+
+---
+
+### GĐ 16 (`v0.4.0+` / `v0.5.0`) — TẠM DỪNG (Mở lại sau Chặng C)
 - **16.1 Phân phối OSS & Cộng đồng:** `CONTRIBUTING.md`, Issue/PR templates, cấu hình Obtainium & đánh giá IzzyOnDroid/F-Droid (GPL-3.0 reproducible build).
 - **16.2 Mở rộng theo nhu cầu thực tế:** `VietPhraseEngine` offline (`v0.5`) cắm thẳng vào `TranslationEngine` (0 API Key), FTS5 tìm kiếm toàn truyện, TTS & xuất EPUB.
 

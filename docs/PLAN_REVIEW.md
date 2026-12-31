@@ -112,3 +112,55 @@ Dữ liệu đo thật từ Novel Fever và probe nguồn thực tế làm lộ 
 2. **Nhà cung cấp AI mặc định ở Onboarding:** Bạn muốn gợi ý mặc định **Gemini** (có gói miễn phí, hỗ trợ Batch -50% + Implicit Cache) hay **DeepSeek** (rẻ, dịch tiếng Trung rất tốt, tự cache)?
 3. **Chế độ miễn phí không cần API Key (VietPhrase offline):** Có cần đưa vào ngay bản **v0.3** cùng lúc với dịch AI không, hay để sang **v0.5** để tập trung làm mượt dịch AI trước?
 4. **Chuyển dữ liệu từ Novel Fever:** Kệ sách của bạn trong Novel Fever có khoảng bao nhiêu bộ? Bạn có muốn làm tính năng **nhập nhanh danh sách tên truyện + chương đang đọc** ngay trong MVP-1 (GĐ 2) không?
+
+---
+
+## 7. Phụ lục kiểm chứng giá API chính thức & Caching (`2026-12-31`)
+
+> **Ngày tra cứu trực tiếp:** `2026-12-31` — đọc thẳng từ tài liệu chính thức (không qua nguồn trung gian):
+> - Gemini Pricing: https://ai.google.dev/gemini-api/docs/pricing
+> - Gemini Deprecations: https://ai.google.dev/gemini-api/docs/deprecations
+> - Gemini Context Caching: https://ai.google.dev/gemini-api/docs/caching
+> - Gemini Rate Limits: https://ai.google.dev/gemini-api/docs/rate-limits
+> - DeepSeek Models & Pricing: https://api-docs.deepseek.com/quick_start/pricing
+
+### 7.1. Bảng giá chính thức Gemini Developer API (`[Đã xác minh]` 2026-12-31)
+
+| Model ID | Trạng thái & Gọi được cho người mới | Free Tier | Paid Standard (per 1M tok) | Paid Batch (per 1M tok) | Thay đổi từ `01/01/2027` |
+|---|---|---|---|---|---|
+| **`gemini-3.5-flash`** | **Đã ngừng (deprecated `19/05/2026`)**, tự động route sang `gemini-3.6-flash`. Không còn chọn trên AI Studio. | Route theo `3.6-flash` | Route theo `3.6-flash` | Route theo `3.6-flash` | Theo `3.6-flash` (`$1.50 / $7.50`). **Lưu ý breaking change:** `3.6-flash` âm thầm bỏ qua `temperature`/`top_p` trong dải hợp lệ! |
+| **`gemini-3.6-flash`** | Đang hoạt động (đời trước của Flash), người mới gọi được. | Miễn phí (Standard; Batch: Không) | `$0.75` in / `$3.75` out (đến `31/12/2026`) | `$0.375` in / `$1.875` out (đến `31/12/2026`) | **`$1.50` in / `$7.50` out** (Standard); **`$0.75` / `$3.75`** (Batch). |
+| **`gemini-3.8-flash`** | Đang hoạt động (Flash mới nhất), người mới gọi được. | Miễn phí (Standard; Batch: Không) | `$0.75` in / `$3.75` out (đến `31/12/2026`) | `$0.375` in / `$1.875` out (đến `31/12/2026`) | **`$1.50` in / `$7.50` out** (Standard); **`$0.75` / `$3.75`** (Batch). |
+| **`gemini-3.5-flash-lite`** | **Đang hoạt động** (Google khuyến nghị cho *translation* & high-volume; `2.5-flash` tự route về đây từ `01/12/2026`). Người mới gọi được. | **Miễn phí (cả Standard lẫn Batch!)** | **`$0.30` in / `$2.50` out** | **`$0.15` in / `$1.25` out** | Không đổi giá công bố ở `01/01/2027`. |
+| **`gemini-3.1-flash-lite`** | Deprecated `07/05/2026`, **ngừng hẳn `07/05/2027`** (nên dùng `3.5-flash-lite`). | Miễn phí (Standard & Batch) | `$0.25` in / `$1.50` out | `$0.125` in / `$0.75` out | Tắt dịch vụ `07/05/2027`. |
+| **`gemini-2.5-flash-lite`** | **Không deprecated**, vẫn tiếp tục phục vụ. Người mới gọi được. | Miễn phí (Standard) | **`$0.10` in / `$0.40` out** | Có (theo bảng Batch) | Không đổi giá công bố. |
+
+- **Lưu ý dữ liệu Free Tier (`[Đã xác minh]`):** Mọi model Gemini ở Free Tier đều có mục *Used to improve our products = Yes*; Paid Tier = *No*.
+- **Sai lệch đã phát hiện trong code (`assets/model-catalog.json:9-11,17-19`):** File catalog hiện ghi nhầm giá của `gemini-2.5-flash-lite` (`$0.10/$0.40`) cho `gemini-3.5-flash` (lệch thực tế **7,5× đến 18,75×** từ `01/01/2027`) và `$0.15/$0.60` cho `gemini-3.8-flash` — **sẽ sửa ở Chặng A (`APK 0.2.1`)**, đồng thời đề xuất thêm **`gemini-3.5-flash-lite`** làm lựa chọn dịch tiết kiệm hàng đầu.
+
+### 7.2. Bảng giá chính thức DeepSeek API (`[Đã xác minh]` 2026-12-31)
+
+| Model ID (Backend) | Cache Hit Input (1M) | Cache Miss Input (1M) | Output (1M) | Ghi chú quan trọng |
+|---|---|---|---|---|
+| **`deepseek-flash`** (`DeepSeek-V4.1-Flash-1214`) | Off-Peak **`$0.003`** / Peak `$0.006` | Off-Peak **`$0.15`** / Peak `$0.30` | Off-Peak **`$0.60`** / Peak `$1.20` | **Mặc định bật Thinking Mode!** Khi dịch truyện cần kiểm tra tắt thinking nếu không muốn đốt thêm thinking tokens. |
+| **`deepseek-v4-pro`** (`DeepSeek-V4-Pro-0813`) | Off-Peak **`$0.022`** / Peak `$0.044` | Off-Peak **`$0.66`** / Peak `$1.32` | Off-Peak **`$1.98`** / Peak `$3.96` | Hợp truyện dài cần giữ văn phong cao. |
+
+- **Khung giờ Off-Peak (-50%, `[Đã xác minh]`):** Giờ Peak là `01:00–04:00` và `06:00–10:00 UTC` thứ Hai–thứ Sáu (trừ ngày lễ TQ), tức **`08:00–11:00` và `13:00–17:00` giờ Việt Nam (UTC+7)**. Buổi tối, ban đêm và cuối tuần tại VN là **100% Off-Peak**.
+- **Sai lệch trong `assets/model-catalog.json:33-42`:** Đang ghi `$0.14 / $0.28` cho `deepseek-flash` (thực tế Off-Peak là `$0.15 / $0.60`, Peak `$0.30 / $1.20`) — sẽ sửa ở Chặng A.
+
+### 7.3. Điều kiện Implicit Context Caching & Tính lại chi phí Metadata (`[Đã xác minh]`)
+
+- **Gemini Implicit Caching (`https://ai.google.dev/gemini-api/docs/caching`):**
+  - Ngưỡng tối thiểu: **4.096 input tokens** trên Gemini 3 (`3.6-flash`, `3.8-flash`) & Gemini 4; **2.048 input tokens** trên Gemini 2.5. Giảm 90% (Gemini 3) / 95% (Gemini 4), không phí lưu trữ.
+  - **Hệ quả thực tế:** System Prompt dịch (~500–800 tokens) + 1 đoạn văn án (~200 tokens) **KHÔNG ĐẠT ngưỡng 4.096 tokens** → **0% Implicit Cache hit** trên Gemini cho các request ngắn/metadata và chương ngắn (< 4.096 input tokens). Không được quảng cáo giảm 90% tiền input cho dịch lẻ từng chương ngắn trên Gemini!
+  - DeepSeek hỗ trợ disk-based prefix caching tự động (khối nhỏ từ 64 tokens, giảm tới ~98% trên `deepseek-flash` khi Cache Hit).
+- **Tính lại chi phí dịch văn án theo yêu cầu (on-demand 1 bộ truyện ở Chặng B, không dùng cache):**
+  - Ước lượng 1 lần bấm nút "Dịch giới thiệu": ~250 input tokens + ~300 output tokens.
+  - Trên **`gemini-3.5-flash-lite` Free Tier:** **`$0.00`**.
+  - Trên **`gemini-3.5-flash-lite` Paid:** `250 × $0.30/1M + 300 × $2.50/1M` ≈ **`$0.00083` / bộ** (100 bộ ≈ `$0.083`, ~2.100 VNĐ).
+  - Trên **`gemini-3.8-flash` Paid (từ `01/01/2027`):** `250 × $1.50/1M + 300 × $7.50/1M` ≈ **`$0.00263` / bộ** (100 bộ ≈ `$0.263`, ~6.600 VNĐ).
+  - Trên **`deepseek-flash` Off-Peak:** `250 × $0.15/1M + 300 × $0.60/1M` ≈ **`$0.00022` / bộ** (100 bộ ≈ `$0.022`, ~550 VNĐ).
+  - **Dịch 1 chương trung bình (~3.000 input + ~4.700 output tokens, không cache):**
+    - `gemini-3.5-flash-lite` Paid Standard: `~$0.0127`/chương (`Batch: ~$0.0063`/chương; **100 chương Batch ≈ `$0.63`**).
+    - `gemini-3.8-flash` Paid Standard (từ `01/01/2027`): `~$0.0398`/chương (`Batch: ~$0.0199`/chương; **100 chương Batch ≈ `$1.99`**).
+    - `deepseek-flash` Off-Peak (tắt thinking): `~$0.0033`/chương (**100 chương ≈ `$0.33`**).

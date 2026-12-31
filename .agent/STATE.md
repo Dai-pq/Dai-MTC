@@ -11,11 +11,18 @@
   - `15.4`: Nhúng Microsoft Edge WebView2 (`webview_windows: ^0.4.0`, MIT) trong `CloudflareVerifyScreen` cho Windows, tự fallback mượt sang dán Cookie tay nếu thiếu WebView2 Runtime.
 
 ## [Đang làm]
-- **Release `v0.2.0` ĐÃ XUẤT BẢN (4/4 jobs PASS, run `52939084735`)** & **GĐ 15 (`v0.3.0`) CI ĐÃ XANH 100%** — Full build run `52941235435` (`3490d14`): `Analyze & Unit Tests` (`No issues found`, `99/99` tests PASS), `Build Windows EXE` (`webview_windows` + E2E PASS), `Build Android APK` (ký release cố định PASS). Chờ người dùng duyệt smoke test / gắn tag **`v0.3.0`** hoặc chuyển sang **GĐ 16**.
+- **Chuyển trọng tâm sang trải nghiệm người đọc (Chặng A → B → C, tạm dừng GĐ 16; gộp GĐ 15 vào `APK 0.2.1` của Chặng A, chưa đổi schema DB).**
+- **Bước 1.0 (Chặng A — Chấm mù Prompt trước khi sửa `lib/`):**
+  - Đã xác minh trực tiếp bảng giá chính thức Gemini (`ai.google.dev`) & DeepSeek (`api-docs.deepseek.com`) ngày `2026-12-31` và ghi phụ lục vào `docs/PLAN_REVIEW.md` (phát hiện `gemini-3.5-flash` deprecated tự route sang `3.6-flash` và bỏ qua `temperature`; `gemini-3.5-flash-lite` là model active chuyên dịch có Free Tier cả Standard & Batch).
+  - Đã thử đọc chỉ-đọc DB test trên `YPQS6PI7JBCY4LHE`: `adb shell run-as com.opennovelai.open_novel_ai` bị chặn `package not debuggable` (đúng hành vi bản release APK, không vượt quyền).
+  - Đã rút gọn bộ thử Bước 1.0 xuống 6 mẫu (`SELF_AUTHORED`, 100% tên tự đặt) và viết script chạy chấm mù không dependency tại thư mục `scratch/` (chờ người dùng chạy với `$env:GEMINI_API_KEY` và chấm mù).
 
 ## [Tiếp theo]
-- Chốt xanh 100% CI GĐ 15 → báo cáo người dùng kết quả GitHub Release **`v0.2.0`** & kiểm chứng GĐ 15 (tùy chọn smoke test / gắn tag **`v0.3.0`** trước khi bước sang **GĐ 16**).
+- Chờ người dùng chạy script Bước 1.0 cục bộ và gửi kết quả chấm mù → khóa bộ System Prompt & mức Hán-Việt mặc định.
+- **Chặng A (`APK 0.2.1`, gộp GĐ 15):** Triển khai System Prompt mới (Trung/Hàn + 3 mức Hán-Việt + khóa đại từ), kiểm tra thiếu đoạn `[1]..[n]` + `finish_reason`, sửa giá & preset trong `assets/model-catalog.json` → CI xanh → build APK `0.2.1` test thật.
+- **Chặng B (`APK 0.2.2`):** Sửa `_queryText` + văn án PiaoTia, nút dịch giới thiệu theo yêu cầu, Khám phá tự tải lưới 3 cột, thanh giãn dòng `lineHeight`.
+- **Chặng C (`APK 0.3.0`):** Khóa đại từ nhẹ không đổi DB + "Dịch lại đoạn này" trong `ReaderScreen`.
 
-## Backlog (P1/P2)
-- GĐ 15 (`v0.3.0`): Chạy nền `DownloadQueueWorker` độc lập UI Isolate / UIDT Job, Batch API (-50%), WebView2 Windows, Remote Model Catalog.
-- GĐ 16 (`v0.4.0+`): Kênh OSS (Obtainium/IzzyOnDroid), `CONTRIBUTING.md`, VietPhrase offline (`v0.5`).
+## Backlog (P1/P2 — Đã hoãn)
+- **GĐ 16 (TẠM DỪNG):** Kênh OSS (Obtainium/IzzyOnDroid), `CONTRIBUTING.md`, VietPhrase offline (`v0.5`).
+- DB v3 (`character_relations`, `reveal_chapter_idx`, WAL backup/restore thử nghiệm, dịch metadata hàng loạt): hoãn sau Chặng C.
