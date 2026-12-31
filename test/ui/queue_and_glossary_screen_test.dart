@@ -124,4 +124,50 @@ void main() {
     expect(find.text('Tạm dừng: 2'), findsOneWidget);
     expect(find.text('Tiếp tục'), findsOneWidget);
   });
+
+  testWidgets('DownloadQueueScreen displays "Thử lại lỗi" button for failed items (BUG-FT-9)',
+      (tester) async {
+    await tester.runAsync(() async {
+      await repo.upsertBook(
+        const BookRecord(
+          id: 'b_fail',
+          bookIdentityKey: 'fail|author',
+          title: 'Truyện Lỗi Mạng',
+        ),
+      );
+      await repo.upsertChapters('b_fail', const [
+        ChapterRecord(id: 'cf1', bookId: 'b_fail', idx: 1, title: 'C1', url: '/1'),
+      ]);
+      final worker = DownloadQueueWorker(
+        db: appDb.db,
+        executor: (_) async => throw StateError('network down'),
+      );
+      await worker.createSession(id: 'qs_fail_1', maxChapters: 10);
+      await worker.enqueueChapters(
+        sessionId: 'qs_fail_1',
+        chapterIds: const ['cf1'],
+      );
+      await appDb.db.update(
+        'download_queue',
+        {'status': 'failed', 'error': 'offline'},
+        where: 'session_id = ?',
+        whereArgs: ['qs_fail_1'],
+      );
+    });
+
+    final router = createAppRouter(initialLocation: '/queue');
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          appDatabaseProvider.overrideWithValue(appDb),
+          secretStoreProvider.overrideWithValue(InMemorySecretStore()),
+        ],
+        child: MaterialApp.router(routerConfig: router),
+      ),
+    );
+
+    await _waitFor(tester, find.text('Lỗi: 1'));
+    expect(find.text('Lỗi: 1'), findsOneWidget);
+    expect(find.text('Thử lại lỗi'), findsOneWidget);
+  });
 }

@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -112,11 +114,23 @@ void main() {
       'Ta gặp tên lỗi dịch trên đường tới thành cổ.',
     );
 
-    // Open Reader Settings sheet and toggle Lật trang mode
+    // Open Reader Settings sheet: Lật trang bị tạm ẩn ở v0.1.0-beta, chỉ hiển thị 3 font SIL OFL nhúng thật.
     await tester.tap(find.byTooltip('Cài đặt trình đọc'));
     await tester.pumpAndSettle();
-    expect(find.text('Lật trang'), findsOneWidget);
-    await tester.tap(find.text('Lật trang'));
-    await tester.pumpAndSettle();
+    expect(find.text('Lật trang'), findsNothing);
+    expect(find.text('Noto Serif'), findsOneWidget);
+    expect(find.text('Literata'), findsOneWidget);
+    expect(find.text('Noto Sans'), findsOneWidget);
+
+    for (final fontFile in const [
+      'assets/fonts/NotoSerif-Regular.ttf',
+      'assets/fonts/NotoSerif-Bold.ttf',
+      'assets/fonts/Literata-Regular.ttf',
+      'assets/fonts/Literata-Bold.ttf',
+      'assets/fonts/NotoSans-Regular.ttf',
+      'assets/fonts/NotoSans-Bold.ttf',
+    ]) {
+      expect(File(fontFile).existsSync(), isTrue, reason: 'Missing $fontFile');
+    }
   });
 }

@@ -83,7 +83,10 @@ jobs:
         with:
           channel: stable
           cache: true
+      - run: flutter config --enable-windows-desktop
       - run: flutter pub get
+      - name: Run Windows E2E integration test
+        run: flutter test -d windows integration_test/app_e2e_test.dart
       - name: Build Windows release binary
         run: flutter build windows --release
       - name: Package Windows ZIP & SHA256 checksum

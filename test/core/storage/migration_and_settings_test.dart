@@ -102,7 +102,8 @@ void main() {
       final n1 = ReaderSettingsNotifier(repo);
       n1.setFontSize(24.0);
       n1.setColorTheme(2);
-      n1.setFontFamily('Lora');
+      n1.setFontFamily('Literata');
+      n1.setFontFamily('UnbundledFontName');
       n1.setPagedMode(true);
       await Future<void>.delayed(const Duration(milliseconds: 50));
 
@@ -111,7 +112,7 @@ void main() {
 
       expect(n2.state.fontSize, 24.0);
       expect(n2.state.colorThemeId, 2);
-      expect(n2.state.fontFamily, 'Lora');
+      expect(n2.state.fontFamily, 'Literata');
       expect(n2.state.isPagedMode, isTrue);
     });
 

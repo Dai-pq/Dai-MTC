@@ -70,4 +70,26 @@ void main() {
     expect(result.tokensOut, 180);
     expect(result.summary, 'Tóm tắt chunk 3');
   });
+
+  test('postProcessParagraph fixes "tu 6" -> "tu vi" without mutating accented words or real numbers', () {
+    final pipeline = TranslationPipeline(engine: _FakeEngine());
+
+    expect(
+      pipeline.postProcessParagraph('Dưới đây là bản dịch: Hắn đột phá tu 6 cảnh giới.'),
+      'Hắn đột phá tu vi cảnh giới.',
+    );
+    expect(
+      pipeline.postProcessParagraph('Tu 6 tăng mạnh sau bế quan.'),
+      'Tu vi tăng mạnh sau bế quan.',
+    );
+    // Không được sửa nhầm từ có dấu hoặc số thật
+    expect(
+      pipeline.postProcessParagraph('Hắn bị giam tù 6 năm trong ngục.'),
+      'Hắn bị giam tù 6 năm trong ngục.',
+    );
+    expect(
+      pipeline.postProcessParagraph('Chiếc tủ 6 ngăn đặt góc phòng.'),
+      'Chiếc tủ 6 ngăn đặt góc phòng.',
+    );
+  });
 }

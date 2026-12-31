@@ -43,6 +43,8 @@ class _QueueHttpAdapter implements HttpClientAdapter {
 }
 
 class _FakeEngine implements TranslationEngine {
+  final List<TranslationRequest> requests = [];
+
   @override
   String get engineId => 'mock-ai';
 
@@ -51,11 +53,12 @@ class _FakeEngine implements TranslationEngine {
 
   @override
   Future<TranslationResult> translate(TranslationRequest request) async {
-    return const TranslationResult(
-      translatedTitle: 'Chương 1 Dịch',
-      paragraphs: ['Đoạn 1 đã dịch.', 'Đoạn 2 đã dịch.'],
-      summary: 'Tóm tắt mẫu',
-      newTerms: [TranslationTerm(src: '原文', vi: 'Nguyên văn', type: 'term')],
+    requests.add(request);
+    return TranslationResult(
+      translatedTitle: 'Dịch: ${request.rawTitle}',
+      paragraphs: const ['Đoạn 1 đã dịch.', 'Đoạn 2 đã dịch.'],
+      summary: 'Tóm tắt cho ${request.rawTitle}',
+      newTerms: const [TranslationTerm(src: '原文', vi: 'Nguyên văn', type: 'term')],
       tokensIn: 120,
       tokensOut: 80,
       model: 'mock-model',
@@ -155,5 +158,96 @@ void main() {
     expect(content?.rawText, contains('第一段原文内容'));
     expect(content?.hasTranslation, isTrue);
     expect(content?.translatedParagraphs?.first, 'Đoạn 1 đã dịch.');
+  });
+
+  test('RealQueueExecutor passes previousSummary and genreHint across consecutive chapters', () async {
+    final db = await AppDatabase.openInMemory();
+    addTearDown(db.close);
+    final bookRepo = BookRepository(db.db);
+    final sourceManager = SourceRepoManager(db: db.db);
+    await sourceManager.importFromJsonString('''
+    {
+      "id": "src_cn_ctx",
+      "name": "CN Context Source",
+      "base_url": "https://cn-ctx.invalid",
+      "lang": "zh",
+      "charset": "utf-8",
+      "rule": {
+        "schema_version": 1,
+        "detail": { "title_selector": "h1" },
+        "toc": { "item_selector": "a" },
+        "chapter": { "content_selector": "#content" }
+      }
+    }
+    ''');
+
+    await bookRepo.upsertBook(
+      const BookRecord(
+        id: 'bk_ctx',
+        sourceId: 'src_cn_ctx',
+        url: 'https://cn-ctx.invalid/book/1',
+        bookIdentityKey: 'bk_ctx',
+        title: 'Truyện Tiên Hiệp',
+        genre: 'Tiên Hiệp',
+      ),
+    );
+    await bookRepo.upsertChapters('bk_ctx', const [
+      ChapterRecord(
+        id: 'ch_ctx_1',
+        bookId: 'bk_ctx',
+        idx: 1,
+        title: '第一章',
+        url: 'https://cn-ctx.invalid/book/1/1.html',
+      ),
+      ChapterRecord(
+        id: 'ch_ctx_2',
+        bookId: 'bk_ctx',
+        idx: 2,
+        title: '第二章',
+        url: 'https://cn-ctx.invalid/book/1/2.html',
+      ),
+    ]);
+
+    final keyStore = SecureAiKeyStore(InMemorySecretStore());
+    await keyStore.saveConfig(
+      providerKind: AiProviderKind.gemini,
+      apiKey: 'mock-key',
+      model: 'gemini-2.5-flash',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    );
+
+    final dio = Dio()..httpClientAdapter = _QueueHttpAdapter();
+    final sourceService = SourceService(
+      httpClient: SourceHttpClient(
+        dio: dio,
+        minIntervalPerDomain: Duration.zero,
+      ),
+    );
+    final engine = _FakeEngine();
+    final executor = RealQueueExecutor(
+      bookRepo: bookRepo,
+      sourceRepoManager: sourceManager,
+      sourceService: sourceService,
+      aiKeyStore: keyStore,
+      engineFactory: (_) => engine,
+    );
+    final coordinator = QueueSessionCoordinator(
+      bookRepo: bookRepo,
+      executor: executor,
+    );
+
+    final sessionId = await coordinator.enqueueBookChapters(
+      bookId: 'bk_ctx',
+      action: 'translate',
+      limit: 2,
+    );
+    final summary = await coordinator.runSession(sessionId);
+
+    expect(summary.completedInRun, 2);
+    expect(engine.requests.length, 2);
+    expect(engine.requests[0].genreHint, 'Tiên Hiệp');
+    expect(engine.requests[0].previousSummary, isNull);
+    expect(engine.requests[1].genreHint, 'Tiên Hiệp');
+    expect(engine.requests[1].previousSummary, 'Tóm tắt cho 第一章');
   });
 }
