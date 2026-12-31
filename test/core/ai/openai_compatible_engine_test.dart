@@ -230,4 +230,71 @@ void main() {
     );
     expect(result.paragraphs, ['Xin chào.']);
   });
+
+  test('streams SSE chunks incrementally, hides <<<META in live preview, and parses final result',
+      () async {
+    final sseFrames = <String>[
+      'data: ${jsonEncode({
+        'choices': [
+          {
+            'delta': {'content': 'TITLE: Chương 1: Khởi đầu\n[1] Gió sớm thổi nhẹ.\n'},
+          },
+        ],
+      })}\n\n',
+      'data: ${jsonEncode({
+        'choices': [
+          {
+            'delta': {
+              'content': '[2] Lâm Phong bước ra sân.\n<<<META\n'
+                  '{"summary":"Lâm Phong xuất hiện","terms":[{"src":"林风","vi":"Lâm Phong","type":"name"}]}\n'
+                  'META>>>',
+            },
+          },
+        ],
+        'usage': {'prompt_tokens': 85, 'completion_tokens': 42},
+      })}\n\n',
+      'data: [DONE]\n\n',
+    ];
+
+    final adapter = _MockAiAdapter((options) async {
+      final stream = Stream<Uint8List>.fromIterable(
+        sseFrames.map((f) => Uint8List.fromList(utf8.encode(f))),
+      );
+      return ResponseBody(
+        stream,
+        200,
+        headers: {
+          Headers.contentTypeHeader: ['text/event-stream; charset=utf-8'],
+        },
+      );
+    });
+
+    final dio = Dio()..httpClientAdapter = adapter;
+    final engine = OpenAiCompatibleEngine(
+      preset: AiProviderPreset.onboardingPresets.first,
+      apiKey: 'secret-sse-key',
+      dio: dio,
+    );
+
+    final previews = <String>[];
+    final result = await engine.translateWithStream(
+      const TranslationRequest(
+        rawTitle: '第一章',
+        paragraphs: ['晨风轻拂。', '林风走出院子。'],
+        sourceLang: 'zh',
+      ),
+      onDelta: previews.add,
+    );
+
+    expect(previews.length, 2);
+    expect(previews.first, 'Gió sớm thổi nhẹ.');
+    expect(previews.last, contains('Lâm Phong bước ra sân.'));
+    expect(previews.last, isNot(contains('<<<META')));
+    expect(result.translatedTitle, 'Chương 1: Khởi đầu');
+    expect(result.paragraphs, ['Gió sớm thổi nhẹ.', 'Lâm Phong bước ra sân.']);
+    expect(result.summary, 'Lâm Phong xuất hiện');
+    expect(result.newTerms.single.vi, 'Lâm Phong');
+    expect(result.tokensIn, 85);
+    expect(result.tokensOut, 42);
+  });
 }

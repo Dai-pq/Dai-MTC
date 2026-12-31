@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:dio/dio.dart';
 
 import '../translator/translation_prompt_codec.dart';
@@ -224,11 +226,271 @@ class OpenAiCompatibleEngine implements TranslationEngine {
     return res.paragraphs.isNotEmpty;
   }
 
+  /// Chuyển chuỗi đang stream (`TITLE: ...`, `[1] ...`, `<<<META ...`) thành bản xem trước sạch
+  /// để hiển thị trực tiếp trên Trình Đọc mà không lộ phần JSON `<<<META`.
+  static String formatLiveStreamPreview(String accumulatedRaw) {
+    var text = accumulatedRaw;
+    final metaIdx = text.indexOf('<<<META');
+    if (metaIdx >= 0) {
+      text = text.substring(0, metaIdx);
+    }
+    final lines = <String>[];
+    for (final rawLine in text.split(RegExp(r'\r?\n'))) {
+      final line = rawLine.trim();
+      if (line.isEmpty || line.startsWith('```')) continue;
+      if (RegExp(r'^TITLE\s*:', caseSensitive: false).hasMatch(line)) {
+        continue;
+      }
+      lines.add(line.replaceFirst(RegExp(r'^\[\d+\]\s*'), ''));
+    }
+    return lines.join('\n\n').trim();
+  }
+
+  /// Dịch chương bằng HTTP SSE (`stream: true`) thật, gọi [onDelta] mỗi khi có nội dung mới
+  /// để Trình Đọc hiển thị từng đoạn sau ~2–3 giây, đồng thời trả về [TranslationResult] đầy đủ (GĐ 14.3).
+  Future<TranslationResult> translateWithStream(
+    TranslationRequest request, {
+    void Function(String livePreviewText)? onDelta,
+  }) async {
+    final sanitizedKey = apiKey.replaceAll(RegExp(r'\s+'), '');
+    if (requiresApiKey && sanitizedKey.isEmpty) {
+      throw const AiEngineException('Thiếu API Key cho nhà cung cấp AI.');
+    }
+    _validateTransportSecurity(_endpoint);
+
+    final systemPrompt = TranslationPromptCodec.buildSystemPrompt(
+      sourceLang: request.sourceLang,
+      genreHint: request.genreHint,
+    );
+    final userPrompt = TranslationPromptCodec.buildUserPrompt(request);
+
+    try {
+      final response = await _dio.post<ResponseBody>(
+        _endpoint,
+        options: Options(
+          headers: {
+            ..._buildHeaders(),
+            'Accept': 'text/event-stream',
+          },
+          responseType: ResponseType.stream,
+          sendTimeout: const Duration(seconds: 30),
+          receiveTimeout: const Duration(seconds: 120),
+          validateStatus: (_) => true,
+        ),
+        data: {
+          'model': model,
+          'temperature': 0.3,
+          'stream': true,
+          'messages': [
+            {'role': 'system', 'content': systemPrompt},
+            {'role': 'user', 'content': userPrompt},
+          ],
+        },
+      );
+
+      final code = response.statusCode ?? 0;
+      final body = response.data;
+      if (body == null) {
+        throw AiEngineException(
+          'Phản hồi rỗng khi stream AI ($model).',
+          statusCode: code == 0 ? null : code,
+        );
+      }
+
+      if (code < 200 || code >= 300) {
+        final rawErrorStr = await utf8.decoder.bind(body.stream).join();
+        dynamic decodedErr;
+        try {
+          decodedErr = jsonDecode(rawErrorStr);
+        } catch (_) {
+          decodedErr = rawErrorStr;
+        }
+        final errMsg = _extractErrorMessage(decodedErr, code);
+        throw AiEngineException(
+          'Lỗi gọi AI ($model): $errMsg',
+          statusCode: code == 0 ? null : code,
+        );
+      }
+
+      final rawBuf = StringBuffer();
+      final fallbackNonSseBuf = StringBuffer();
+      var sawSseData = false;
+      var tokensIn = 0;
+      var tokensOut = 0;
+      var lastPreview = '';
+
+      final lineStream =
+          body.stream.cast<List<int>>().transform(utf8.decoder).transform(const LineSplitter());
+
+      await for (final rawLine in lineStream) {
+        final line = rawLine.trim();
+        if (line.isEmpty || line.startsWith(':')) continue;
+
+        if (line.startsWith('data:')) {
+          sawSseData = true;
+          final payload = line.substring(5).trim();
+          if (payload.isEmpty || payload == '[DONE]') continue;
+          try {
+            final decoded = jsonDecode(payload);
+            if (decoded is Map<String, dynamic>) {
+              final usage = decoded['usage'] as Map<String, dynamic>?;
+              if (usage != null) {
+                tokensIn = (usage['prompt_tokens'] as num?)?.toInt() ?? tokensIn;
+                tokensOut =
+                    (usage['completion_tokens'] as num?)?.toInt() ?? tokensOut;
+              }
+              final choices = decoded['choices'] as List<dynamic>?;
+              if (choices != null && choices.isNotEmpty) {
+                final first = choices.first as Map<String, dynamic>;
+                final delta = first['delta'] as Map<String, dynamic>?;
+                final msg = first['message'] as Map<String, dynamic>?;
+                final piece = (delta?['content'] as String?) ??
+                    (msg?['content'] as String?) ??
+                    '';
+                if (piece.isNotEmpty) {
+                  rawBuf.write(piece);
+                  if (onDelta != null) {
+                    final preview = formatLiveStreamPreview(rawBuf.toString());
+                    if (preview.isNotEmpty && preview != lastPreview) {
+                      lastPreview = preview;
+                      onDelta(preview);
+                    }
+                  }
+                }
+              }
+            }
+          } catch (_) {
+            // Bỏ qua frame SSE không hoàn chỉnh nếu proxy cắt chunk lẻ.
+          }
+        } else if (!sawSseData) {
+          fallbackNonSseBuf.writeln(rawLine);
+        }
+      }
+
+      if (!sawSseData && fallbackNonSseBuf.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(fallbackNonSseBuf.toString());
+          if (decoded is Map<String, dynamic>) {
+            final choices = decoded['choices'] as List<dynamic>?;
+            final firstMsg = (choices != null && choices.isNotEmpty)
+                ? (choices.first as Map<String, dynamic>)['message']
+                    as Map<String, dynamic>?
+                : null;
+            final content = (firstMsg?['content'] as String?) ?? '';
+            rawBuf.write(content);
+            final usage = decoded['usage'] as Map<String, dynamic>?;
+            tokensIn = (usage?['prompt_tokens'] as num?)?.toInt() ?? 0;
+            tokensOut = (usage?['completion_tokens'] as num?)?.toInt() ?? 0;
+            if (onDelta != null && content.isNotEmpty) {
+              onDelta(formatLiveStreamPreview(content));
+            }
+          }
+        } catch (_) {}
+      }
+
+      final parsed = TranslationPromptCodec.parseResponse(
+        rawBuf.toString(),
+        fallbackTitle: request.rawTitle,
+      );
+
+      return TranslationResult(
+        translatedTitle: parsed.translatedTitle,
+        paragraphs: parsed.paragraphs,
+        newTerms: parsed.newTerms,
+        summary: parsed.summary,
+        model: model,
+        tokensIn: tokensIn,
+        tokensOut: tokensOut,
+      );
+    } on DioException catch (e) {
+      final detail = e.error != null
+          ? ' - ${_redactSecret(e.error.runtimeType.toString())}'
+          : '';
+      throw AiEngineException(
+        'Lỗi mạng khi gọi AI (${e.type.name}$detail)',
+        statusCode: e.response?.statusCode,
+      );
+    }
+  }
+
   @override
   Stream<String> translateStream(TranslationRequest request) async* {
-    final result = await translate(request);
-    for (final p in result.paragraphs) {
-      yield '$p\n\n';
+    final sanitizedKey = apiKey.replaceAll(RegExp(r'\s+'), '');
+    if (requiresApiKey && sanitizedKey.isEmpty) {
+      throw const AiEngineException('Thiếu API Key cho nhà cung cấp AI.');
+    }
+    _validateTransportSecurity(_endpoint);
+
+    final systemPrompt = TranslationPromptCodec.buildSystemPrompt(
+      sourceLang: request.sourceLang,
+      genreHint: request.genreHint,
+    );
+    final userPrompt = TranslationPromptCodec.buildUserPrompt(request);
+
+    final response = await _dio.post<ResponseBody>(
+      _endpoint,
+      options: Options(
+        headers: {
+          ..._buildHeaders(),
+          'Accept': 'text/event-stream',
+        },
+        responseType: ResponseType.stream,
+        sendTimeout: const Duration(seconds: 30),
+        receiveTimeout: const Duration(seconds: 120),
+        validateStatus: (_) => true,
+      ),
+      data: {
+        'model': model,
+        'temperature': 0.3,
+        'stream': true,
+        'messages': [
+          {'role': 'system', 'content': systemPrompt},
+          {'role': 'user', 'content': userPrompt},
+        ],
+      },
+    );
+
+    final code = response.statusCode ?? 0;
+    final body = response.data;
+    if (body == null || code < 200 || code >= 300) {
+      final errText =
+          body != null ? await utf8.decoder.bind(body.stream).join() : '';
+      dynamic decoded;
+      try {
+        decoded = jsonDecode(errText);
+      } catch (_) {
+        decoded = errText;
+      }
+      throw AiEngineException(
+        'Lỗi gọi AI ($model): ${_extractErrorMessage(decoded, code)}',
+        statusCode: code == 0 ? null : code,
+      );
+    }
+
+    final lineStream = body.stream
+        .cast<List<int>>()
+        .transform(utf8.decoder)
+        .transform(const LineSplitter());
+    await for (final rawLine in lineStream) {
+      final line = rawLine.trim();
+      if (!line.startsWith('data:')) continue;
+      final payload = line.substring(5).trim();
+      if (payload.isEmpty || payload == '[DONE]') continue;
+      try {
+        final decoded = jsonDecode(payload);
+        if (decoded is Map<String, dynamic>) {
+          final choices = decoded['choices'] as List<dynamic>?;
+          if (choices != null && choices.isNotEmpty) {
+            final delta =
+                (choices.first as Map<String, dynamic>)['delta']
+                    as Map<String, dynamic>?;
+            final piece = delta?['content'] as String?;
+            if (piece != null && piece.isNotEmpty) {
+              yield piece;
+            }
+          }
+        }
+      } catch (_) {}
     }
   }
 }

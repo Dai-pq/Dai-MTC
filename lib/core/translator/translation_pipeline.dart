@@ -1,3 +1,4 @@
+import '../ai/openai_compatible_engine.dart';
 import '../ai/translation_engine.dart';
 
 /// Pipeline dịch 3 tầng theo SPEC.md & P0-4:
@@ -70,7 +71,10 @@ class TranslationPipeline {
         .trim();
   }
 
-  Future<TranslationResult> translateChapter(TranslationRequest request) async {
+  Future<TranslationResult> translateChapter(
+    TranslationRequest request, {
+    void Function(String livePreviewText)? onStreamPreview,
+  }) async {
     final chunks = splitIntoChunks(request.paragraphs);
     if (chunks.isEmpty) {
       return TranslationResult(
@@ -99,16 +103,30 @@ class TranslationPipeline {
       final joinedRaw = '${i == 0 ? request.rawTitle : ''}\n${chunkParagraphs.join('\n')}';
       final relevantGlossary = filterRelevantGlossary(joinedRaw, runningGlossary);
 
-      final chunkRes = await engine.translate(
-        TranslationRequest(
-          rawTitle: i == 0 ? request.rawTitle : translatedTitle,
-          paragraphs: chunkParagraphs,
-          sourceLang: request.sourceLang,
-          genreHint: request.genreHint,
-          previousSummary: runningSummary,
-          glossary: relevantGlossary,
-        ),
+      final chunkReq = TranslationRequest(
+        rawTitle: i == 0 ? request.rawTitle : translatedTitle,
+        paragraphs: chunkParagraphs,
+        sourceLang: request.sourceLang,
+        genreHint: request.genreHint,
+        previousSummary: runningSummary,
+        glossary: relevantGlossary,
       );
+
+      final TranslationResult chunkRes;
+      if (onStreamPreview != null && engine is OpenAiCompatibleEngine) {
+        final donePrefix = allParagraphs.join('\n\n');
+        chunkRes = await (engine as OpenAiCompatibleEngine).translateWithStream(
+          chunkReq,
+          onDelta: (chunkPreview) {
+            final combined = donePrefix.isEmpty
+                ? chunkPreview
+                : '$donePrefix\n\n$chunkPreview';
+            onStreamPreview(combined);
+          },
+        );
+      } else {
+        chunkRes = await engine.translate(chunkReq);
+      }
 
       if (i == 0 && chunkRes.translatedTitle.isNotEmpty) {
         translatedTitle = postProcessParagraph(chunkRes.translatedTitle);

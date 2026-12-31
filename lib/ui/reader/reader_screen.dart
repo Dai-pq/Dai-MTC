@@ -37,6 +37,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   ChapterContentRecord? _content;
   BookRepository? _repo;
   String _renderedText = '';
+  String? _streamingPreviewText;
   String _sourceLang = 'zh';
   String? _fetchError;
   bool _showOriginal = false;
@@ -249,7 +250,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       return;
     }
 
-    setState(() => _translating = true);
+    setState(() {
+      _translating = true;
+      _streamingPreviewText = '';
+      _showOriginal = false;
+    });
     try {
       final repo = ref.read(bookRepositoryProvider);
       _repo = repo;
@@ -285,6 +290,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
           previousSummary: previousSummary,
           glossary: glossary,
         ),
+        onStreamPreview: (liveText) {
+          if (mounted) {
+            setState(() => _streamingPreviewText = liveText);
+          }
+        },
       );
 
       await repo.saveTranslation(
@@ -292,9 +302,13 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
         chapterId: content.chapter.id,
         result: result,
       );
+      if (mounted) {
+        setState(() => _streamingPreviewText = null);
+      }
       await _loadChapter(content.chapter.id);
     } catch (e) {
       if (mounted) {
+        setState(() => _streamingPreviewText = null);
         final formatted = AiErrorFormatter.formatAiError(e);
         final router = GoRouter.of(context);
         final messenger = ScaffoldMessenger.of(context);
@@ -426,6 +440,24 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                 ],
               ),
             ),
+            if (_translating) ...[
+              const LinearProgressIndicator(minHeight: 2),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                child: Row(
+                  children: [
+                    Icon(Icons.auto_awesome, size: 14, color: theme.muted),
+                    const SizedBox(width: 6),
+                    Text(
+                      (_streamingPreviewText?.isNotEmpty == true)
+                          ? 'Đang nhận bản dịch trực tiếp (SSE)...'
+                          : 'Đang gửi chương tới AI dịch...',
+                      style: TextStyle(color: theme.muted, fontSize: 12),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             Expanded(
               child: _loading
                   ? const Center(child: CircularProgressIndicator())
@@ -464,9 +496,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
             ),
             const SizedBox(height: 18),
             Text(
-              _renderedText.isNotEmpty
-                  ? _renderedText
-                  : (_fetchError ?? '(Chương chưa tải nội dung)'),
+              (_translating && _streamingPreviewText?.isNotEmpty == true)
+                  ? _streamingPreviewText!
+                  : (_renderedText.isNotEmpty
+                      ? _renderedText
+                      : (_fetchError ?? '(Chương chưa tải nội dung)')),
               style: TextStyle(
                 color: theme.foreground,
                 fontSize: settings.fontSize,
