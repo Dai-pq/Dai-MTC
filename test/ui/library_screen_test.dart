@@ -52,6 +52,7 @@ void main() {
 
     // Mở màn hình Nhập nhanh
     await tester.ensureVisible(find.text('Nhập nhanh kệ sách Novel Fever'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Nhập nhanh kệ sách Novel Fever'));
     await tester.pumpAndSettle();
 
