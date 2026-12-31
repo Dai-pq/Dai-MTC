@@ -32,6 +32,27 @@ class ReaderScreen extends ConsumerStatefulWidget {
   final String bookId;
   final String chapterId;
 
+  /// Tính vị trí cuộn dọc cần khôi phục: ưu tiên `scrollOffset` khi khớp gần với
+  /// `scrollPercent * maxScrollExtent`, ngược lại (ví dụ chuyển từ chế độ Lật trang
+  /// vốn lưu chỉ số trang vào `scroll_offset`, hoặc sau khi xoay màn hình / đổi cỡ cửa sổ)
+  /// thì khôi phục theo `scrollPercent * maxScrollExtent`.
+  static double resolveScrollRestoreTarget({
+    required double scrollOffset,
+    required double scrollPercent,
+    required double maxScrollExtent,
+  }) {
+    if (maxScrollExtent <= 0) return 0.0;
+    final clampedPercent = scrollPercent.clamp(0.0, 1.0);
+    final percentTarget =
+        (clampedPercent * maxScrollExtent).clamp(0.0, maxScrollExtent);
+    if (scrollOffset <= 0) return percentTarget;
+    final clampedOffset = scrollOffset.clamp(0.0, maxScrollExtent);
+    if (clampedPercent <= 0) return clampedOffset;
+    final relativeGap = (clampedOffset - percentTarget).abs() / maxScrollExtent;
+    if (relativeGap > 0.05) return percentTarget;
+    return clampedOffset;
+  }
+
   @override
   ConsumerState<ReaderScreen> createState() => _ReaderScreenState();
 }
@@ -63,6 +84,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   Timer? _autoScrollTimer;
   double _progress = 0.0;
   DateTime _lastProgressSavedAt = DateTime.fromMillisecondsSinceEpoch(0);
+  bool? _lastIsPagedMode;
+  Size? _lastScrollViewportSize;
 
   bool get _translatingActiveChapter =>
       _translating && _translatingChapterId == _activeChapterId;
@@ -300,6 +323,10 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
         (savedProgress != null && savedProgress.chapterId == chapterId)
             ? savedProgress.scrollOffset
             : 0.0;
+    final restorePercent =
+        (savedProgress != null && savedProgress.chapterId == chapterId)
+            ? savedProgress.scrollPercent.clamp(0.0, 1.0)
+            : 0.0;
 
     var rendered = '';
     if (content != null) {
@@ -342,7 +369,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       if (!mounted || gen != _loadGeneration) return;
       if (!_scrollController.hasClients) return;
       final max = _scrollController.position.maxScrollExtent;
-      final target = restoreOffset > 0 ? restoreOffset.clamp(0.0, max) : 0.0;
+      final target = ReaderScreen.resolveScrollRestoreTarget(
+        scrollOffset: restoreOffset,
+        scrollPercent: restorePercent,
+        maxScrollExtent: max,
+      );
       _scrollController.jumpTo(target);
     });
   }
@@ -1064,6 +1095,27 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     final theme = settings.colorTheme;
     final title = _content?.displayTitle ?? 'Đang tải...';
     final percentText = '${(_progress * 100).round()}%';
+    final isPaged = settings.isPagedMode && !_translatingActiveChapter;
+    final viewportSize = MediaQuery.sizeOf(context);
+    if (!_loading) {
+      final switchedToScroll = _lastIsPagedMode == true && !isPaged;
+      final resizedInScroll = !isPaged &&
+          _lastScrollViewportSize != null &&
+          _lastScrollViewportSize != viewportSize;
+      if ((switchedToScroll || resizedInScroll) && _progress > 0) {
+        final targetPercent = _progress.clamp(0.0, 1.0);
+        final gen = _loadGeneration;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || gen != _loadGeneration) return;
+          if (!_scrollController.hasClients) return;
+          final max = _scrollController.position.maxScrollExtent;
+          if (max <= 0) return;
+          _scrollController.jumpTo((targetPercent * max).clamp(0.0, max));
+        });
+      }
+      _lastIsPagedMode = isPaged;
+      _lastScrollViewportSize = viewportSize;
+    }
 
     return CallbackShortcuts(
       bindings: <ShortcutActivator, VoidCallback>{
