@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/ai/ai_error_formatter.dart';
 import '../../core/parser/source_repo_manager.dart';
 import '../../core/source/source_service.dart';
 import '../../core/storage/book_repository.dart';
@@ -188,7 +189,7 @@ class _ExploreSourceBodyState extends ConsumerState<_ExploreSourceBody> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Lỗi đồng bộ Khám Phá: $e')),
+          SnackBar(content: Text(AiErrorFormatter.formatSourceError(e))),
         );
       }
     } finally {

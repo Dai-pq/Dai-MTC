@@ -29,6 +29,20 @@ void main() {
       expect(err.action, UserErrorAction.retry);
       expect(err.message, contains('Wi-Fi/4G'));
     });
+
+    test('formats malformed JSON and invalid URL source import errors cleanly', () {
+      final badJson = AiErrorFormatter.formatSourceImportError(
+        const FormatException('Unexpected character (at character 1)'),
+      );
+      expect(badJson, contains('JSON không đúng định dạng'));
+      expect(badJson, isNot(contains('FormatException')));
+
+      final badUrl = AiErrorFormatter.formatSourceImportError(
+        const FormatException('URL kho nguồn phải bắt đầu bằng http:// hoặc https://'),
+      );
+      expect(badUrl, contains('URL kho nguồn chưa hợp lệ'));
+      expect(badUrl, isNot(contains('FormatException')));
+    });
   });
 
   group('BookCoverImage helpers', () {

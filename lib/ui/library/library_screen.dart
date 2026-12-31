@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/ai/translation_engine.dart';
 import '../../core/storage/book_repository.dart';
 import '../../core/storage/providers.dart';
 import '../widgets/book_cover_image.dart';
@@ -72,30 +73,107 @@ class _BookListTab extends ConsumerWidget {
       ),
       data: (books) {
         if (books.isEmpty) {
-          return Center(
-            child: Padding(
-              padding: const EdgeInsets.all(24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(Icons.menu_book_outlined, size: 56, color: Colors.grey),
-                  const SizedBox(height: 12),
-                  Text(
-                    isBookmarkTab
-                        ? 'Chưa có truyện nào được đánh dấu.'
-                        : 'Lịch sử đọc đang trống.',
-                    style: Theme.of(context).textTheme.titleMedium,
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 16),
-                  FilledButton.icon(
-                    onPressed: () => context.push('/library/import'),
-                    icon: const Icon(Icons.playlist_add),
-                    label: const Text('Nhập nhanh kệ sách Novel Fever'),
-                  ),
-                ],
+          final sources = ref.watch(enabledSourcesProvider).valueOrNull ?? const [];
+          final aiCfg = ref.watch(savedAiConfigProvider).valueOrNull;
+          final hasSources = sources.isNotEmpty;
+          final hasAi = aiCfg != null &&
+              (aiCfg.hasApiKey || aiCfg.providerKind == AiProviderKind.ollama);
+
+          return ListView(
+            padding: const EdgeInsets.all(20),
+            children: [
+              const SizedBox(height: 12),
+              const Icon(Icons.menu_book_outlined, size: 52, color: Colors.grey),
+              const SizedBox(height: 10),
+              Text(
+                isBookmarkTab
+                    ? 'Chưa có truyện nào được đánh dấu.'
+                    : 'Tủ Truyện đang trống.',
+                style: Theme.of(context).textTheme.titleMedium,
+                textAlign: TextAlign.center,
               ),
-            ),
+              if (!isBookmarkTab && (!hasSources || !hasAi)) ...[
+                const SizedBox(height: 18),
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Bắt đầu nhanh trong 2 bước',
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          dense: true,
+                          leading: Icon(
+                            hasSources
+                                ? Icons.check_circle
+                                : Icons.looks_one_outlined,
+                            color: hasSources ? Colors.green : Colors.amber,
+                          ),
+                          title: const Text('Bước 1: Thêm kho nguồn truyện (JSON)'),
+                          subtitle: Text(
+                            hasSources
+                                ? 'Đã sẵn sàng ${sources.length} nguồn'
+                                : 'Nhập URL hoặc dán JSON nguồn để tìm & đọc truyện',
+                          ),
+                          trailing: hasSources
+                              ? null
+                              : FilledButton.tonal(
+                                  onPressed: () =>
+                                      context.push('/settings/sources'),
+                                  child: const Text('Thêm nguồn'),
+                                ),
+                        ),
+                        const Divider(height: 12),
+                        ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          dense: true,
+                          leading: Icon(
+                            hasAi
+                                ? Icons.check_circle
+                                : Icons.looks_two_outlined,
+                            color: hasAi ? Colors.green : Colors.blueAccent,
+                          ),
+                          title: const Text('Bước 2: Gắn API Key AI (nguồn ngoại)'),
+                          subtitle: Text(
+                            hasAi
+                                ? 'Đã thiết lập • ${aiCfg.model}'
+                                : 'Chỉ cần khi dịch truyện Trung/ngoại ngữ (nguồn Việt 0 token)',
+                          ),
+                          trailing: hasAi
+                              ? null
+                              : OutlinedButton(
+                                  onPressed: () =>
+                                      context.push('/settings/ai-setup'),
+                                  child: const Text('Thiết lập AI'),
+                                ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 16),
+              if (hasSources)
+                FilledButton.icon(
+                  onPressed: () => context.go('/explore'),
+                  icon: const Icon(Icons.explore_outlined),
+                  label: const Text('Mở Khám Phá chọn truyện'),
+                ),
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                onPressed: () => context.push('/library/import'),
+                icon: const Icon(Icons.playlist_add),
+                label: const Text('Nhập nhanh kệ sách Novel Fever'),
+              ),
+            ],
           );
         }
 

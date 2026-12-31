@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:open_novel_ai/core/storage/app_database.dart';
 import 'package:open_novel_ai/core/storage/providers.dart';
+import 'package:open_novel_ai/core/storage/secure_ai_key_store.dart';
 import 'package:open_novel_ai/ui/router/app_router.dart';
 import 'package:open_novel_ai/ui/theme/app_theme.dart';
 
@@ -31,7 +32,10 @@ void main() {
     final router = createAppRouter();
     await tester.pumpWidget(
       ProviderScope(
-        overrides: [appDatabaseProvider.overrideWithValue(appDb)],
+        overrides: [
+          appDatabaseProvider.overrideWithValue(appDb),
+          secretStoreProvider.overrideWithValue(InMemorySecretStore()),
+        ],
         child: MaterialApp.router(
           theme: AppTheme.dark(),
           routerConfig: router,
@@ -40,7 +44,10 @@ void main() {
     );
     await _settleDb(tester);
 
-    // Empty state hiển thị nút nhập nhanh
+    // Empty state hiển thị Onboarding 2 bước và nút nhập nhanh Novel Fever
+    expect(find.text('Bắt đầu nhanh trong 2 bước'), findsOneWidget);
+    expect(find.text('Thêm nguồn'), findsOneWidget);
+    expect(find.text('Thiết lập AI'), findsOneWidget);
     expect(find.text('Nhập nhanh kệ sách Novel Fever'), findsOneWidget);
 
     // Mở màn hình Nhập nhanh

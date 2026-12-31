@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/ai/ai_error_formatter.dart';
 import '../../core/source/source_service.dart';
 import '../../core/storage/book_repository.dart';
 import '../../core/storage/providers.dart';
@@ -144,10 +145,11 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
       }
     } catch (e) {
       if (mounted) {
-        setState(() => _syncError = e.toString());
+        final friendly = AiErrorFormatter.formatSourceError(e);
+        setState(() => _syncError = friendly);
         if (showFeedback) {
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Lỗi cập nhật mục lục: $e')),
+            SnackBar(content: Text(friendly)),
           );
         }
       }

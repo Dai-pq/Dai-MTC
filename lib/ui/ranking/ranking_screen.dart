@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/ai/ai_error_formatter.dart';
 import '../../core/parser/source_repo_manager.dart';
 import '../../core/source/source_service.dart';
 import '../../core/storage/providers.dart';
@@ -66,7 +67,7 @@ class _RankingScreenState extends ConsumerState<RankingScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Lỗi đồng bộ Xếp Hạng: $e')),
+          SnackBar(content: Text(AiErrorFormatter.formatSourceError(e))),
         );
       }
     } finally {

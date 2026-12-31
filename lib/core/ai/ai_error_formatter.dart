@@ -105,4 +105,31 @@ class AiErrorFormatter {
     }
     return 'Không thể tải nội dung từ nguồn. Hãy kiểm tra mạng hoặc cấu trúc nguồn.';
   }
+
+  /// Chuyển đổi lỗi khi nhập URL hoặc dán JSON kho nguồn sang tiếng Việt dễ hiểu (GĐ 14.1).
+  static String formatSourceImportError(Object error) {
+    final raw = error.toString();
+    final lower = raw.toLowerCase();
+    if (lower.contains('http://') && lower.contains('https://')) {
+      return 'URL kho nguồn chưa hợp lệ. Hãy nhập đầy đủ địa chỉ bắt đầu bằng https:// hoặc http://.';
+    }
+    if (lower.contains('unexpected character') ||
+        lower.contains('unexpected end of input') ||
+        lower.contains('unexpected end of') ||
+        error is FormatException) {
+      return 'Nội dung JSON không đúng định dạng. Hãy kiểm tra bạn đã sao chép đủ toàn bộ tệp JSON (bắt đầu bằng { hoặc [).';
+    }
+    if (lower.contains('socketexception') ||
+        lower.contains('failed host lookup') ||
+        lower.contains('connectionerror')) {
+      return 'Không thể tải tệp kho nguồn từ URL này. Hãy kiểm tra kết nối mạng hoặc đường dẫn URL.';
+    }
+    if (lower.contains('timeout')) {
+      return 'Tải tệp kho nguồn quá thời gian chờ. Hãy thử lại sau ít giây.';
+    }
+    if (lower.contains('404')) {
+      return 'Không tìm thấy tệp JSON tại URL này (HTTP 404). Hãy kiểm tra lại đường dẫn.';
+    }
+    return 'Không thể nhập kho nguồn. Hãy kiểm tra lại URL hoặc định dạng JSON nguồn.';
+  }
 }

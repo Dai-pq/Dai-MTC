@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/ai/ai_error_formatter.dart';
 import '../../core/storage/providers.dart';
 
 /// Màn hình quản lý Remote Source Index & nguồn truyện JSON (không hardcode domain).
@@ -96,14 +97,19 @@ class _SourceManagerScreenState extends ConsumerState<SourceManagerScreen> {
       ref.invalidate(allSourcesProvider);
       ref.invalidate(enabledSourcesProvider);
       if (mounted) {
+        final skippedNote = result.skippedCount > 0
+            ? ' (bỏ qua ${result.skippedCount} nguồn dùng JS/không tương thích)'
+            : '';
         setState(() {
           _statusMessage =
-              'Đã nhập ${result.importedCount} nguồn từ "${result.repoName}".';
+              'Đã nhập ${result.importedCount} nguồn từ "${result.repoName}"$skippedNote.';
         });
       }
     } catch (e) {
       if (mounted) {
-        setState(() => _statusMessage = 'Lỗi nhập nguồn: $e');
+        setState(
+          () => _statusMessage = AiErrorFormatter.formatSourceImportError(e),
+        );
       }
     } finally {
       if (mounted) {

@@ -128,6 +128,18 @@ jobs:
         with:
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}
+          body: |
+            ## Cài đặt nhanh
+            - **Android (64-bit, khuyên dùng):** tải `OpenNovelAI-android-arm64-v8a.apk` (~24 MB) — hỗ trợ tự cập nhật qua [Obtainium](https://github.com/ImranR98/Obtainium).
+            - **Android (mọi dòng máy):** tải `OpenNovelAI-android-universal.apk`.
+            - **Windows (x64):** tải `OpenNovelAI-windows-x64.zip`, giải nén và chạy `open_novel_ai.exe`.
+            - Kiểm tra toàn vẹn tệp bằng `SHA256SUMS.txt`.
+
+            ## Thiết lập lần đầu (2 bước)
+            1. Mở **Cài Đặt → Quản lý kho nguồn truyện (JSON)** để nhập URL hoặc dán JSON kho nguồn ngoài (hỗ trợ cả `SourceRule v1` & tập con Legado).
+            2. *(Nếu đọc truyện ngoại ngữ)* Mở **Cài Đặt → AI Dịch thuật**, dán API Key từ [Google AI Studio](https://aistudio.google.com/apikey) (`gemini-3.5-flash`), DeepSeek hoặc Ollama cục bộ rồi bấm **Kiểm tra kết nối**.
+
+            ---
           files: |
             release-assets/OpenNovelAI-android-arm64-v8a.apk
             release-assets/OpenNovelAI-android-universal.apk
