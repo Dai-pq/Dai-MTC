@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:open_novel_ai/core/ai/translation_engine.dart';
+import 'package:open_novel_ai/core/replacer/text_replacer.dart';
 import 'package:open_novel_ai/core/storage/app_database.dart';
 import 'package:open_novel_ai/core/storage/book_repository.dart';
 import 'package:open_novel_ai/core/storage/stable_id.dart';
@@ -15,6 +16,63 @@ void main() {
 
   tearDown(() async {
     await appDb.close();
+  });
+
+  test('does not cache an isolate timeout and allows a later successful render',
+      () async {
+    await repo.upsertBook(
+      const BookRecord(
+        id: 'timeout_book',
+        bookIdentityKey: 'timeout_sample',
+        title: 'Sample',
+      ),
+    );
+    await repo.upsertChapters('timeout_book', const [
+      ChapterRecord(
+        id: 'timeout_chapter',
+        bookId: 'timeout_book',
+        idx: 1,
+        title: 'Sample chapter',
+        url: 'https://example.invalid/chapter/1',
+      ),
+    ]);
+    await repo.upsertReplaceRule(
+      const ReplaceRule(
+        id: 'redos',
+        scope: 'global',
+        pattern: r'(a+)+$',
+        replacement: 'X',
+        isRegex: true,
+        wholeWord: false,
+      ),
+    );
+    final sourceText = '${'a' * 34}!';
+    await repo.saveChapterRaw(
+      chapterId: 'timeout_chapter',
+      rawText: sourceText,
+      rawHash: 'sample_hash',
+    );
+
+    final rendered = await repo.getRenderedChapterText(
+      chapterId: 'timeout_chapter',
+      sourceText: sourceText,
+      bookId: 'timeout_book',
+      isolateTimeout: const Duration(milliseconds: 250),
+    );
+
+    expect(rendered, sourceText);
+    expect(await appDb.db.query('render_cache'), isEmpty);
+    expect((await appDb.db.query('chapter_raw')).single['raw_text'], sourceText);
+    expect(await appDb.db.query('translations'), isEmpty);
+
+    // A later input under the same rules version can still populate the cache.
+    final recovered = await repo.getRenderedChapterText(
+      chapterId: 'timeout_chapter',
+      sourceText: 'aaaa',
+      bookId: 'timeout_book',
+    );
+    expect(recovered, 'X');
+    expect((await appDb.db.query('render_cache')).single['rendered_text'], 'X');
   });
 
   group('CON-04 deleted content and reading lifecycle', () {

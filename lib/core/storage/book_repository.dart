@@ -772,6 +772,7 @@ class BookRepository {
     required String chapterId,
     required String sourceText,
     String? bookId,
+    Duration isolateTimeout = const Duration(seconds: 3),
   }) async {
     final rules = await listReplaceRules(bookId: bookId);
     if (rules.isEmpty) return sourceText;
@@ -792,7 +793,13 @@ class BookRepository {
       sourceText: sourceText,
       rules: rules,
       bookId: bookId,
+      timeout: isolateTimeout,
     );
+
+    if (result.skippedInvalidRuleIds.contains('timeout') ||
+        result.skippedInvalidRuleIds.contains('error')) {
+      return result.renderedText;
+    }
 
     await db.insert(
       'render_cache',
