@@ -266,7 +266,7 @@ class SourceService {
     final title = _queryText(detailDoc, rule.detail.titleSelector);
     final author = _queryText(detailDoc, rule.detail.authorSelector);
     final rawStatus = _queryText(detailDoc, rule.detail.statusSelector);
-    final intro = _queryText(detailDoc, rule.detail.introSelector);
+    final intro = extractIntroFromDocument(detailDoc, rule.detail.introSelector);
     final genre = _queryText(detailDoc, rule.detail.genreSelector);
     final coverUrl = _extractCoverUrl(
       rule.detail.coverSelector.isNotEmpty
@@ -611,9 +611,195 @@ class SourceService {
         (root.localName == selector ? root : null);
   }
 
-  static String _queryText(Document doc, String selector) {
-    if (selector.isEmpty) return '';
-    return doc.querySelector(selector)?.text.trim() ?? '';
+  static final RegExp _introLabelRegex = RegExp(
+    r'^(?:内容简介|作品简介|书籍简介|内容介绍|小说简介|giới thiệu(?:\s+truyện)?|tóm tắt|synopsis|description)\s*[:：]?$',
+    caseSensitive: false,
+  );
+
+  static final RegExp _seoBoilerplateRegex = RegExp(
+    r'(?:提供.{0,40}最新章节|无弹窗|全文免费阅读|在线阅读.{0,20}最新章节)',
+    caseSensitive: false,
+  );
+
+  static const Set<String> _blockBreakTags = {
+    'p',
+    'div',
+    'li',
+    'tr',
+    'h1',
+    'h2',
+    'h3',
+    'h4',
+    'h5',
+    'h6',
+    'blockquote',
+  };
+
+  /// Trích xuất văn án (synopsis) chịu lỗi cho trang chi tiết truyện (Chặng B1):
+  /// 1) Ưu tiên selector cấu hình (hỗ trợ `@index`, nhiều selector ngăn cách dấu phẩy, giữ xuống dòng `<br>`).
+  /// 2) Nếu selector khớp phần tử rỗng (vd `<div id="content"> </div>`), tự dò nhãn tiêu chuẩn
+  ///    (`内容简介：`, `Giới thiệu:`, ...) trong DOM và lấy phần nội dung ngay sau nhãn đó.
+  /// 3) Cuối cùng thử thẻ meta (`og:novel:description`, `og:description`, `description`) có lọc SEO rác.
+  static String extractIntroFromDocument(Document doc, String selector) {
+    final direct = _queryText(doc, selector, preserveLineBreaks: true);
+    if (direct.isNotEmpty) return direct;
+
+    // Bước 2: Dò nhãn văn án chuẩn trong DOM (không hardcode tên miền).
+    for (final labelEl
+        in doc.querySelectorAll('span, b, strong, dt, h2, h3, label, p')) {
+      final labelText =
+          labelEl.text.replaceAll('\u00A0', ' ').trim();
+      if (!_introLabelRegex.hasMatch(labelText)) continue;
+
+      final parent = labelEl.parent;
+      if (parent != null) {
+        final siblings = parent.nodes;
+        final labelIndex = siblings.indexOf(labelEl);
+        if (labelIndex >= 0) {
+          final buf = StringBuffer();
+          for (var i = labelIndex + 1; i < siblings.length; i++) {
+            final node = siblings[i];
+            if (node is Element &&
+                (node.localName == 'table' || node.localName == 'script' || node.localName == 'style')) {
+              break;
+            }
+            _appendNodeText(node, buf, preserveLineBreaks: true);
+          }
+          final extracted = _normalizePreservedText(buf.toString())
+              .replaceFirst(RegExp(r'^[:：\s]+'), '')
+              .trim();
+          if (extracted.length >= 10) return extracted;
+        }
+      }
+
+      final nextEl = labelEl.nextElementSibling;
+      if (nextEl != null) {
+        final nextText = _extractElementText(nextEl, preserveLineBreaks: true);
+        if (nextText.length >= 10) return nextText;
+      }
+    }
+
+    // Bước 3: Fallback sang meta description (ưu tiên og:novel:description, lọc SEO rác).
+    for (final metaSelector in const [
+      'meta[property="og:novel:description"]',
+      'meta[property="og:description"]',
+      'meta[name="description"]',
+    ]) {
+      final content = doc
+              .querySelector(metaSelector)
+              ?.attributes['content']
+              ?.replaceAll('\u00A0', ' ')
+              .trim() ??
+          '';
+      if (content.length >= 15 && !_seoBoilerplateRegex.hasMatch(content)) {
+        return content;
+      }
+    }
+
+    return '';
+  }
+
+  static String _queryText(
+    Document doc,
+    String selector, {
+    bool preserveLineBreaks = false,
+  }) {
+    if (selector.trim().isEmpty) return '';
+    final candidates = selector
+        .split(',')
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty);
+
+    for (final candidate in candidates) {
+      final atMatch = RegExp(r'^(.+)@(\d+)$').firstMatch(candidate);
+      if (atMatch != null) {
+        final baseSel = atMatch.group(1)!.trim();
+        final idx = int.parse(atMatch.group(2)!);
+        final list = doc.querySelectorAll(baseSel);
+        if (idx >= 0 && idx < list.length) {
+          final text = _extractElementText(
+            list[idx],
+            preserveLineBreaks: preserveLineBreaks,
+          );
+          if (text.isNotEmpty) return text;
+        }
+        continue;
+      }
+
+      for (final el in doc.querySelectorAll(candidate)) {
+        final text = _extractElementText(
+          el,
+          preserveLineBreaks: preserveLineBreaks,
+        );
+        if (text.isNotEmpty) return text;
+      }
+    }
+    return '';
+  }
+
+  static String _extractElementText(
+    Element el, {
+    bool preserveLineBreaks = false,
+  }) {
+    if (!preserveLineBreaks) {
+      return el.text.replaceAll('\u00A0', ' ').trim();
+    }
+    final buf = StringBuffer();
+    for (final node in el.nodes) {
+      _appendNodeText(node, buf, preserveLineBreaks: true);
+    }
+    return _normalizePreservedText(buf.toString());
+  }
+
+  static void _appendNodeText(
+    Node node,
+    StringBuffer buf, {
+    required bool preserveLineBreaks,
+  }) {
+    if (node is Text) {
+      final cleaned = node.text
+          .replaceAll('\u00A0', ' ')
+          .replaceAll(RegExp(r'[\r\n]+'), ' ');
+      buf.write(cleaned);
+      return;
+    }
+    if (node is! Element) return;
+    final tag = node.localName?.toLowerCase() ?? '';
+    if (tag == 'script' || tag == 'style' || tag == 'noscript') return;
+    if (tag == 'br') {
+      buf.write('\n');
+      return;
+    }
+    final isBlock = _blockBreakTags.contains(tag);
+    if (isBlock && buf.isNotEmpty) buf.write('\n');
+    for (final child in node.nodes) {
+      _appendNodeText(child, buf, preserveLineBreaks: preserveLineBreaks);
+    }
+    if (isBlock) buf.write('\n');
+  }
+
+  static String _normalizePreservedText(String raw) {
+    final lines = raw
+        .split('\n')
+        .map((line) => line.replaceAll(RegExp(r'[ \t]{2,}'), ' ').trim())
+        .toList();
+    final compact = <String>[];
+    var emptyRun = 0;
+    for (final line in lines) {
+      if (line.isEmpty) {
+        if (compact.isNotEmpty && emptyRun == 0) {
+          compact.add('');
+          emptyRun = 1;
+        }
+      } else {
+        compact.add(line);
+        emptyRun = 0;
+      }
+    }
+    while (compact.isNotEmpty && compact.last.isEmpty) {
+      compact.removeLast();
+    }
+    return compact.join('\n').trim();
   }
 
   static String? _extractCoverUrl(

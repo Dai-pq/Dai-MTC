@@ -421,5 +421,145 @@ void main() {
       expect(cached?.items.length, 1);
       expect((await repoManager.getSourceById('src_explore'))?.healthStatus, 'ok');
     });
+
+    test('B1: extracts synopsis when intro_selector hits empty div, rejects SEO meta, and preserves <br>', () async {
+      final cnDetailHtml = File(
+        'test/fixtures/cn_biquge_gbk_style/detail_empty_content_div.html',
+      ).readAsStringSync();
+      const tocHtml = '''
+      <html><body>
+        <div class="centent"><ul><li><a href="1.html">第一章 初入宗门</a></li></ul></div>
+      </body></html>
+      ''';
+
+      final service = _buildService((options) async {
+        if (options.uri.path.endsWith('index.html')) {
+          return ResponseBody.fromBytes(
+            utf8.encode(tocHtml),
+            200,
+            headers: {
+              Headers.contentTypeHeader: ['text/html; charset=utf-8'],
+            },
+          );
+        }
+        return ResponseBody.fromBytes(
+          utf8.encode(cnDetailHtml),
+          200,
+          headers: {
+            Headers.contentTypeHeader: ['text/html; charset=utf-8'],
+          },
+        );
+      });
+
+      const source = SourcePluginRecord(
+        id: 'src_cn_empty_div',
+        name: 'CN Empty Div Fixture',
+        baseUrl: 'https://cn-fixture.invalid',
+        lang: 'zh',
+        charset: 'utf-8',
+        ruleJson: '''
+        {
+          "schema_version": 1,
+          "detail": {
+            "title_selector": "h1",
+            "author_selector": "table.info td@0",
+            "intro_selector": "#content",
+            "toc_url_selector": "a[href\$='index.html']"
+          },
+          "toc": { "item_selector": ".centent ul li a" },
+          "chapter": { "content_selector": "#content" }
+        }
+        ''',
+      );
+
+      final fetched = await service.fetchBookDetailAndToc(
+        source,
+        'https://cn-fixture.invalid/bookinfo/1.html',
+      );
+
+      expect(fetched.title, '青锋问道');
+      expect(fetched.author, '作者：沈墨渊');
+      // Không bị rỗng dù #content trống, không dính SEO boilerplate trong meta description,
+      // và giữ nguyên ngắt đoạn giữa 2 đoạn <br /><br />.
+      expect(fetched.intro, contains('少年陆清羽偶得一柄古剑残片'));
+      expect(fetched.intro, contains('问道长生！'));
+      expect(fetched.intro, contains('\n\n'));
+      expect(fetched.intro, isNot(contains('无弹窗')));
+      expect(fetched.intro, isNot(contains('内容简介')));
+    });
+
+    test('B1: preserves <br> paragraph breaks on VN detail_and_toc and falls back to og:novel:description', () async {
+      final service = _buildService((options) async {
+        if (options.uri.path.contains('meta-only')) {
+          return ResponseBody.fromBytes(
+            utf8.encode('''
+              <html>
+                <head>
+                  <meta property="og:novel:description" content="Thiếu niên rời núi tầm đạo, mở ra hành trình tu luyện đầy kỳ ngộ." />
+                </head>
+                <body>
+                  <h1>Truyện Meta</h1>
+                  <ul class="list-chapter"><li><a href="/c1">Chương 1</a></li></ul>
+                </body>
+              </html>
+            '''),
+            200,
+            headers: {
+              Headers.contentTypeHeader: ['text/html; charset=utf-8'],
+            },
+          );
+        }
+        return ResponseBody.fromBytes(
+          utf8.encode('''
+            <html><body>
+              <h3 class="title">Truyện Có Br</h3>
+              <div class="desc-text">Đoạn giới thiệu thứ nhất.<br><br>Đoạn giới thiệu thứ hai.</div>
+              <ul class="list-chapter"><li><a href="/c1">Chương 1</a></li></ul>
+            </body></html>
+          '''),
+          200,
+          headers: {
+            Headers.contentTypeHeader: ['text/html; charset=utf-8'],
+          },
+        );
+      });
+
+      const source = SourcePluginRecord(
+        id: 'src_vn_intro',
+        name: 'VN Intro Fixture',
+        baseUrl: 'https://vn-fixture.invalid',
+        lang: 'vi',
+        charset: 'utf-8',
+        ruleJson: '''
+        {
+          "schema_version": 1,
+          "detail": {
+            "title_selector": "h3.title, h1",
+            "intro_selector": ".desc-text"
+          },
+          "toc": { "item_selector": "ul.list-chapter li a" },
+          "chapter": { "content_selector": "#chapter-c" }
+        }
+        ''',
+      );
+
+      final withBr = await service.fetchBookDetailAndToc(
+        source,
+        'https://vn-fixture.invalid/br-book',
+      );
+      expect(
+        withBr.intro,
+        'Đoạn giới thiệu thứ nhất.\n\nĐoạn giới thiệu thứ hai.',
+      );
+
+      final metaOnly = await service.fetchBookDetailAndToc(
+        source,
+        'https://vn-fixture.invalid/meta-only',
+      );
+      expect(
+        metaOnly.intro,
+        'Thiếu niên rời núi tầm đạo, mở ra hành trình tu luyện đầy kỳ ngộ.',
+      );
+    });
   });
 }
