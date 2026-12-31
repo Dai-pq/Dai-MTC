@@ -23,6 +23,9 @@ class _OpenNovelForegroundTaskHandler extends TaskHandler {
   Future<void> onDestroy(DateTime timestamp, bool isTimeout) async {
     if (isTimeout) {
       FlutterForegroundTask.sendDataToMain('system_timeout');
+      try {
+        await FlutterForegroundTask.stopService();
+      } catch (_) {}
     }
   }
 }

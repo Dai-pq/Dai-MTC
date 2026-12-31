@@ -1,8 +1,11 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/storage/book_repository.dart';
 import '../../core/storage/providers.dart';
+import '../../workers/download_queue_worker.dart';
+import '../../workers/notification_service.dart';
 
 /// Màn hình theo dõi tiến độ Hàng đợi treo máy tải & dịch nền (GĐ 5 / P0-5).
 class DownloadQueueScreen extends ConsumerStatefulWidget {
@@ -31,11 +34,19 @@ class _DownloadQueueScreenState extends ConsumerState<DownloadQueueScreen> {
       );
       await _load();
       if (mounted) {
+        final reasonLabel = switch (summary.stopReason) {
+          QueueStopReason.completed => 'Hoàn tất',
+          QueueStopReason.chapterBudgetReached => 'Đạt giới hạn chương',
+          QueueStopReason.tokenBudgetReached => 'Đạt ngân sách token',
+          QueueStopReason.paused => 'Đã tạm dừng',
+          QueueStopReason.systemTimeout => 'Dừng an toàn theo giới hạn hệ thống',
+          QueueStopReason.constraintsNotMet =>
+            'Chờ điều kiện Wi-Fi / Sạc pin phù hợp',
+        };
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'Phiên kết thúc (${summary.stopReason.name}): '
-              '${summary.completedInRun} xong, ${summary.failedInRun} lỗi.',
+              '$reasonLabel: ${summary.completedInRun} xong, ${summary.failedInRun} lỗi.',
             ),
           ),
         );
@@ -193,8 +204,10 @@ class _DownloadQueueScreenState extends ConsumerState<DownloadQueueScreen> {
                               ],
                             ),
                             const SizedBox(height: 12),
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.end,
+                            Wrap(
+                              alignment: WrapAlignment.end,
+                              spacing: 8,
+                              runSpacing: 6,
                               children: [
                                 if (s.hasActiveOrPending &&
                                     _runningSessionId != s.id)
@@ -205,8 +218,39 @@ class _DownloadQueueScreenState extends ConsumerState<DownloadQueueScreen> {
                                     icon: const Icon(Icons.bolt, size: 18),
                                     label: const Text('Chạy'),
                                   ),
-                                if (s.hasActiveOrPending) ...[
-                                  const SizedBox(width: 8),
+                                if (s.hasActiveOrPending &&
+                                    !kIsWeb &&
+                                    defaultTargetPlatform ==
+                                        TargetPlatform.android &&
+                                    _runningSessionId != s.id)
+                                  OutlinedButton.icon(
+                                    onPressed: () async {
+                                      final ok =
+                                          await NewChapterBackgroundScheduler
+                                              .scheduleBackgroundQueueSession(
+                                        sessionId: s.id,
+                                        wifiOnly: s.wifiOnly,
+                                        chargingOnly: s.chargingOnly,
+                                      );
+                                      if (!context.mounted) return;
+                                      ScaffoldMessenger.of(context)
+                                          .showSnackBar(
+                                        SnackBar(
+                                          content: Text(
+                                            ok
+                                                ? 'Đã giao phiên cho WorkManager chạy nền (độc lập UI).'
+                                                : 'Không thể đăng ký chạy nền trên thiết bị này.',
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                    icon: const Icon(
+                                      Icons.schedule_send_outlined,
+                                      size: 18,
+                                    ),
+                                    label: const Text('Chạy nền'),
+                                  ),
+                                if (s.hasActiveOrPending)
                                   OutlinedButton.icon(
                                     onPressed: () async {
                                       if (_runningSessionId == s.id) {
@@ -222,9 +266,7 @@ class _DownloadQueueScreenState extends ConsumerState<DownloadQueueScreen> {
                                     icon: const Icon(Icons.pause, size: 18),
                                     label: const Text('Tạm dừng'),
                                   ),
-                                ],
-                                if (s.hasPausedOrFailed) ...[
-                                  const SizedBox(width: 8),
+                                if (s.hasPausedOrFailed)
                                   FilledButton.icon(
                                     onPressed: _runningSessionId == null
                                         ? () async {
@@ -249,8 +291,6 @@ class _DownloadQueueScreenState extends ConsumerState<DownloadQueueScreen> {
                                           : 'Tiếp tục',
                                     ),
                                   ),
-                                ],
-                                const SizedBox(width: 8),
                                 IconButton(
                                   tooltip: 'Xóa phiên',
                                   icon: const Icon(Icons.delete_outline),

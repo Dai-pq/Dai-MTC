@@ -8,10 +8,15 @@ import '../core/parser/source_repo_manager.dart';
 import '../core/source/source_service.dart';
 import '../core/storage/app_database.dart';
 import '../core/storage/book_repository.dart';
+import '../core/storage/secure_ai_key_store.dart';
+import '../core/storage/secure_source_cookie_store.dart';
+import 'download_queue_worker.dart';
 import 'new_chapter_checker.dart';
+import 'queue_executor.dart';
 
 const String kNewChapterTaskUniqueName = 'opennovel_new_chapter_check';
 const String kNewChapterTaskName = 'checkNewChapters';
+const String kBackgroundQueueTaskName = 'runDownloadQueueSession';
 const String kAutoCheckSettingKey = 'checker.auto_enabled';
 
 /// Driver trừu tượng cho thông báo cục bộ (Android & Windows), dễ mock trong unit test.
@@ -155,10 +160,44 @@ class NewChapterCheckRunner {
   }
 }
 
-/// Top-level callback cho Android WorkManager chạy nền định kỳ (6 giờ/lần).
+/// Top-level callback cho Android WorkManager chạy nền độc lập UI Isolate:
+/// - `checkNewChapters`: kiểm tra chương mới định kỳ (6 giờ/lần).
+/// - `runDownloadQueueSession`: chạy tiếp hàng đợi tải/dịch chương trong background isolate
+///   với điều kiện hệ điều hành (`wifi_only`, `charging_only`) và checkpoint SQLite an toàn (GĐ 15.3).
 @pragma('vm:entry-point')
 void openNovelWorkmanagerDispatcher() {
   Workmanager().executeTask((taskName, inputData) async {
+    if (taskName == kBackgroundQueueTaskName) {
+      final sessionId = inputData?['session_id']?.toString().trim() ?? '';
+      if (sessionId.isEmpty) return true;
+      AppDatabase? database;
+      try {
+        database = await AppDatabase.openDefault(singleInstance: false);
+        final bookRepo = BookRepository(database.db);
+        final sourceRepoManager = SourceRepoManager(db: database.db);
+        final secretStore = FlutterSecureSecretStore();
+        final sourceService = SourceService(
+          cookieStore: SecureSourceCookieStore(secretStore),
+        );
+        final executor = RealQueueExecutor(
+          bookRepo: bookRepo,
+          sourceRepoManager: sourceRepoManager,
+          sourceService: sourceService,
+          aiKeyStore: SecureAiKeyStore(secretStore),
+        );
+        final worker = DownloadQueueWorker(
+          db: database.db,
+          executor: executor.execute,
+        );
+        await worker.runSession(sessionId);
+        return true;
+      } catch (_) {
+        return false;
+      } finally {
+        await database?.close();
+      }
+    }
+
     if (taskName != kNewChapterTaskName) return true;
     AppDatabase? database;
     try {
@@ -167,7 +206,9 @@ void openNovelWorkmanagerDispatcher() {
       final runner = NewChapterCheckRunner(
         bookRepo: BookRepository(database.db),
         sourceRepoManager: SourceRepoManager(db: database.db),
-        sourceService: SourceService(),
+        sourceService: SourceService(
+          cookieStore: SecureSourceCookieStore(FlutterSecureSecretStore()),
+        ),
         notificationDriver: FlutterLocalNotificationDriver(),
       );
       await runner.runOnce();
@@ -249,5 +290,35 @@ class NewChapterBackgroundScheduler {
     try {
       await Workmanager().cancelByUniqueName(kNewChapterTaskUniqueName);
     } catch (_) {}
+  }
+
+  /// Lên lịch chạy 1 phiên hàng đợi trong background isolate độc lập UI (Android WorkManager),
+  /// áp dụng trực tiếp ràng buộc hệ điều hành `wifiOnly` (unmetered) và `chargingOnly` (GĐ 15.3).
+  static Future<bool> scheduleBackgroundQueueSession({
+    required String sessionId,
+    required bool wifiOnly,
+    required bool chargingOnly,
+  }) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return false;
+    try {
+      if (!_wmInitialized) {
+        await Workmanager().initialize(openNovelWorkmanagerDispatcher);
+        _wmInitialized = true;
+      }
+      await Workmanager().registerOneOffTask(
+        'opennovel_queue_$sessionId',
+        kBackgroundQueueTaskName,
+        inputData: {'session_id': sessionId},
+        constraints: Constraints(
+          networkType:
+              wifiOnly ? NetworkType.unmetered : NetworkType.connected,
+          requiresCharging: chargingOnly,
+        ),
+        existingWorkPolicy: ExistingWorkPolicy.replace,
+      );
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 }

@@ -18,6 +18,28 @@ class NoopWakelockGuard implements WakelockGuard {
   Future<void> release() async {}
 }
 
+/// Trạng thái điều kiện môi trường thiết bị cho hàng đợi treo máy (`wifi_only`, `charging_only`).
+class QueueEnvironmentState {
+  const QueueEnvironmentState({
+    this.isUnmeteredWifi = true,
+    this.isCharging = true,
+  });
+
+  final bool isUnmeteredWifi;
+  final bool isCharging;
+}
+
+abstract interface class QueueConstraintChecker {
+  Future<QueueEnvironmentState> check();
+}
+
+class AlwaysAllowConstraintChecker implements QueueConstraintChecker {
+  const AlwaysAllowConstraintChecker();
+
+  @override
+  Future<QueueEnvironmentState> check() async => const QueueEnvironmentState();
+}
+
 class QueueItem {
   const QueueItem({
     required this.id,
@@ -83,6 +105,7 @@ enum QueueStopReason {
   tokenBudgetReached,
   paused,
   systemTimeout,
+  constraintsNotMet,
 }
 
 class QueueRunProgress {
@@ -139,6 +162,7 @@ class DownloadQueueWorker {
     required this.db,
     required this.executor,
     this.wakelock = const NoopWakelockGuard(),
+    this.constraintChecker = const AlwaysAllowConstraintChecker(),
     this.maxAttempts = 3,
     this.baseBackoff = const Duration(seconds: 2),
     QueueDelayFn? delayFn,
@@ -147,6 +171,7 @@ class DownloadQueueWorker {
   final Database db;
   final QueueChapterExecutor executor;
   final WakelockGuard wakelock;
+  final QueueConstraintChecker constraintChecker;
   final int maxAttempts;
   final Duration baseBackoff;
   final QueueDelayFn _delay;
@@ -243,6 +268,8 @@ class DownloadQueueWorker {
       final session = sessionRows.first;
       final maxChapters = (session['max_chapters'] as int?) ?? 100;
       final maxTokens = (session['max_tokens'] as int?) ?? 500000;
+      final wifiOnly = ((session['wifi_only'] as int?) ?? 0) == 1;
+      final chargingOnly = ((session['charging_only'] as int?) ?? 0) == 1;
       var usedTokens = (session['used_tokens'] as int?) ?? 0;
 
       // Khôi phục checkpoint: mọi mục còn kẹt trạng thái `running` hoặc `paused` quay về `pending`.
@@ -275,6 +302,14 @@ class DownloadQueueWorker {
         if (usedTokens >= maxTokens) {
           stopReason = QueueStopReason.tokenBudgetReached;
           break;
+        }
+        if (wifiOnly || chargingOnly) {
+          final env = await constraintChecker.check();
+          if ((wifiOnly && !env.isUnmeteredWifi) ||
+              (chargingOnly && !env.isCharging)) {
+            stopReason = QueueStopReason.constraintsNotMet;
+            break;
+          }
         }
 
         final nextRows = await db.query(
