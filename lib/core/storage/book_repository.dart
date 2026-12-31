@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -401,7 +402,9 @@ class BookRepository {
   /// LUÔN giữ nguyên `last_read_chapter_idx`, `in_history`, `in_bookmark`, `notify_enabled`,
   /// `glossary_terms` và `replace_rules`. Nếu đổi sang nguồn/URL khác, xóa danh sách chương cũ
   /// của nguồn cũ để `BookDetailScreen` tự đồng bộ mục lục mới sạch sẽ.
-  Future<void> bindPendingBook({
+  /// Nếu sách đích đã tồn tại, gộp vào ID đó và giữ nội dung đã tải của nguồn đích.
+  /// Trả về ID sách sau khi ghép để caller mở đúng màn chi tiết.
+  Future<String> bindPendingBook({
     required String bookId,
     required String sourceId,
     required String url,
@@ -412,16 +415,129 @@ class BookRepository {
     String? status,
     String? intro,
   }) async {
-    final existing = await getBook(bookId);
-    if (existing == null) return;
-    final switchedSource = (existing.sourceId != null &&
-            existing.sourceId!.isNotEmpty &&
-            existing.sourceId != sourceId) ||
-        (existing.url != null &&
-            existing.url!.isNotEmpty &&
-            existing.url != url);
+    return db.transaction((txn) async {
+      final existingRows = await txn.query(
+        'books',
+        where: 'id = ?',
+        whereArgs: [bookId],
+        limit: 1,
+      );
+      if (existingRows.isEmpty) return bookId;
+      final existing = BookRecord.fromMap(existingRows.first);
+      final conflictRows = await txn.query(
+        'books',
+        where: 'source_id = ? AND url = ? AND id != ?',
+        whereArgs: [sourceId, url, bookId],
+        limit: 1,
+      );
+      final metadata = <String, Object?>{
+        'match_status': 'matched',
+        if (title != null && title.trim().isNotEmpty) 'title': title.trim(),
+        if (author != null && author.trim().isNotEmpty) 'author': author.trim(),
+        if (coverUrl != null && coverUrl.trim().isNotEmpty)
+          'cover_url': coverUrl.trim(),
+        if (genre != null && genre.trim().isNotEmpty) 'genre': genre.trim(),
+        if (status != null && status.trim().isNotEmpty) 'status': status.trim(),
+        if (intro != null && intro.trim().isNotEmpty) 'intro': intro.trim(),
+      };
 
-    await db.transaction((txn) async {
+      if (conflictRows.isNotEmpty) {
+        final conflict = BookRecord.fromMap(conflictRows.first);
+        final conflictId = conflict.id;
+
+        int? newerTimestamp(int? first, int? second) {
+          if (first == null) return second;
+          if (second == null) return first;
+          return max(first, second);
+        }
+
+        await txn.update(
+          'books',
+          {
+            ...metadata,
+            'last_read_chapter_idx':
+                max(existing.lastReadChapterIdx, conflict.lastReadChapterIdx),
+            'in_history': (existing.inHistory || conflict.inHistory) ? 1 : 0,
+            'in_bookmark': (existing.inBookmark || conflict.inBookmark) ? 1 : 0,
+            'notify_enabled':
+                (existing.notifyEnabled || conflict.notifyEnabled) ? 1 : 0,
+            'last_read_at':
+                newerTimestamp(existing.lastReadAt, conflict.lastReadAt),
+            'bookmarked_at':
+                newerTimestamp(existing.bookmarkedAt, conflict.bookmarkedAt),
+          },
+          where: 'id = ?',
+          whereArgs: [conflictId],
+        );
+
+        final terms = await txn.query(
+          'glossary_terms',
+          where: 'book_id = ?',
+          whereArgs: [bookId],
+        );
+        for (final term in terms) {
+          final targetTerms = await txn.query(
+            'glossary_terms',
+            where: 'book_id = ? AND src = ?',
+            whereArgs: [conflictId, term['src']],
+            limit: 1,
+          );
+          if (targetTerms.isEmpty) {
+            await txn.update(
+              'glossary_terms',
+              {'book_id': conflictId},
+              where: 'id = ?',
+              whereArgs: [term['id']],
+            );
+          } else if (term['locked'] == 1 && targetTerms.first['locked'] == 0) {
+            await txn.update(
+              'glossary_terms',
+              {
+                'vi': term['vi'],
+                'type': term['type'],
+                'locked': 1,
+                'hits': term['hits'],
+              },
+              where: 'id = ?',
+              whereArgs: [targetTerms.first['id']],
+            );
+          }
+        }
+
+        final rules = await txn.query(
+          'replace_rules',
+          where: "scope = 'book' AND book_id = ?",
+          whereArgs: [bookId],
+        );
+        for (final rule in rules) {
+          final targetRules = await txn.query(
+            'replace_rules',
+            columns: ['id'],
+            where: "scope = 'book' AND book_id = ? AND pattern = ?",
+            whereArgs: [conflictId, rule['pattern']],
+            limit: 1,
+          );
+          if (targetRules.isEmpty) {
+            await txn.update(
+              'replace_rules',
+              {'book_id': conflictId},
+              where: 'id = ?',
+              whereArgs: [rule['id']],
+            );
+          }
+        }
+
+        await txn.delete('books', where: 'id = ?', whereArgs: [bookId]);
+        return conflictId;
+      }
+
+      final switchedSource = (existing.sourceId != null &&
+              existing.sourceId!.isNotEmpty &&
+              existing.sourceId != sourceId) ||
+          (existing.url != null &&
+              existing.url!.isNotEmpty &&
+              existing.url != url);
+
       if (switchedSource) {
         await txn.delete(
           'chapters',
@@ -441,20 +557,14 @@ class BookRepository {
         {
           'source_id': sourceId,
           'url': url,
-          'match_status': 'matched',
+          ...metadata,
           if (switchedSource) 'total_chapters': 0,
           if (switchedSource) 'latest_chapter_title': null,
-          if (title != null && title.trim().isNotEmpty) 'title': title.trim(),
-          if (author != null && author.trim().isNotEmpty) 'author': author.trim(),
-          if (coverUrl != null && coverUrl.trim().isNotEmpty)
-            'cover_url': coverUrl.trim(),
-          if (genre != null && genre.trim().isNotEmpty) 'genre': genre.trim(),
-          if (status != null && status.trim().isNotEmpty) 'status': status.trim(),
-          if (intro != null && intro.trim().isNotEmpty) 'intro': intro.trim(),
         },
         where: 'id = ?',
         whereArgs: [bookId],
       );
+      return bookId;
     });
   }
 

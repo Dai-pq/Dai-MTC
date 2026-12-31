@@ -665,6 +665,396 @@ void main() {
     });
   });
 
+  group('USR-01 bindPendingBook', () {
+    const targetUrl = 'https://example.invalid/b/1';
+
+    setUp(() async {
+      await appDb.db.insert('sources', {
+        'id': 's1',
+        'name': 'Fixture source',
+        'base_url': 'https://example.invalid',
+        'rule_json': '{}',
+      });
+      await repo.upsertBook(
+        const BookRecord(
+          id: 'bk_existing',
+          sourceId: 's1',
+          url: targetUrl,
+          bookIdentityKey: 'target',
+          title: 'Target',
+          author: 'Target author',
+          coverUrl: 'https://example.invalid/cover.jpg',
+          genre: 'Target genre',
+          status: 'completed',
+          intro: 'Target intro',
+          inHistory: true,
+          lastReadAt: 200,
+          bookmarkedAt: 100,
+        ),
+      );
+      await repo.upsertChapters('bk_existing', const [
+        ChapterRecord(
+          id: 'target_chapter',
+          bookId: 'bk_existing',
+          idx: 1,
+          title: 'Downloaded chapter',
+          url: '$targetUrl/1',
+        ),
+      ]);
+      await repo.saveChapterRaw(
+        chapterId: 'target_chapter',
+        rawText: 'Sample original.',
+        rawHash: 'target_hash',
+      );
+      await repo.saveTranslation(
+        bookId: 'bk_existing',
+        chapterId: 'target_chapter',
+        result: const TranslationResult(
+          translatedTitle: 'Sample title',
+          paragraphs: ['Sample translation.'],
+          newTerms: [],
+          summary: '',
+          model: 'test',
+          tokensIn: 10,
+          tokensOut: 20,
+        ),
+      );
+      await repo.upsertBook(
+        const BookRecord(
+          id: 'imp_1',
+          bookIdentityKey: 'imported',
+          matchStatus: 'pending_match',
+          title: 'Imported',
+          lastReadChapterIdx: 120,
+          inBookmark: true,
+          notifyEnabled: true,
+          lastReadAt: 100,
+          bookmarkedAt: 300,
+        ),
+      );
+      await repo.upsertGlossaryTermRecord(
+        const GlossaryTermRecord(
+          id: 'imported_term',
+          bookId: 'imp_1',
+          src: 'sample term',
+          vi: 'Thuật ngữ mẫu',
+        ),
+      );
+      await repo.upsertReplaceRule(
+        const ReplaceRule(
+          id: 'imported_rule',
+          scope: 'book',
+          bookId: 'imp_1',
+          pattern: 'sample typo',
+          replacement: 'Sample correction',
+        ),
+      );
+    });
+
+    test('merges a pending book into the target without losing downloaded data',
+        () async {
+      final chapters = await appDb.db.query('chapters');
+      final raw = await appDb.db.query('chapter_raw');
+      final translations = await appDb.db.query('translations');
+
+      final resolvedId = await repo.bindPendingBook(
+        bookId: 'imp_1',
+        sourceId: 's1',
+        url: targetUrl,
+        title: ' Truyện Đích ',
+        author: ' ',
+        coverUrl: '',
+      );
+
+      expect(resolvedId, 'bk_existing');
+      expect(await repo.getBook('imp_1'), isNull);
+      expect(await appDb.db.query('books'), hasLength(1));
+      expect(
+        await appDb.db.query(
+          'books',
+          where: 'source_id = ? AND url = ?',
+          whereArgs: ['s1', targetUrl],
+        ),
+        hasLength(1),
+      );
+      final merged = (await repo.getBook(resolvedId))!;
+      expect(merged.title, 'Truyện Đích');
+      expect(merged.author, 'Target author');
+      expect(merged.coverUrl, 'https://example.invalid/cover.jpg');
+      expect(merged.genre, 'Target genre');
+      expect(merged.status, 'completed');
+      expect(merged.intro, 'Target intro');
+      expect(merged.matchStatus, 'matched');
+      expect(merged.bookIdentityKey, 'target');
+      expect(merged.totalChapters, 1);
+      expect(merged.lastReadChapterIdx, 120);
+      expect(merged.inHistory, isTrue);
+      expect(merged.inBookmark, isTrue);
+      expect(merged.notifyEnabled, isTrue);
+      expect(merged.lastReadAt, 200);
+      expect(merged.bookmarkedAt, 300);
+      expect(await appDb.db.query('chapters'), chapters);
+      expect(await appDb.db.query('chapter_raw'), raw);
+      expect(await appDb.db.query('translations'), translations);
+      final term = (await repo.listGlossaryTerms(resolvedId)).single;
+      expect(term.id, 'imported_term');
+      expect(term.vi, 'Thuật ngữ mẫu');
+      final rule = (await repo.listReplaceRules(bookId: resolvedId)).single;
+      expect(rule.id, 'imported_rule');
+      expect(rule.replacement, 'Sample correction');
+      expect(await appDb.db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
+    });
+
+    test('merges a source switch and cascades only the old downloaded content',
+        () async {
+      await appDb.db.update(
+        'books',
+        {'source_id': 's1', 'url': 'https://example.invalid/old/1'},
+        where: 'id = ?',
+        whereArgs: ['imp_1'],
+      );
+      await repo.upsertChapters('imp_1', const [
+        ChapterRecord(
+          id: 'old_chapter',
+          bookId: 'imp_1',
+          idx: 1,
+          title: 'Old chapter',
+          url: 'https://example.invalid/old/1/1',
+        ),
+      ]);
+      await repo.saveChapterRaw(
+        chapterId: 'old_chapter',
+        rawText: 'Old sample.',
+        rawHash: 'old_hash',
+      );
+      for (final entry in {
+        'imp_1': 'old_chapter',
+        'bk_existing': 'target_chapter',
+      }.entries) {
+        await appDb.db.insert('reading_progress', {
+          'book_id': entry.key,
+          'chapter_id': entry.value,
+          'updated_at': 100,
+        });
+        await appDb.db.insert('download_queue', {
+          'id': 'queue_${entry.key}',
+          'chapter_id': entry.value,
+          'updated_at': 100,
+        });
+        await appDb.db.insert('render_cache', {
+          'chapter_id': entry.value,
+          'rules_version': 1,
+          'rendered_text': 'Sample rendering.',
+        });
+      }
+
+      final resolvedId = await repo.bindPendingBook(
+        bookId: 'imp_1',
+        sourceId: 's1',
+        url: targetUrl,
+      );
+
+      expect(resolvedId, 'bk_existing');
+      expect(await repo.getChapterContent('old_chapter'), isNull);
+      final content = (await repo.getChapterContent('target_chapter'))!;
+      expect(content.rawText, 'Sample original.');
+      expect(content.translatedParagraphs, ['Sample translation.']);
+      expect((await repo.getBook(resolvedId))!.lastReadChapterIdx, 120);
+      expect(await repo.getReadingProgress('imp_1'), isNull);
+      expect((await repo.getReadingProgress(resolvedId))!.chapterId,
+          'target_chapter');
+      expect((await appDb.db.query('download_queue')).single['chapter_id'],
+          'target_chapter');
+      expect((await appDb.db.query('render_cache')).single['chapter_id'],
+          'target_chapter');
+      expect(await repo.listGlossaryTerms(resolvedId), hasLength(1));
+      expect(await repo.listReplaceRules(bookId: resolvedId), hasLength(1));
+      expect(await appDb.db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
+    });
+
+    for (final targetLocked in [false, true]) {
+      test('resolves duplicate terms and rules with targetLocked=$targetLocked',
+          () async {
+        await repo.upsertGlossaryTermRecord(
+          GlossaryTermRecord(
+            id: 'target_term',
+            bookId: 'bk_existing',
+            src: 'sample term',
+            vi: 'Target value',
+            locked: targetLocked,
+          ),
+        );
+        await repo.upsertReplaceRule(
+          const ReplaceRule(
+            id: 'target_rule',
+            scope: 'book',
+            bookId: 'bk_existing',
+            pattern: 'sample typo',
+            replacement: 'Target correction',
+          ),
+        );
+        await repo.upsertReplaceRule(
+          const ReplaceRule(
+            id: 'global_rule',
+            scope: 'global',
+            pattern: 'global typo',
+            replacement: 'Global correction',
+          ),
+        );
+        final globalRules = await appDb.db.query(
+          'replace_rules',
+          where: "scope = 'global'",
+        );
+
+        final resolvedId = await repo.bindPendingBook(
+          bookId: 'imp_1',
+          sourceId: 's1',
+          url: targetUrl,
+          author: ' New author ',
+          coverUrl: ' https://example.invalid/new-cover.jpg ',
+          genre: ' New genre ',
+          status: ' ongoing ',
+          intro: ' New intro ',
+        );
+
+        final term = (await repo.listGlossaryTerms(resolvedId)).single;
+        expect(term.id, 'target_term');
+        expect(term.vi, targetLocked ? 'Target value' : 'Thuật ngữ mẫu');
+        expect(term.locked, isTrue);
+        expect(await appDb.db.query('glossary_terms'), hasLength(1));
+        final rules = await appDb.db.query(
+          'replace_rules',
+          where: "scope = 'book'",
+        );
+        expect(rules, hasLength(1));
+        expect(rules.single['id'], 'target_rule');
+        expect(rules.single['replacement'], 'Target correction');
+        expect(
+          await appDb.db.query('replace_rules', where: "scope = 'global'"),
+          globalRules,
+        );
+        final merged = (await repo.getBook(resolvedId))!;
+        expect(merged.author, 'New author');
+        expect(merged.coverUrl, 'https://example.invalid/new-cover.jpg');
+        expect(merged.genre, 'New genre');
+        expect(merged.status, 'ongoing');
+        expect(merged.intro, 'New intro');
+        expect(await appDb.db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
+      });
+    }
+
+    test('keeps higher target progress and flags when the imported book is empty',
+        () async {
+      await appDb.db.update(
+        'books',
+        {
+          'last_read_chapter_idx': 150,
+          'in_bookmark': 1,
+          'notify_enabled': 1,
+        },
+        where: 'id = ?',
+        whereArgs: ['bk_existing'],
+      );
+      await appDb.db.update(
+        'books',
+        {
+          'last_read_chapter_idx': 0,
+          'in_bookmark': 0,
+          'notify_enabled': 0,
+          'last_read_at': null,
+          'bookmarked_at': null,
+        },
+        where: 'id = ?',
+        whereArgs: ['imp_1'],
+      );
+
+      final resolvedId = await repo.bindPendingBook(
+        bookId: 'imp_1',
+        sourceId: 's1',
+        url: targetUrl,
+      );
+
+      final merged = (await repo.getBook(resolvedId))!;
+      expect(merged.lastReadChapterIdx, 150);
+      expect(merged.inHistory, isTrue);
+      expect(merged.inBookmark, isTrue);
+      expect(merged.notifyEnabled, isTrue);
+      expect(merged.lastReadAt, 200);
+      expect(merged.bookmarkedAt, 100);
+    });
+
+    test('rolls back the entire merge if deleting the redundant book fails',
+        () async {
+      final books = await appDb.db.query('books');
+      final terms = await appDb.db.query('glossary_terms');
+      final rules = await appDb.db.query('replace_rules');
+      await appDb.db.execute('''
+        CREATE TRIGGER reject_merge_delete BEFORE DELETE ON books
+        WHEN OLD.id = 'imp_1'
+        BEGIN
+          SELECT RAISE(ABORT, 'Simulated merge failure');
+        END;
+      ''');
+
+      await expectLater(
+        repo.bindPendingBook(
+          bookId: 'imp_1',
+          sourceId: 's1',
+          url: targetUrl,
+          title: 'Changed title',
+        ),
+        throwsA(isA<Exception>()),
+      );
+
+      expect(await appDb.db.query('books'), books);
+      expect(await appDb.db.query('glossary_terms'), terms);
+      expect(await appDb.db.query('replace_rules'), rules);
+      expect(await appDb.db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
+    });
+
+    test('returns the requested ID when the book no longer exists', () async {
+      final resolvedId = await repo.bindPendingBook(
+        bookId: 'missing',
+        sourceId: 's1',
+        url: targetUrl,
+      );
+
+      expect(resolvedId, 'missing');
+      expect(await appDb.db.query('books'), hasLength(2));
+    });
+
+    test('returns the original ID and keeps content on a repeated binding',
+        () async {
+      const newUrl = 'https://example.invalid/b/2';
+      final resolvedId = await repo.bindPendingBook(
+        bookId: 'imp_1',
+        sourceId: 's1',
+        url: newUrl,
+      );
+      expect(resolvedId, 'imp_1');
+      final bound = (await repo.getBook(resolvedId))!;
+      expect(bound.sourceId, 's1');
+      expect(bound.url, newUrl);
+      expect(bound.matchStatus, 'matched');
+      expect(bound.lastReadChapterIdx, 120);
+      expect(bound.inBookmark, isTrue);
+      expect(bound.notifyEnabled, isTrue);
+
+      final chapters = await appDb.db.query('chapters');
+      final raw = await appDb.db.query('chapter_raw');
+      final translations = await appDb.db.query('translations');
+      // Existing callers may continue to ignore the returned ID.
+      await repo.bindPendingBook(
+        bookId: 'bk_existing',
+        sourceId: 's1',
+        url: targetUrl,
+      );
+      expect(await appDb.db.query('chapters'), chapters);
+      expect(await appDb.db.query('chapter_raw'), raw);
+      expect(await appDb.db.query('translations'), translations);
+    });
+  });
+
   group('upsertBookPreservingState', () {
     setUp(() async {
       for (final sourceId in ['s1', 's2']) {
