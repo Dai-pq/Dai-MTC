@@ -149,7 +149,7 @@ class ModelCatalog {
         inputPricePer1MUsd: 1.50,
         outputPricePer1MUsd: 7.50,
         supportsBatchDiscount: true,
-        note: 'Flash mới nhất; giá Paid chuẩn từ 01/01/2027 ($0.75/$3.75 đến 31/12/2026).',
+        note: r'Flash mới nhất; giá Paid chuẩn từ 01/01/2027 ($0.75/$3.75 đến 31/12/2026).',
       ),
       ModelCatalogEntry(
         providerKind: AiProviderKind.gemini,
@@ -184,7 +184,7 @@ class ModelCatalog {
         displayName: 'DeepSeek Flash (Truyện Trung)',
         inputPricePer1MUsd: 0.15,
         outputPricePer1MUsd: 0.60,
-        note: 'Giá Off-Peak (Peak $0.30/$1.20 lúc 08:00-11:00 & 13:00-17:00 giờ VN T2-T6).',
+        note: r'Giá Off-Peak (Peak $0.30/$1.20 lúc 08:00-11:00 & 13:00-17:00 giờ VN T2-T6).',
       ),
       ModelCatalogEntry(
         providerKind: AiProviderKind.deepseek,
@@ -192,7 +192,7 @@ class ModelCatalog {
         displayName: 'DeepSeek V4 Pro',
         inputPricePer1MUsd: 0.66,
         outputPricePer1MUsd: 1.98,
-        note: 'Giá Off-Peak (Peak $1.32/$3.96). Văn phong mượt, giữ xưng hô dài kỳ tốt.',
+        note: r'Giá Off-Peak (Peak $1.32/$3.96). Văn phong mượt, giữ xưng hô dài kỳ tốt.',
       ),
       ModelCatalogEntry(
         providerKind: AiProviderKind.openRouter,

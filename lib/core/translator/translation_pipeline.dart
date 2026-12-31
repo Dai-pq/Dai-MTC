@@ -189,7 +189,7 @@ class TranslationPipeline {
         return bad;
       }
 
-      var defectiveIndices = findDefectiveLocalIndices();
+      final defectiveIndices = findDefectiveLocalIndices();
       var titleIssue = i == 0
           ? TranslationQualityChecker.inspectText(translatedTitle)
           : const TextIntegrityIssue();
