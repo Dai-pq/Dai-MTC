@@ -1074,6 +1074,32 @@ class BookRepository {
     return rendered;
   }
 
+  /// Áp `replace_rules` theo từng đoạn trong 1 Isolate duy nhất để bảo toàn
+  /// chỉ số 1-1 với `translations.paragraphs_json` ngay cả khi quy tắc chèn `\n\n`
+  /// hoặc xóa rỗng một đoạn (USR-02).
+  Future<List<String>> getRenderedTranslatedParagraphs({
+    required List<String> paragraphs,
+    String? bookId,
+    Duration isolateTimeout = const Duration(seconds: 3),
+  }) async {
+    if (paragraphs.isEmpty) return const [];
+    final rules = await listReplaceRules(bookId: bookId);
+    if (rules.isEmpty) return List<String>.from(paragraphs);
+    final indexed = <String, String>{
+      for (var i = 0; i < paragraphs.length; i++) '$i': paragraphs[i],
+    };
+    final res = await TextReplacerIsolate.applyBatchInIsolate(
+      chapterTexts: indexed,
+      rules: rules,
+      bookId: bookId,
+      timeout: isolateTimeout,
+    );
+    return [
+      for (var i = 0; i < paragraphs.length; i++)
+        res.renderedTexts['$i'] ?? paragraphs[i],
+    ];
+  }
+
   /// Tìm kiếm toàn văn trong các chương đã tải/dịch của 1 bộ truyện (GĐ 16.2 / SEC-05, 0 đổi DB).
   /// Dùng lọc SQLite `LIKE` cho truy vấn ASCII/CJK không phân biệt hoa-thường Unicode,
   /// và phân trang theo lô nhỏ (100 chương/lượt) cho truy vấn tiếng Việt có dấu để tránh OOM.

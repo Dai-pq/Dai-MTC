@@ -70,6 +70,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   ChapterContentRecord? _content;
   BookRepository? _repo;
   String _renderedText = '';
+  List<String> _renderedTranslatedParagraphs = const [];
   String? _streamingPreviewText;
   String? _translationStatusText;
   List<String> _translationWarnings = const [];
@@ -198,18 +199,29 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
         nextShowOriginal ? content.rawText : content.displayText;
     final repo = ref.read(bookRepositoryProvider);
     _repo = repo;
-    final rendered = nextShowOriginal
-        ? sourceText
-        : await repo.getRenderedChapterText(
-            chapterId: content.chapter.id,
-            sourceText: sourceText,
-            bookId: widget.bookId,
-          );
+    var renderedParas = const <String>[];
+    final String rendered;
+    if (nextShowOriginal) {
+      rendered = sourceText;
+    } else if (content.hasTranslation && content.translatedParagraphs != null) {
+      renderedParas = await repo.getRenderedTranslatedParagraphs(
+        paragraphs: content.translatedParagraphs!,
+        bookId: widget.bookId,
+      );
+      rendered = renderedParas.where((p) => p.trim().isNotEmpty).join('\n\n');
+    } else {
+      rendered = await repo.getRenderedChapterText(
+        chapterId: content.chapter.id,
+        sourceText: sourceText,
+        bookId: widget.bookId,
+      );
+    }
     if (!mounted) return;
     setState(() {
       _showOriginal = nextShowOriginal;
       _bilingualMode = nextBilingual;
       _renderedText = rendered;
+      _renderedTranslatedParagraphs = renderedParas;
     });
   }
 
@@ -217,17 +229,22 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     if (!_bilingualMode || _showOriginal || _content?.hasTranslation != true) {
       return _renderedText;
     }
-    final viParas = _renderedText
-        .split('\n\n')
-        .where((p) => p.trim().isNotEmpty)
-        .toList();
+    final viParas = _renderedTranslatedParagraphs.isNotEmpty
+        ? _renderedTranslatedParagraphs
+        : _renderedText
+            .split('\n\n')
+            .where((p) => p.trim().isNotEmpty)
+            .toList();
     final rawParas = (_content?.rawText ?? '')
         .split(RegExp(r'\r?\n+'))
         .where((p) => p.trim().isNotEmpty)
         .toList();
     final buf = StringBuffer();
+    var wroteAny = false;
     for (var i = 0; i < viParas.length; i++) {
-      if (i > 0) buf.write('\n\n');
+      if (viParas[i].trim().isEmpty) continue;
+      if (wroteAny) buf.write('\n\n');
+      wroteAny = true;
       buf.write(viParas[i]);
       if (i < rawParas.length) {
         buf.write('\n(${rawParas[i]})');
@@ -329,18 +346,28 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
             : 0.0;
 
     var rendered = '';
+    var renderedParas = const <String>[];
     if (content != null) {
       final baseText =
           (_showOriginal && content.hasTranslation)
               ? content.rawText
               : content.displayText;
-      rendered = (_showOriginal && content.hasTranslation)
-          ? baseText
-          : await repo.getRenderedChapterText(
-              chapterId: content.chapter.id,
-              sourceText: baseText,
-              bookId: widget.bookId,
-            );
+      if (_showOriginal && content.hasTranslation) {
+        rendered = baseText;
+      } else if (content.hasTranslation &&
+          content.translatedParagraphs != null) {
+        renderedParas = await repo.getRenderedTranslatedParagraphs(
+          paragraphs: content.translatedParagraphs!,
+          bookId: widget.bookId,
+        );
+        rendered = renderedParas.where((p) => p.trim().isNotEmpty).join('\n\n');
+      } else {
+        rendered = await repo.getRenderedChapterText(
+          chapterId: content.chapter.id,
+          sourceText: baseText,
+          bookId: widget.bookId,
+        );
+      }
       if (!mounted || gen != _loadGeneration) return;
       await repo.saveReadingProgress(
         bookId: widget.bookId,
@@ -359,6 +386,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       _chapters = chapters;
       _content = content;
       _renderedText = rendered;
+      _renderedTranslatedParagraphs = renderedParas;
       _sourceLang = sourceLang;
       _fetchError = fetchError;
       _progress =
@@ -1518,10 +1546,12 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     ReaderSettings settings,
     ReaderColorTheme theme,
   ) {
-    final paras = _renderedText
-        .split('\n\n')
-        .where((p) => p.trim().isNotEmpty)
-        .toList();
+    final paras = _renderedTranslatedParagraphs.isNotEmpty
+        ? _renderedTranslatedParagraphs
+        : _renderedText
+            .split('\n\n')
+            .where((p) => p.trim().isNotEmpty)
+            .toList();
     final rawParas = _bilingualMode
         ? (_content?.rawText ?? '')
             .split(RegExp(r'\r?\n+'))
@@ -1542,23 +1572,24 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     );
     return [
       for (var i = 0; i < paras.length; i++)
-        GestureDetector(
-          behavior: HitTestBehavior.translucent,
-          onLongPress: () => _promptAndRetranslateParagraph(i),
-          child: Padding(
-            padding: const EdgeInsets.only(bottom: 14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(paras[i], style: style),
-                if (_bilingualMode && i < rawParas.length) ...[
-                  const SizedBox(height: 4),
-                  Text(rawParas[i], style: rawStyle),
+        if (paras[i].trim().isNotEmpty)
+          GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onLongPress: () => _promptAndRetranslateParagraph(i),
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(paras[i], style: style),
+                  if (_bilingualMode && i < rawParas.length) ...[
+                    const SizedBox(height: 4),
+                    Text(rawParas[i], style: rawStyle),
+                  ],
                 ],
-              ],
+              ),
             ),
           ),
-        ),
     ];
   }
 }
