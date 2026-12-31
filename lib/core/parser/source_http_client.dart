@@ -54,17 +54,28 @@ class SourceFetchException implements Exception {
   String toString() => 'SourceFetchException: $message';
 }
 
+typedef MonotonicElapsedFn = Duration Function();
+typedef DelayFn = Future<void> Function(Duration duration);
+
 /// HTTP client cho nguồn truyện: hỗ trợ `mirror_urls[]` fallback, `headers_json`,
 /// giải mã GB18030/UTF-8, giới hạn tần suất lịch sự theo domain và phát hiện Cloudflare (403/503).
 class SourceHttpClient {
   SourceHttpClient({
     Dio? dio,
     this.minIntervalPerDomain = const Duration(milliseconds: 1000),
-  }) : _dio = dio ?? Dio();
+    MonotonicElapsedFn? elapsedProvider,
+    DelayFn? delayFn,
+  })  : _dio = dio ?? Dio(),
+        _delay = delayFn ?? ((duration) => Future<void>.delayed(duration)) {
+    _elapsed = elapsedProvider ?? (() => _stopwatch.elapsed);
+  }
 
   final Dio _dio;
   final Duration minIntervalPerDomain;
-  final Map<String, DateTime> _lastRequestByHost = {};
+  final Stopwatch _stopwatch = Stopwatch()..start();
+  late final MonotonicElapsedFn _elapsed;
+  final DelayFn _delay;
+  final Map<String, Duration> _nextAllowedByHost = {};
 
   static const String defaultUserAgent =
       'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 '
@@ -197,14 +208,15 @@ class SourceHttpClient {
   Future<void> _respectRateLimit(String host) async {
     if (minIntervalPerDomain <= Duration.zero) return;
     final key = host.toLowerCase();
-    final prev = _lastRequestByHost[key];
-    final now = DateTime.now();
-    if (prev != null) {
-      final elapsed = now.difference(prev);
-      if (elapsed < minIntervalPerDomain) {
-        await Future<void>.delayed(minIntervalPerDomain - elapsed);
-      }
+    final now = _elapsed();
+    final scheduled = _nextAllowedByHost[key];
+    if (scheduled == null || scheduled <= now) {
+      _nextAllowedByHost[key] = now + minIntervalPerDomain;
+      return;
     }
-    _lastRequestByHost[key] = DateTime.now();
+    // Reserve the slot before yielding so concurrent requests queue in order.
+    _nextAllowedByHost[key] = scheduled + minIntervalPerDomain;
+    final wait = scheduled - now;
+    await _delay(wait);
   }
 }
