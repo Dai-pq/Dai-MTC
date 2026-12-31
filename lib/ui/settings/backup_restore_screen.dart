@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/ai/ai_error_formatter.dart';
 import '../../core/storage/backup_service.dart';
 import '../../core/storage/providers.dart';
+import '../../workers/download_queue_worker.dart';
 
 /// Màn hình Sao lưu & Khôi phục dữ liệu cục bộ an toàn (GĐ 14.4).
 /// Tuyệt đối không xuất API Key và Cookie Cloudflare.
@@ -68,6 +69,16 @@ class _BackupRestoreScreenState extends ConsumerState<BackupRestoreScreen> {
     });
     try {
       final db = ref.read(appDatabaseProvider).db;
+      final coordinatorRunning = ref.read(queueCoordinatorProvider).isRunning;
+      final hasFreshRunning = await DownloadQueueWorker.hasFreshRunningItems(db);
+      if (coordinatorRunning || hasFreshRunning) {
+        if (!mounted) return;
+        setState(() {
+          _statusMessage =
+              'Không thể khôi phục sao lưu khi hàng đợi tải/dịch đang chạy. Hãy tạm dừng hàng đợi trước rồi thử lại.';
+        });
+        return;
+      }
       final report = await BackupService.importBackup(db, raw);
       ref.invalidate(historyBooksProvider);
       ref.invalidate(bookmarkedBooksProvider);
