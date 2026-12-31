@@ -1,0 +1,9 @@
+OpenNovelAI is an open-source (GNU GPL-3.0), Local-First novel reader and translator for Android and Windows.
+
+Key Features:
+- Bring Your Own Source (JSON / Legado 3.0 static HTML importer): zero hardcoded domains, zero proprietary servers.
+- Bring Your Own AI Key (Gemini, DeepSeek, OpenRouter, OpenAI-compatible, Ollama) plus offline VietPhrase dictionary mode (0 API key).
+- 3-tier translation pipeline with Chinese/Korean genre profiles, character gender lock in Glossary, SSE live streaming, Batch API (-50%), and automatic defective-paragraph retry.
+- Non-destructive Vietnamese Unicode text replacement rules (running in Isolate with render cache).
+- Clean reader with vertical scroll, TextPainter pagination, auto-scroll, 8 color themes, line-height control, bundled SIL OFL 1.1 Vietnamese fonts, in-book search, and pure-Dart EPUB export.
+- Local SQLite storage, secret-free JSON backup/restore, background download queue, and new-chapter checks.

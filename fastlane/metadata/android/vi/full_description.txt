@@ -1,0 +1,9 @@
+OpenNovelAI là ứng dụng đọc truyện và dịch thuật mã nguồn mở (GNU GPL-3.0), hoạt động cục bộ (Local-First) trên Android và Windows.
+
+Tính năng nổi bật:
+- Tự thêm kho nguồn truyện (SourceRule JSON & nhập nguồn tĩnh Legado 3.0), không hardcode tên miền, không máy chủ trung gian.
+- Hỗ trợ dịch AI theo mô hình BYOK (Gemini, DeepSeek, OpenRouter, OpenAI-compatible, Ollama) và chế độ VietPhrase offline hoàn toàn miễn phí (0 API Key).
+- Pipeline dịch 3 tầng hỗ trợ tách văn phong Trung/Hàn (3 mức Hán-Việt), khóa giới tính nhân vật qua Glossary, streaming SSE trực tiếp, kiểm tra sót chữ/thiếu đoạn & dịch lại từng đoạn ngay trong Trình Đọc.
+- Thay thế chữ lỗi toàn truyện không phá hủy bản gốc (Unicode tiếng Việt chuẩn, chạy trên Isolate).
+- Trình đọc mượt mà: Cuộn dọc, Lật trang chuẩn TextPainter, Tự động cuộn, 8 màu nền, chỉnh giãn dòng, 3 bộ font mở SIL OFL 1.1, tìm kiếm toàn truyện và xuất EPUB 3.0 offline.
+- Lưu trữ SQLite cục bộ, sao lưu/khôi phục JSON lọc sạch khóa bảo mật, hàng đợi tải/dịch nền và thông báo chương mới.
