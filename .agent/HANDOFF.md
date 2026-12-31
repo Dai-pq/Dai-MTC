@@ -1,12 +1,12 @@
 # HANDOFF — Bàn giao nhanh phiên mới
 
-- **Trạng thái:** **CI XANH 100% — CHỜ ĐIỆN THOẠI TEST THẬT.**
-  - Commit code: `2c99bdb` (`0.4.0+5` trên `main`), CI full build **`52978959529`** PASS 3/3 job (`No issues found`, `127/127` tests, Windows E2E PASS, Android APK ký release keystore cố định PASS).
-  - Bản dựng sẵn trên đĩa (SHA256 khớp 3/3):
-    - Android ARM64 (khuyên dùng): `build_artifacts/v040_rc/open-novel-ai-android-apk/OpenNovelAI-android-arm64-v8a.apk`
-    - Android Universal: `build_artifacts/v040_rc/open-novel-ai-android-apk/OpenNovelAI-android-universal.apk`
-    - Windows x64 (đã giải nén & chạy thử OK, `110.7 MB` RAM): `build_artifacts/v040_rc/windows_app/open_novel_ai.exe`
-- **Ràng buộc:** Không chạy `flutter`/`dart` cục bộ; chỉ thao tác đúng package `com.opennovelai.open_novel_ai` khi dùng ADB; không chụp màn hình khi có API Key; không gắn tag phát hành trước khi người dùng duyệt.
-- **Task kế tiếp:** Khi người dùng kết nối điện thoại → `adb install -r build_artifacts/v040_rc/open-novel-ai-android-apk/OpenNovelAI-android-arm64-v8a.apk` và kiểm chứng thực tế các tính năng `0.4.0+5`.
-- **Prompt 1 dòng:**
-  `Đọc .agent/RULES.md, .agent/STATE.md và .agent/HANDOFF.md rồi cài đè APK 0.4.0+5 tại build_artifacts/v040_rc/open-novel-ai-android-apk/OpenNovelAI-android-arm64-v8a.apk lên điện thoại để smoke test thực tế.`
+- **Nhánh hiện tại:** `fix/qa-hardening` (rẽ từ `main` tại `6165248`, `0.4.0+5`; chưa tag, chưa phát hành).
+- **Đã hoàn tất GĐ 2 QA Hardening (4 Wave, 27/27 mã P0 + P1 trong `docs/TEST_PLAN.md`):**
+  - **Wave 1 (5 mã):** `DEV-01`, `NET-01`, `DEV-02`, `CON-05`, `CON-04` (+ rà tĩnh Wave 1).
+  - **Wave 2 (8 mã):** `CON-01`, `CON-07`, `CON-02`, `CON-06`, `CON-03`, `SYNC-01`, `SYNC-02`, `SEC-02` (+ rà tĩnh Wave 2).
+  - **Wave 3 (5 mã):** `SEC-03`, `SEC-01`, `AI-01` + `SYNC-04`, `AI-02` (+ rà tĩnh Wave 3).
+  - **Wave 4 (9 mã):** `AI-03`, `NET-04`, `SEC-04`, `AI-04`, `DEV-03`, `DEV-04`, `NET-02`, `NET-03`, `USR-01`.
+- **Bất biến giữ nguyên:** `AppDatabase.schemaVersion == 2`, 0 thư viện mới trong `pubspec.yaml`, 0 hardcode tên miền thật, 0 gọi API trả phí thật, 0 đụng dữ liệu điện thoại.
+- **Chưa làm (5 mã P2/P3 để lại sau):** `SYNC-03`, `DEV-05`, `SEC-05`, `USR-02`, `USR-03`.
+- **Trạng thái CI:** Đang đẩy `fix/qa-hardening` lên GitHub Actions CI kiểm chứng toàn bộ `flutter analyze` + `flutter test` + Windows/Android build.
+- **Giới hạn phần cứng thật:** Chưa chạy kiểm chứng thực tế trên điện thoại Android (Doze OEM, cài đè APK, nhập API key thật, WebView Cloudflare sống) và chưa kiểm chứng `ENOSPC` đĩa vật lý thật.
