@@ -169,7 +169,7 @@ class _RankingScreenState extends ConsumerState<RankingScreen> {
   }
 }
 
-class _RankingListTab extends ConsumerWidget {
+class _RankingListTab extends ConsumerStatefulWidget {
   const _RankingListTab({
     required this.source,
     required this.section,
@@ -183,12 +183,39 @@ class _RankingListTab extends ConsumerWidget {
   final Future<void> Function() onRefresh;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final manager = ref.watch(sourceRepoManagerProvider);
+  ConsumerState<_RankingListTab> createState() => _RankingListTabState();
+}
 
+class _RankingListTabState extends ConsumerState<_RankingListTab> {
+  late Future<ExploreCacheEntry?> _sectionFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    _sectionFuture = _loadSection();
+  }
+
+  @override
+  void didUpdateWidget(covariant _RankingListTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.source.id != widget.source.id ||
+        oldWidget.section != widget.section ||
+        oldWidget.reloadTick != widget.reloadTick) {
+      _sectionFuture = _loadSection();
+    }
+  }
+
+  Future<ExploreCacheEntry?> _loadSection() {
+    return ref.read(sourceRepoManagerProvider).getExploreSection(
+          sourceId: widget.source.id,
+          section: widget.section,
+        );
+  }
+
+  @override
+  Widget build(BuildContext context) {
     return FutureBuilder<ExploreCacheEntry?>(
-      key: ValueKey('${source.id}_${section}_$reloadTick'),
-      future: manager.getExploreSection(sourceId: source.id, section: section),
+      future: _sectionFuture,
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
           return const Center(child: CircularProgressIndicator());
@@ -202,7 +229,7 @@ class _RankingListTab extends ConsumerWidget {
                 const Text('Chưa có dữ liệu xếp hạng trong cache.'),
                 const SizedBox(height: 10),
                 OutlinedButton.icon(
-                  onPressed: onRefresh,
+                  onPressed: widget.onRefresh,
                   icon: const Icon(Icons.sync, size: 18),
                   label: const Text('Đồng bộ ngay'),
                 ),
@@ -212,7 +239,7 @@ class _RankingListTab extends ConsumerWidget {
         }
 
         return RefreshIndicator(
-          onRefresh: onRefresh,
+          onRefresh: widget.onRefresh,
           child: ListView.separated(
             physics: const AlwaysScrollableScrollPhysics(),
             padding: const EdgeInsets.all(12),

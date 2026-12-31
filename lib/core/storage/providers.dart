@@ -120,6 +120,11 @@ final enabledSourcesProvider =
 
 final selectedExploreSourceIdProvider = StateProvider<String?>((ref) => null);
 
+/// Bộ đếm phiên bản mục lục/nguồn theo `bookId` để `ReaderScreen` làm mới cache
+/// danh sách chương khi mục lục được đồng bộ hoặc truyện đổi nguồn (PERF-05).
+final bookTocVersionProvider =
+    StateProvider.family<int, String>((ref, bookId) => 0);
+
 final shelfSortProvider = StateProvider<ShelfSortOrder>(
   (ref) => ShelfSortOrder.lastReadDesc,
 );

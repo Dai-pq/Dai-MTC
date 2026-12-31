@@ -264,166 +264,190 @@ class _ExploreSourceBodyState extends ConsumerState<_ExploreSourceBody> {
         final featured = _filter.apply(rawFeatured);
         final latest = _filter.apply(rawLatest);
 
-        return RefreshIndicator(
-          onRefresh: () => _refreshExplore(showFeedback: true),
-          child: ListView(
-            physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.all(16),
-            children: [
-              Row(
-                children: [
-                  const Text(
-                    'Nguồn:',
-                    style: TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: DropdownButton<String>(
-                      isExpanded: true,
-                      value: widget.activeSource.id,
-                      items: widget.sources
-                          .map(
-                            (s) => DropdownMenuItem(
-                              value: s.id,
-                              child: Text('${s.name} (${s.lang.toUpperCase()})'),
+        return LayoutBuilder(
+          builder: (context, constraints) {
+            final columns = constraints.maxWidth >= 600 ? 5 : 3;
+            final sliverGridDelegate =
+                SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: columns,
+              childAspectRatio: 0.58,
+              crossAxisSpacing: 10,
+              mainAxisSpacing: 12,
+            );
+
+            return RefreshIndicator(
+              onRefresh: () => _refreshExplore(showFeedback: true),
+              child: CustomScrollView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                slivers: [
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+                    sliver: SliverToBoxAdapter(
+                      child: Row(
+                        children: [
+                          const Text(
+                            'Nguồn:',
+                            style: TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: DropdownButton<String>(
+                              isExpanded: true,
+                              value: widget.activeSource.id,
+                              items: widget.sources
+                                  .map(
+                                    (s) => DropdownMenuItem(
+                                      value: s.id,
+                                      child: Text(
+                                        '${s.name} (${s.lang.toUpperCase()})',
+                                      ),
+                                    ),
+                                  )
+                                  .toList(),
+                              onChanged: (v) {
+                                if (v != null) widget.onSelectSource(v);
+                              },
                             ),
-                          )
-                          .toList(),
-                      onChanged: (v) {
-                        if (v != null) widget.onSelectSource(v);
-                      },
+                          ),
+                          const SizedBox(width: 4),
+                          IconButton(
+                            tooltip: 'Bộ lọc nâng cao',
+                            icon: Badge(
+                              isLabelVisible: _filter.isActive,
+                              label: Text('${_filter.activeCount}'),
+                              child: const Icon(Icons.filter_list),
+                            ),
+                            onPressed: () async {
+                              final next = await BookFilterSheet.show(
+                                context,
+                                initial: _filter,
+                                showSourceLangFilter: false,
+                              );
+                              if (next != null && mounted) {
+                                setState(() => _filter = next);
+                              }
+                            },
+                          ),
+                          if (_refreshing)
+                            const SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          else
+                            IconButton(
+                              tooltip: 'Đồng bộ metadata',
+                              icon: const Icon(Icons.refresh),
+                              onPressed: () =>
+                                  _refreshExplore(showFeedback: true),
+                            ),
+                        ],
+                      ),
                     ),
                   ),
-                  const SizedBox(width: 4),
-                  IconButton(
-                    tooltip: 'Bộ lọc nâng cao',
-                    icon: Badge(
-                      isLabelVisible: _filter.isActive,
-                      label: Text('${_filter.activeCount}'),
-                      child: const Icon(Icons.filter_list),
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                    sliver: SliverToBoxAdapter(
+                      child: _SectionHeader(
+                        title: 'Đề cử',
+                        count: featured.length,
+                      ),
                     ),
-                    onPressed: () async {
-                      final next = await BookFilterSheet.show(
-                        context,
-                        initial: _filter,
-                        showSourceLangFilter: false,
-                      );
-                      if (next != null && mounted) {
-                        setState(() => _filter = next);
-                      }
-                    },
                   ),
-                  if (_refreshing)
-                    const SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: CircularProgressIndicator(strokeWidth: 2),
+                  if (featured.isEmpty)
+                    SliverPadding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 12,
+                      ),
+                      sliver: SliverToBoxAdapter(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _filter.isActive && rawFeatured.isNotEmpty
+                                  ? 'Không có truyện đề cử khớp bộ lọc nâng cao.'
+                                  : (_refreshing
+                                      ? 'Đang tự động tải danh sách đề cử (0 token AI)...'
+                                      : 'Chưa có cache đề cử cho nguồn này (chỉ tải metadata khi đồng bộ).'),
+                            ),
+                            const SizedBox(height: 8),
+                            if (_filter.isActive && rawFeatured.isNotEmpty)
+                              OutlinedButton.icon(
+                                onPressed: () => setState(
+                                  () => _filter = const BookFilterCriteria(),
+                                ),
+                                icon:
+                                    const Icon(Icons.filter_alt_off, size: 18),
+                                label: const Text('Xóa bộ lọc'),
+                              )
+                            else
+                              OutlinedButton.icon(
+                                onPressed: _refreshing
+                                    ? null
+                                    : () =>
+                                        _refreshExplore(showFeedback: true),
+                                icon: const Icon(Icons.sync, size: 18),
+                                label: const Text('Đồng bộ ngay'),
+                              ),
+                          ],
+                        ),
+                      ),
                     )
                   else
-                    IconButton(
-                      tooltip: 'Đồng bộ metadata',
-                      icon: const Icon(Icons.refresh),
-                      onPressed: () => _refreshExplore(showFeedback: true),
+                    SliverPadding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      sliver: SliverGrid.builder(
+                        itemCount: featured.length,
+                        gridDelegate: sliverGridDelegate,
+                        itemBuilder: (context, index) {
+                          final item = featured[index];
+                          return _ExploreCoverCard(
+                            item: item,
+                            onTap: () => widget.onTapBook(item),
+                          );
+                        },
+                      ),
+                    ),
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(16, 20, 16, 8),
+                    sliver: SliverToBoxAdapter(
+                      child: _SectionHeader(
+                        title: 'Mới cập nhật',
+                        count: latest.length,
+                      ),
+                    ),
+                  ),
+                  if (latest.isEmpty)
+                    SliverPadding(
+                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+                      sliver: SliverToBoxAdapter(
+                        child: Text(
+                          _filter.isActive && rawLatest.isNotEmpty
+                              ? 'Không có truyện mới cập nhật khớp bộ lọc nâng cao.'
+                              : (_refreshing
+                                  ? 'Đang tải mục Mới cập nhật...'
+                                  : 'Chưa có cache mục Mới cập nhật.'),
+                        ),
+                      ),
+                    )
+                  else
+                    SliverPadding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+                      sliver: SliverGrid.builder(
+                        itemCount: latest.length,
+                        gridDelegate: sliverGridDelegate,
+                        itemBuilder: (context, index) {
+                          final item = latest[index];
+                          return _ExploreCoverCard(
+                            item: item,
+                            onTap: () => widget.onTapBook(item),
+                          );
+                        },
+                      ),
                     ),
                 ],
               ),
-              const SizedBox(height: 12),
-              _SectionHeader(title: 'Đề cử', count: featured.length),
-              const SizedBox(height: 8),
-              if (featured.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        _filter.isActive && rawFeatured.isNotEmpty
-                            ? 'Không có truyện đề cử khớp bộ lọc nâng cao.'
-                            : (_refreshing
-                                ? 'Đang tự động tải danh sách đề cử (0 token AI)...'
-                                : 'Chưa có cache đề cử cho nguồn này (chỉ tải metadata khi đồng bộ).'),
-                      ),
-                      const SizedBox(height: 8),
-                      if (_filter.isActive && rawFeatured.isNotEmpty)
-                        OutlinedButton.icon(
-                          onPressed: () => setState(
-                            () => _filter = const BookFilterCriteria(),
-                          ),
-                          icon: const Icon(Icons.filter_alt_off, size: 18),
-                          label: const Text('Xóa bộ lọc'),
-                        )
-                      else
-                        OutlinedButton.icon(
-                          onPressed: _refreshing
-                              ? null
-                              : () => _refreshExplore(showFeedback: true),
-                          icon: const Icon(Icons.sync, size: 18),
-                          label: const Text('Đồng bộ ngay'),
-                        ),
-                    ],
-                  ),
-                )
-              else
-                _ExploreCoverGrid(
-                  items: featured,
-                  onTapBook: widget.onTapBook,
-                ),
-              const SizedBox(height: 20),
-              _SectionHeader(title: 'Mới cập nhật', count: latest.length),
-              const SizedBox(height: 8),
-              if (latest.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  child: Text(
-                    _filter.isActive && rawLatest.isNotEmpty
-                        ? 'Không có truyện mới cập nhật khớp bộ lọc nâng cao.'
-                        : (_refreshing
-                            ? 'Đang tải mục Mới cập nhật...'
-                            : 'Chưa có cache mục Mới cập nhật.'),
-                  ),
-                )
-              else
-                _ExploreCoverGrid(
-                  items: latest,
-                  onTapBook: widget.onTapBook,
-                ),
-            ],
-          ),
-        );
-      },
-    );
-  }
-}
-
-class _ExploreCoverGrid extends StatelessWidget {
-  const _ExploreCoverGrid({
-    required this.items,
-    required this.onTapBook,
-  });
-
-  final List<ExploreBookItem> items;
-  final ValueChanged<ExploreBookItem> onTapBook;
-
-  @override
-  Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final columns = constraints.maxWidth >= 600 ? 5 : 3;
-        return GridView.builder(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          itemCount: items.length,
-          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: columns,
-            childAspectRatio: 0.58,
-            crossAxisSpacing: 10,
-            mainAxisSpacing: 12,
-          ),
-          itemBuilder: (context, index) {
-            final item = items[index];
-            return _ExploreCoverCard(
-              item: item,
-              onTap: () => onTapBook(item),
             );
           },
         );

@@ -120,6 +120,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   int _loadGeneration = 0;
   String? _translatingChapterId;
   List<ChapterRecord> _chapters = const [];
+  String? _cachedChaptersBookId;
+  String? _cachedChaptersSourceId;
+  String? _cachedChaptersBookUrl;
+  int? _cachedChaptersTotalCount;
+  int? _cachedChaptersTocVersion;
   ChapterContentRecord? _content;
   BookRepository? _repo;
   String _renderedText = '';
@@ -349,9 +354,20 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     });
     final repo = ref.read(bookRepositoryProvider);
     _repo = repo;
-    final chapters = await repo.listChapters(widget.bookId);
-    if (!mounted || gen != _loadGeneration) return;
     final book = await repo.getBook(widget.bookId);
+    if (!mounted || gen != _loadGeneration) return;
+    final tocVersion = ref.read(bookTocVersionProvider(widget.bookId));
+    final needsReloadChapters = forceFetch ||
+        _chapters.isEmpty ||
+        _cachedChaptersBookId != widget.bookId ||
+        _cachedChaptersTocVersion != tocVersion ||
+        _cachedChaptersSourceId != book?.sourceId ||
+        _cachedChaptersBookUrl != book?.url ||
+        _cachedChaptersTotalCount != book?.totalChapters ||
+        !_chapters.any((c) => c.id == chapterId);
+    final chapters = needsReloadChapters
+        ? await repo.listChapters(widget.bookId)
+        : _chapters;
     if (!mounted || gen != _loadGeneration) return;
     var content = await repo.getChapterContent(chapterId);
     if (!mounted || gen != _loadGeneration) return;
@@ -461,6 +477,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     if (!mounted || gen != _loadGeneration) return;
     _progressNotifier.value =
         savedProgress?.chapterId == chapterId ? savedProgress!.scrollPercent : 0.0;
+    _cachedChaptersBookId = widget.bookId;
+    _cachedChaptersSourceId = book?.sourceId;
+    _cachedChaptersBookUrl = book?.url;
+    _cachedChaptersTotalCount = book?.totalChapters;
+    _cachedChaptersTocVersion = tocVersion;
     setState(() {
       _chapters = chapters;
       _content = content;
@@ -1056,8 +1077,26 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     }
   }
 
+  Future<void> _refreshCachedChapters() async {
+    final repo = ref.read(bookRepositoryProvider);
+    final book = await repo.getBook(widget.bookId);
+    final chapters = await repo.listChapters(widget.bookId);
+    if (!mounted) return;
+    _cachedChaptersBookId = widget.bookId;
+    _cachedChaptersSourceId = book?.sourceId;
+    _cachedChaptersBookUrl = book?.url;
+    _cachedChaptersTotalCount = book?.totalChapters;
+    _cachedChaptersTocVersion = ref.read(bookTocVersionProvider(widget.bookId));
+    setState(() => _chapters = chapters);
+  }
+
   @override
   Widget build(BuildContext context) {
+    ref.listen<int>(bookTocVersionProvider(widget.bookId), (prev, next) {
+      if (prev != null && prev != next && mounted) {
+        unawaited(_refreshCachedChapters());
+      }
+    });
     final settings = ref.watch(readerSettingsProvider);
     final theme = settings.colorTheme;
     final title = _content?.displayTitle ?? 'Đang tải...';
