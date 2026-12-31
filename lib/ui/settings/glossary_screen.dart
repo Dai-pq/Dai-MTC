@@ -50,89 +50,18 @@ class _GlossaryScreenState extends ConsumerState<GlossaryScreen> {
   }
 
   Future<void> _showTermDialog({GlossaryTermRecord? existing}) async {
-    final srcCtrl = TextEditingController(text: existing?.src ?? '');
-    final viCtrl = TextEditingController(text: existing?.vi ?? '');
-    final initialType = (existing != null && _supportedTypes.contains(existing.type))
-        ? existing.type
-        : 'char_m';
-    var selectedType = initialType;
-    var locked = existing?.locked ?? true;
-
-    final confirmed = await showDialog<bool>(
+    final result = await showDialog<
+        ({String src, String vi, String type, bool locked})>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          title: Text(
-            existing == null
-                ? 'Thêm thuật ngữ Glossary'
-                : 'Sửa thuật ngữ / giới tính',
-          ),
-          content: SizedBox(
-            width: 380,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: srcCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Từ gốc (Hán/Hàn/Anh/...)',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: viCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Nghĩa tiếng Việt cố định',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                DropdownButtonFormField<String>(
-                  initialValue: selectedType,
-                  decoration: const InputDecoration(
-                    labelText: 'Phân loại & Khóa giới tính',
-                    border: OutlineInputBorder(),
-                  ),
-                  items: _supportedTypes
-                      .map(
-                        (t) => DropdownMenuItem(
-                          value: t,
-                          child: Text(TranslationPromptCodec.genderDisplayLabel(t)),
-                        ),
-                      )
-                      .toList(),
-                  onChanged: (v) {
-                    if (v != null) setDialogState(() => selectedType = v);
-                  },
-                ),
-                const SizedBox(height: 8),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Khóa thuật ngữ (ưu tiên tuyệt đối)'),
-                  value: locked,
-                  onChanged: (v) => setDialogState(() => locked = v),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('Hủy'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text('Lưu'),
-            ),
-          ],
-        ),
+      builder: (_) => _GlossaryTermDialog(
+        existing: existing,
+        supportedTypes: _supportedTypes,
       ),
     );
 
-    if (confirmed != true) return;
-    final src = srcCtrl.text.trim();
-    final vi = viCtrl.text.trim();
+    if (result == null || !mounted) return;
+    final src = result.src.trim();
+    final vi = result.vi.trim();
     if (src.isEmpty || vi.isEmpty) return;
 
     await ref.read(bookRepositoryProvider).upsertGlossaryTermRecord(
@@ -142,8 +71,8 @@ class _GlossaryScreenState extends ConsumerState<GlossaryScreen> {
             bookId: existing?.bookId ?? widget.bookId,
             src: src,
             vi: vi,
-            type: selectedType,
-            locked: locked,
+            type: result.type,
+            locked: result.locked,
             hits: existing?.hits ?? 1,
           ),
         );
@@ -316,6 +245,121 @@ class _GlossaryScreenState extends ConsumerState<GlossaryScreen> {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _GlossaryTermDialog extends StatefulWidget {
+  const _GlossaryTermDialog({
+    required this.existing,
+    required this.supportedTypes,
+  });
+
+  final GlossaryTermRecord? existing;
+  final List<String> supportedTypes;
+
+  @override
+  State<_GlossaryTermDialog> createState() => _GlossaryTermDialogState();
+}
+
+class _GlossaryTermDialogState extends State<_GlossaryTermDialog> {
+  late final TextEditingController _srcCtrl;
+  late final TextEditingController _viCtrl;
+  late String _selectedType;
+  late bool _locked;
+
+  @override
+  void initState() {
+    super.initState();
+    final existing = widget.existing;
+    _srcCtrl = TextEditingController(text: existing?.src ?? '');
+    _viCtrl = TextEditingController(text: existing?.vi ?? '');
+    _selectedType = (existing != null &&
+            widget.supportedTypes.contains(existing.type))
+        ? existing.type
+        : 'char_m';
+    _locked = existing?.locked ?? true;
+  }
+
+  @override
+  void dispose() {
+    _srcCtrl.dispose();
+    _viCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(
+        widget.existing == null
+            ? 'Thêm thuật ngữ Glossary'
+            : 'Sửa thuật ngữ / giới tính',
+      ),
+      content: SizedBox(
+        width: 380,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: _srcCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Từ gốc (Hán/Hàn/Anh/...)',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _viCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Nghĩa tiếng Việt cố định',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<String>(
+              initialValue: _selectedType,
+              decoration: const InputDecoration(
+                labelText: 'Phân loại & Khóa giới tính',
+                border: OutlineInputBorder(),
+              ),
+              items: widget.supportedTypes
+                  .map(
+                    (t) => DropdownMenuItem(
+                      value: t,
+                      child: Text(TranslationPromptCodec.genderDisplayLabel(t)),
+                    ),
+                  )
+                  .toList(),
+              onChanged: (v) {
+                if (v != null) setState(() => _selectedType = v);
+              },
+            ),
+            const SizedBox(height: 8),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Khóa thuật ngữ (ưu tiên tuyệt đối)'),
+              value: _locked,
+              onChanged: (v) => setState(() => _locked = v),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Hủy'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop((
+            src: _srcCtrl.text,
+            vi: _viCtrl.text,
+            type: _selectedType,
+            locked: _locked,
+          )),
+          child: const Text('Lưu'),
+        ),
+      ],
     );
   }
 }

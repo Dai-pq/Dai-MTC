@@ -57,67 +57,19 @@ class _AiOnboardingScreenState extends ConsumerState<AiOnboardingScreen> {
   }
 
   Future<void> _importVietPhraseLayer(VietPhraseLayer layer) async {
-    final textCtrl = TextEditingController();
-    final pathCtrl = TextEditingController();
-    final confirmed = await showDialog<bool>(
+    final result = await showDialog<({String filePath, String rawText})>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Nạp ${layer.displayLabel}'),
-        content: SizedBox(
-          width: 440,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                TextField(
-                  controller: pathCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Đường dẫn tệp .txt cục bộ (dùng cho từ điển lớn)',
-                    hintText: r'Vd: /sdcard/Download/VietPhrase.txt hoặc E:\Dict\VietPhrase.txt',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                ),
-                const SizedBox(height: 10),
-                const Text(
-                  'Hoặc dán nhanh danh sách từ bên dưới (ưu tiên đọc từ tệp nếu có nhập đường dẫn):',
-                  style: TextStyle(fontSize: 12),
-                ),
-                const SizedBox(height: 6),
-                TextField(
-                  controller: textCtrl,
-                  maxLines: 8,
-                  decoration: const InputDecoration(
-                    hintText: 'Định dạng chuẩn:\n韩立=Hàn Lập\n筑基期=Trúc Cơ kỳ/Trúc Cơ giai đoạn',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Hủy'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Lưu từ điển'),
-          ),
-        ],
-      ),
+      builder: (_) => _ImportVietPhraseDialog(layer: layer),
     );
-    if (confirmed != true || !mounted) return;
+    if (result == null || !mounted) return;
     try {
       final store = VietPhraseDictionaryStore();
-      final filePath = pathCtrl.text.trim();
+      final filePath = result.filePath.trim();
       final int count;
       if (filePath.isNotEmpty) {
         count = await store.saveLayerFile(layer, filePath);
       } else {
-        count = await store.saveLayerText(layer, textCtrl.text);
+        count = await store.saveLayerText(layer, result.rawText);
       }
       await _loadVietPhraseStats();
       if (mounted) {
@@ -260,6 +212,7 @@ class _AiOnboardingScreenState extends ConsumerState<AiOnboardingScreen> {
         apiKey: _apiKeyCtrl.text,
         baseUrlOverride: _baseUrlCtrl.text,
         modelOverride: _modelCtrl.text,
+        dio: ref.read(aiDioProvider),
       );
       final ok = await engine.testConnection();
       if (!mounted) return;
@@ -539,6 +492,84 @@ class _AiOnboardingScreenState extends ConsumerState<AiOnboardingScreen> {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _ImportVietPhraseDialog extends StatefulWidget {
+  const _ImportVietPhraseDialog({required this.layer});
+
+  final VietPhraseLayer layer;
+
+  @override
+  State<_ImportVietPhraseDialog> createState() =>
+      _ImportVietPhraseDialogState();
+}
+
+class _ImportVietPhraseDialogState extends State<_ImportVietPhraseDialog> {
+  final _textCtrl = TextEditingController();
+  final _pathCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _textCtrl.dispose();
+    _pathCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text('Nạp ${widget.layer.displayLabel}'),
+      content: SizedBox(
+        width: 440,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextField(
+                controller: _pathCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Đường dẫn tệp .txt cục bộ (dùng cho từ điển lớn)',
+                  hintText:
+                      r'Vd: /sdcard/Download/VietPhrase.txt hoặc E:\Dict\VietPhrase.txt',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
+              const SizedBox(height: 10),
+              const Text(
+                'Hoặc dán nhanh danh sách từ bên dưới (ưu tiên đọc từ tệp nếu có nhập đường dẫn):',
+                style: TextStyle(fontSize: 12),
+              ),
+              const SizedBox(height: 6),
+              TextField(
+                controller: _textCtrl,
+                maxLines: 8,
+                decoration: const InputDecoration(
+                  hintText:
+                      'Định dạng chuẩn:\n韩立=Hàn Lập\n筑基期=Trúc Cơ kỳ/Trúc Cơ giai đoạn',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Hủy'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop((
+            filePath: _pathCtrl.text,
+            rawText: _textCtrl.text,
+          )),
+          child: const Text('Lưu từ điển'),
+        ),
+      ],
     );
   }
 }

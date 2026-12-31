@@ -141,7 +141,10 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
 
       final repo = ref.read(bookRepositoryProvider);
       final styleLevel = await repo.getTranslationStyleLevel();
-      final engine = await TranslationEngineFactory.create(aiConfig);
+      final engine = await TranslationEngineFactory.create(
+        aiConfig,
+        dio: ref.read(aiDioProvider),
+      );
       final pipeline = TranslationPipeline(engine: engine);
       final introParas = book.intro
           .split(RegExp(r'\r?\n+'))

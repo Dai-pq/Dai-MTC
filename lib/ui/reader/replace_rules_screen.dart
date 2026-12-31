@@ -35,94 +35,33 @@ class _ReplaceRulesScreenState extends ConsumerState<ReplaceRulesScreen> {
   }
 
   Future<void> _openAddDialog() async {
-    final patternCtrl = TextEditingController();
-    final replaceCtrl = TextEditingController();
-    var wholeWord = true;
-    var isRegex = false;
-    var scope = widget.bookId != null ? 'book' : 'global';
-
-    final saved = await showDialog<bool>(
+    final result = await showDialog<
+        ({
+          String pattern,
+          String replacement,
+          bool wholeWord,
+          bool isRegex,
+          String scope,
+        })>(
       context: context,
-      builder: (dialogCtx) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          title: const Text('Thêm quy tắc thay thế'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: patternCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Từ/cụm lỗi cần sửa',
-                    hintText: 'Ví dụ: tu 6',
-                  ),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: replaceCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Thay bằng',
-                    hintText: 'Ví dụ: tu vi',
-                  ),
-                ),
-                const SizedBox(height: 10),
-                CheckboxListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Khớp nguyên từ (whole_word)'),
-                  value: wholeWord,
-                  onChanged: (v) =>
-                      setDialogState(() => wholeWord = v ?? true),
-                ),
-                CheckboxListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Dùng Regex'),
-                  value: isRegex,
-                  onChanged: (v) => setDialogState(() => isRegex = v ?? false),
-                ),
-                if (widget.bookId != null)
-                  SegmentedButton<String>(
-                    segments: const [
-                      ButtonSegment(value: 'book', label: Text('Truyện này')),
-                      ButtonSegment(value: 'global', label: Text('Toàn app')),
-                    ],
-                    selected: {scope},
-                    onSelectionChanged: (s) =>
-                        setDialogState(() => scope = s.first),
-                  ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogCtx, false),
-              child: const Text('Hủy'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(dialogCtx, true),
-              child: const Text('Lưu'),
-            ),
-          ],
-        ),
-      ),
+      builder: (_) => _AddReplaceRuleDialog(hasBookScope: widget.bookId != null),
     );
 
-    if (saved == true && patternCtrl.text.trim().isNotEmpty) {
+    if (result != null && result.pattern.trim().isNotEmpty && mounted) {
       final repo = ref.read(bookRepositoryProvider);
       await repo.upsertReplaceRule(
         ReplaceRule(
           id: 'rr_${DateTime.now().microsecondsSinceEpoch}',
-          scope: scope,
-          bookId: scope == 'book' ? widget.bookId : null,
-          pattern: patternCtrl.text.trim(),
-          replacement: replaceCtrl.text,
-          isRegex: isRegex,
-          wholeWord: wholeWord,
+          scope: result.scope,
+          bookId: result.scope == 'book' ? widget.bookId : null,
+          pattern: result.pattern.trim(),
+          replacement: result.replacement,
+          isRegex: result.isRegex,
+          wholeWord: result.wholeWord,
         ),
       );
       await _load();
     }
-    patternCtrl.dispose();
-    replaceCtrl.dispose();
   }
 
   @override
@@ -173,6 +112,97 @@ class _ReplaceRulesScreenState extends ConsumerState<ReplaceRulesScreen> {
                     );
                   },
                 ),
+    );
+  }
+}
+
+class _AddReplaceRuleDialog extends StatefulWidget {
+  const _AddReplaceRuleDialog({required this.hasBookScope});
+
+  final bool hasBookScope;
+
+  @override
+  State<_AddReplaceRuleDialog> createState() => _AddReplaceRuleDialogState();
+}
+
+class _AddReplaceRuleDialogState extends State<_AddReplaceRuleDialog> {
+  final _patternCtrl = TextEditingController();
+  final _replaceCtrl = TextEditingController();
+  var _wholeWord = true;
+  var _isRegex = false;
+  late String _scope = widget.hasBookScope ? 'book' : 'global';
+
+  @override
+  void dispose() {
+    _patternCtrl.dispose();
+    _replaceCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Thêm quy tắc thay thế'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: _patternCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Từ/cụm lỗi cần sửa',
+                hintText: 'Ví dụ: tu 6',
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _replaceCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Thay bằng',
+                hintText: 'Ví dụ: tu vi',
+              ),
+            ),
+            const SizedBox(height: 10),
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Khớp nguyên từ (whole_word)'),
+              value: _wholeWord,
+              onChanged: (v) => setState(() => _wholeWord = v ?? true),
+            ),
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Dùng Regex'),
+              value: _isRegex,
+              onChanged: (v) => setState(() => _isRegex = v ?? false),
+            ),
+            if (widget.hasBookScope)
+              SegmentedButton<String>(
+                segments: const [
+                  ButtonSegment(value: 'book', label: Text('Truyện này')),
+                  ButtonSegment(value: 'global', label: Text('Toàn app')),
+                ],
+                selected: {_scope},
+                onSelectionChanged: (s) => setState(() => _scope = s.first),
+              ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Hủy'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, (
+            pattern: _patternCtrl.text,
+            replacement: _replaceCtrl.text,
+            wholeWord: _wholeWord,
+            isRegex: _isRegex,
+            scope: _scope,
+          )),
+          child: const Text('Lưu'),
+        ),
+      ],
     );
   }
 }

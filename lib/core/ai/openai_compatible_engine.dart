@@ -144,6 +144,9 @@ class OpenAiCompatibleEngine implements TranslationEngine {
   final Dio _dio;
   final bool allowAndroidEmulatorHost;
 
+  /// Truy cập [Dio] đang dùng (hữu ích cho kiểm thử tái sử dụng connection pool).
+  Dio get dioClient => _dio;
+
   @override
   String get engineId => '${preset.kind.name}:$model';
 

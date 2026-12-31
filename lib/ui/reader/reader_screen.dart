@@ -593,7 +593,10 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
             widget.bookId,
             content.chapter.idx,
           );
-          final engine = await TranslationEngineFactory.create(aiConfig);
+          final engine = await TranslationEngineFactory.create(
+            aiConfig,
+            dio: ref.read(aiDioProvider),
+          );
           final pipeline = TranslationPipeline(engine: engine);
           final paragraphs = content.rawText
               .split(RegExp(r'\r?\n+'))
@@ -807,55 +810,13 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   }
 
   Future<void> _showQuickAddReplaceRuleDialog() async {
-    final patternCtrl = TextEditingController();
-    final replaceCtrl = TextEditingController();
-    var wholeWord = true;
-    final confirmed = await showDialog<bool>(
+    final result = await showDialog<
+        ({String pattern, String replacement, bool wholeWord})>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          title: const Text('Thay chữ toàn truyện (nhanh)'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: patternCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Cụm từ lỗi cần thay',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: replaceCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Thay bằng',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Khớp nguyên từ tiếng Việt'),
-                value: wholeWord,
-                onChanged: (v) => setDialogState(() => wholeWord = v),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('Hủy'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text('Áp dụng ngay'),
-            ),
-          ],
-        ),
-      ),
+      builder: (_) => const _QuickAddReplaceRuleDialog(),
     );
-    if (confirmed != true || !mounted) return;
-    final pattern = patternCtrl.text.trim();
+    if (result == null || !mounted) return;
+    final pattern = result.pattern.trim();
     if (pattern.isEmpty) return;
 
     final repo = ref.read(bookRepositoryProvider);
@@ -864,9 +825,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       'scope': 'book',
       'book_id': widget.bookId,
       'pattern': pattern,
-      'replacement': replaceCtrl.text,
+      'replacement': result.replacement,
       'is_regex': 0,
-      'whole_word': wholeWord ? 1 : 0,
+      'whole_word': result.wholeWord ? 1 : 0,
       'case_sensitive': 0,
       'priority': 10,
       'is_enabled': 1,
@@ -877,7 +838,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            'Đã thêm quy tắc "$pattern" → "${replaceCtrl.text}" (không sửa bản gốc).',
+            'Đã thêm quy tắc "$pattern" → "${result.replacement}" (không sửa bản gốc).',
           ),
         ),
       );
@@ -885,69 +846,14 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   }
 
   Future<void> _showQuickAddGlossaryDialog() async {
-    final srcCtrl = TextEditingController();
-    final viCtrl = TextEditingController();
-    var selectedType = 'char_m';
-    final confirmed = await showDialog<bool>(
+    final result =
+        await showDialog<({String src, String vi, String type})>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          title: const Text('Khóa Glossary / Giới tính nhanh'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: srcCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Tên / Từ gốc (Hán/Hàn)',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: viCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Tên tiếng Việt cố định',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 10),
-              DropdownButtonFormField<String>(
-                initialValue: selectedType,
-                decoration: const InputDecoration(
-                  labelText: 'Phân loại & Đại từ',
-                  border: OutlineInputBorder(),
-                ),
-                items: const ['char_m', 'char_f', 'char_n', 'skill', 'org', 'realm', 'term']
-                    .map(
-                      (t) => DropdownMenuItem(
-                        value: t,
-                        child: Text(TranslationPromptCodec.genderDisplayLabel(t)),
-                      ),
-                    )
-                    .toList(),
-                onChanged: (v) {
-                  if (v != null) setDialogState(() => selectedType = v);
-                },
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('Hủy'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text('Khóa lại'),
-            ),
-          ],
-        ),
-      ),
+      builder: (_) => const _QuickAddGlossaryDialog(),
     );
-    if (confirmed != true || !mounted) return;
-    final src = srcCtrl.text.trim();
-    final vi = viCtrl.text.trim();
+    if (result == null || !mounted) return;
+    final src = result.src.trim();
+    final vi = result.vi.trim();
     if (src.isEmpty || vi.isEmpty) return;
 
     await ref.read(bookRepositoryProvider).upsertGlossaryTermRecord(
@@ -956,7 +862,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
             bookId: widget.bookId,
             src: src,
             vi: vi,
-            type: selectedType,
+            type: result.type,
             locked: true,
           ),
         );
@@ -964,7 +870,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            'Đã khóa "$src" → "$vi" (${TranslationPromptCodec.genderDisplayLabel(selectedType)}).',
+            'Đã khóa "$src" → "$vi" (${TranslationPromptCodec.genderDisplayLabel(result.type)}).',
           ),
         ),
       );
@@ -1041,62 +947,15 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
         ? rawParas[paragraphIndex]
         : translatedParas[paragraphIndex];
     final currentVi = translatedParas[paragraphIndex];
-    final noteCtrl = TextEditingController();
-
-    final confirmed = await showDialog<bool>(
+    final userNote = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Dịch lại đoạn [${paragraphIndex + 1}]'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Bản dịch hiện tại:',
-                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-              ),
-              const SizedBox(height: 4),
-              Text(currentVi, style: const TextStyle(fontSize: 13)),
-              if (paragraphIndex < rawParas.length) ...[
-                const SizedBox(height: 10),
-                const Text(
-                  'Đoạn gốc:',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  rawParagraph,
-                  style: TextStyle(fontSize: 12, color: Colors.grey.shade400),
-                ),
-              ],
-              const SizedBox(height: 12),
-              TextField(
-                controller: noteCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Ghi chú sửa cho AI (tùy chọn)',
-                  hintText: 'Vd: Nhân vật A là nam, dùng "hắn"; dịch mượt hơn',
-                  border: OutlineInputBorder(),
-                ),
-                maxLines: 2,
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Hủy'),
-          ),
-          FilledButton.icon(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            icon: const Icon(Icons.auto_fix_high, size: 16),
-            label: const Text('Dịch lại đoạn này'),
-          ),
-        ],
+      builder: (_) => _RetranslateParagraphDialog(
+        paragraphNumber: paragraphIndex + 1,
+        currentVi: currentVi,
+        rawParagraph: paragraphIndex < rawParas.length ? rawParagraph : null,
       ),
     );
-    if (confirmed != true) return;
+    if (userNote == null) return;
     if (_translating || !mounted || _activeChapterId != targetChapterId) return;
     if (ref.read(chapterTranslationCoordinatorProvider).isInFlight(targetChapterId)) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1136,7 +995,10 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       final book = await repo.getBook(widget.bookId);
       final glossary = await repo.listGlossaryTerms(widget.bookId);
       final styleLevel = await repo.getTranslationStyleLevel();
-      final engine = await TranslationEngineFactory.create(aiConfig);
+      final engine = await TranslationEngineFactory.create(
+        aiConfig,
+        dio: ref.read(aiDioProvider),
+      );
       final pipeline = TranslationPipeline(engine: engine);
       final res = await pipeline.retranslateSingleParagraph(
         rawTitle: content.chapter.title,
@@ -1151,7 +1013,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
         nextTranslatedParagraph: paragraphIndex + 1 < translatedParas.length
             ? translatedParas[paragraphIndex + 1]
             : null,
-        userNote: noteCtrl.text.trim().isEmpty ? null : noteCtrl.text.trim(),
+        userNote: userNote.trim().isEmpty ? null : userNote.trim(),
       );
       if (res.paragraphs.isNotEmpty && res.paragraphs.first.trim().isNotEmpty) {
         await repo.updateTranslatedParagraph(
@@ -1972,6 +1834,245 @@ class _ReaderOverlaySheet extends ConsumerWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _QuickAddReplaceRuleDialog extends StatefulWidget {
+  const _QuickAddReplaceRuleDialog();
+
+  @override
+  State<_QuickAddReplaceRuleDialog> createState() =>
+      _QuickAddReplaceRuleDialogState();
+}
+
+class _QuickAddReplaceRuleDialogState
+    extends State<_QuickAddReplaceRuleDialog> {
+  final _patternCtrl = TextEditingController();
+  final _replaceCtrl = TextEditingController();
+  var _wholeWord = true;
+
+  @override
+  void dispose() {
+    _patternCtrl.dispose();
+    _replaceCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Thay chữ toàn truyện (nhanh)'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(
+            controller: _patternCtrl,
+            decoration: const InputDecoration(
+              labelText: 'Cụm từ lỗi cần thay',
+              border: OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _replaceCtrl,
+            decoration: const InputDecoration(
+              labelText: 'Thay bằng',
+              border: OutlineInputBorder(),
+            ),
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Khớp nguyên từ tiếng Việt'),
+            value: _wholeWord,
+            onChanged: (v) => setState(() => _wholeWord = v),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Hủy'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop((
+            pattern: _patternCtrl.text,
+            replacement: _replaceCtrl.text,
+            wholeWord: _wholeWord,
+          )),
+          child: const Text('Áp dụng ngay'),
+        ),
+      ],
+    );
+  }
+}
+
+class _QuickAddGlossaryDialog extends StatefulWidget {
+  const _QuickAddGlossaryDialog();
+
+  @override
+  State<_QuickAddGlossaryDialog> createState() =>
+      _QuickAddGlossaryDialogState();
+}
+
+class _QuickAddGlossaryDialogState extends State<_QuickAddGlossaryDialog> {
+  final _srcCtrl = TextEditingController();
+  final _viCtrl = TextEditingController();
+  var _selectedType = 'char_m';
+
+  @override
+  void dispose() {
+    _srcCtrl.dispose();
+    _viCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Khóa Glossary / Giới tính nhanh'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(
+            controller: _srcCtrl,
+            decoration: const InputDecoration(
+              labelText: 'Tên / Từ gốc (Hán/Hàn)',
+              border: OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _viCtrl,
+            decoration: const InputDecoration(
+              labelText: 'Tên tiếng Việt cố định',
+              border: OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 10),
+          DropdownButtonFormField<String>(
+            initialValue: _selectedType,
+            decoration: const InputDecoration(
+              labelText: 'Phân loại & Đại từ',
+              border: OutlineInputBorder(),
+            ),
+            items: const [
+              'char_m',
+              'char_f',
+              'char_n',
+              'skill',
+              'org',
+              'realm',
+              'term',
+            ]
+                .map(
+                  (t) => DropdownMenuItem(
+                    value: t,
+                    child: Text(TranslationPromptCodec.genderDisplayLabel(t)),
+                  ),
+                )
+                .toList(),
+            onChanged: (v) {
+              if (v != null) setState(() => _selectedType = v);
+            },
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Hủy'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop((
+            src: _srcCtrl.text,
+            vi: _viCtrl.text,
+            type: _selectedType,
+          )),
+          child: const Text('Khóa lại'),
+        ),
+      ],
+    );
+  }
+}
+
+class _RetranslateParagraphDialog extends StatefulWidget {
+  const _RetranslateParagraphDialog({
+    required this.paragraphNumber,
+    required this.currentVi,
+    required this.rawParagraph,
+  });
+
+  final int paragraphNumber;
+  final String currentVi;
+  final String? rawParagraph;
+
+  @override
+  State<_RetranslateParagraphDialog> createState() =>
+      _RetranslateParagraphDialogState();
+}
+
+class _RetranslateParagraphDialogState
+    extends State<_RetranslateParagraphDialog> {
+  final _noteCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _noteCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text('Dịch lại đoạn [${widget.paragraphNumber}]'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Bản dịch hiện tại:',
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 4),
+            Text(widget.currentVi, style: const TextStyle(fontSize: 13)),
+            if (widget.rawParagraph != null) ...[
+              const SizedBox(height: 10),
+              const Text(
+                'Đoạn gốc:',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                widget.rawParagraph!,
+                style: TextStyle(fontSize: 12, color: Colors.grey.shade400),
+              ),
+            ],
+            const SizedBox(height: 12),
+            TextField(
+              controller: _noteCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Ghi chú sửa cho AI (tùy chọn)',
+                hintText: 'Vd: Nhân vật A là nam, dùng "hắn"; dịch mượt hơn',
+                border: OutlineInputBorder(),
+              ),
+              maxLines: 2,
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Hủy'),
+        ),
+        FilledButton.icon(
+          onPressed: () => Navigator.of(context).pop(_noteCtrl.text),
+          icon: const Icon(Icons.auto_fix_high, size: 16),
+          label: const Text('Dịch lại đoạn này'),
+        ),
+      ],
     );
   }
 }

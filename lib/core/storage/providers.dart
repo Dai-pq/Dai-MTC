@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../ui/theme/app_theme.dart';
@@ -52,6 +53,12 @@ final sourceRepoManagerProvider = Provider<SourceRepoManager>((ref) {
   return SourceRepoManager(db: database.db);
 });
 
+final aiDioProvider = Provider<Dio>((ref) {
+  final dio = Dio();
+  ref.onDispose(dio.close);
+  return dio;
+});
+
 final sourceHttpClientProvider = Provider<SourceHttpClient>((ref) {
   return SourceHttpClient();
 });
@@ -92,6 +99,7 @@ final queueCoordinatorProvider = Provider<QueueSessionCoordinator>((ref) {
     sourceRepoManager: ref.watch(sourceRepoManagerProvider),
     sourceService: ref.watch(sourceServiceProvider),
     aiKeyStore: ref.watch(secureAiKeyStoreProvider),
+    aiDio: ref.watch(aiDioProvider),
     translationCoordinator: ref.watch(chapterTranslationCoordinatorProvider),
   );
   return QueueSessionCoordinator(
