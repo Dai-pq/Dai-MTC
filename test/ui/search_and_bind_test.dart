@@ -205,6 +205,16 @@ void main() {
       }
       await _waitFor(tester, find.text('Đọc tiếp (Ch. 120)'));
       expect(find.text('Đọc tiếp (Ch. 120)'), findsOneWidget);
+      // Wait for BookDetailScreen's auto-TOC sync transaction to commit before
+      // entering tester.runAsync for SQLite verification.
+      await _waitFor(tester, find.text('3 chương • Đang ra'));
+      expect(find.text('3 chương • Đang ra'), findsOneWidget);
+      for (var i = 0; i < 4; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump();
+      }
 
       final resolvedBookId = hasConflict ? 'bk_existing' : 'bk_pending_nf';
       expect(

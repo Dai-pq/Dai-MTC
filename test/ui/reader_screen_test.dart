@@ -82,7 +82,12 @@ Future<void> _nextChapter(WidgetTester tester) async {
   await tester.tap(find.text('Thông tin'));
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 350));
-  await tester.tap(find.text('Chương sau'));
+  await tester.tap(
+    find.ancestor(
+      of: find.text('Chương sau'),
+      matching: find.byWidgetPredicate((widget) => widget is FilledButton),
+    ),
+  );
   // A chapter request can stay pending, so only advance the sheet animation.
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 350));

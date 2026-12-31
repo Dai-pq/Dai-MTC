@@ -115,8 +115,10 @@ class SourceHttpClient {
         };
         final timeout = Duration(milliseconds: config.timeoutMs);
 
+        final cancelToken = CancelToken();
         final response = await _dio.getUri<ResponseBody>(
           targetUri,
+          cancelToken: cancelToken,
           options: Options(
             responseType: ResponseType.stream,
             headers: mergedHeaders,
@@ -132,7 +134,7 @@ class SourceHttpClient {
           response.headers.value(Headers.contentLengthHeader) ?? '',
         );
         if (contentLength != null && contentLength > maxResponseBytes) {
-          if (body != null) await body.stream.listen(null).cancel();
+          cancelToken.cancel('Response exceeded $maxResponseBytes bytes');
           throw const SourceFetchException(
             'Phản hồi từ nguồn vượt quá giới hạn 10 MB.',
           );
@@ -141,6 +143,7 @@ class SourceHttpClient {
         if (body != null) {
           await for (final chunk in body.stream) {
             if (bytes.length + chunk.length > maxResponseBytes) {
+              cancelToken.cancel('Response exceeded $maxResponseBytes bytes');
               throw const SourceFetchException(
                 'Phản hồi từ nguồn vượt quá giới hạn 10 MB.',
               );

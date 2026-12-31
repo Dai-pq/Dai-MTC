@@ -655,11 +655,9 @@ class BookRepository {
         [bookId],
       );
       final totalCount = (countRows.first['cnt'] as int?) ?? 0;
-      await txn.update(
-        'books',
-        {'total_chapters': totalCount},
-        where: 'id = ?',
-        whereArgs: [bookId],
+      await txn.rawUpdate(
+        'UPDATE books SET total_chapters = MAX(total_chapters, ?) WHERE id = ?',
+        [totalCount, bookId],
       );
     });
   }

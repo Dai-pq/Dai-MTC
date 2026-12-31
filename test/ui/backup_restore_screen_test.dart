@@ -84,6 +84,10 @@ void main() {
       final rawBefore =
           await tester.runAsync(() => appDb.db.query('chapter_raw'));
 
+      tester.view.physicalSize = const Size(800, 1200);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
