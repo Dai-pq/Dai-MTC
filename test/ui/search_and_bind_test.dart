@@ -155,7 +155,7 @@ void main() {
 
     // SearchScreen mở ở chế độ ghép nguồn và tự tìm kiếm ra kết quả
     await _waitFor(tester, find.text('Ghép'));
-    expect(find.text('Ghép nguồn truyện'), findsOneWidget);
+    expect(find.text('Ghép / Đổi nguồn truyện'), findsOneWidget);
     expect(find.text('VN Search Fixture • Tác Giả Mẫu • Đang ra'), findsOneWidget);
 
     // Chạm vào kết quả để ghép nguồn

@@ -81,12 +81,14 @@ class _BookListTab extends ConsumerWidget {
                   aiCfg.providerKind == AiProviderKind.ollama ||
                   aiCfg.providerKind == AiProviderKind.vietphraseOffline);
 
-          return Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 640),
-              child: ListView(
-                padding: const EdgeInsets.all(20),
-                children: [
+          return SingleChildScrollView(
+            padding: const EdgeInsets.all(20),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 640),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
               const SizedBox(height: 12),
               const Icon(Icons.menu_book_outlined, size: 52, color: Colors.grey),
               const SizedBox(height: 10),
@@ -178,7 +180,8 @@ class _BookListTab extends ConsumerWidget {
                 icon: const Icon(Icons.playlist_add),
                 label: const Text('Nhập nhanh kệ sách Novel Fever'),
               ),
-                ],
+                  ],
+                ),
               ),
             ),
           );
