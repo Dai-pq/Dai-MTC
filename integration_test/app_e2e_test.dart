@@ -173,13 +173,16 @@ void main() {
 
     // 4. Quay về Chi tiết truyện -> nút đổi thành Đọc tiếp (Ch. 1) (BUG-FT-7)
     await tester.tap(find.byIcon(Icons.arrow_back));
+    await tester.pumpAndSettle();
     await _pumpUntilFound(tester, find.text('Đọc tiếp (Ch. 1)'));
     expect(find.text('Đọc tiếp (Ch. 1)'), findsOneWidget);
 
     // 5. Quay về Khám Phá rồi mở lại đúng truyện đó -> KHÔNG bị reset tiến độ/tổng chương (BUG-FT-8)
     await tester.pageBack();
+    await tester.pumpAndSettle();
     await _pumpUntilFound(tester, find.text('Hành Trình E2E Mẫu'));
     await tester.tap(find.text('Hành Trình E2E Mẫu').first);
+    await tester.pumpAndSettle();
     await _pumpUntilFound(tester, find.text('Đọc tiếp (Ch. 1)'));
     expect(find.text('Đọc tiếp (Ch. 1)'), findsOneWidget);
     expect(find.text('2 chương • Đang ra'), findsOneWidget);
