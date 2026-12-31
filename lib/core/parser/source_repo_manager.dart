@@ -333,29 +333,71 @@ class SourceRepoManager {
       throw const FormatException('Không tìm thấy nguồn hợp lệ nào trong JSON.');
     }
 
-    await db.transaction((txn) async {
-      await txn.insert(
+    final importedRepoId = await db.transaction((txn) async {
+      var effectiveRepoId = repoId;
+      final repoValues = <String, Object?>{
+        'url': normalizedUrl,
+        'name': repoName,
+        'last_sync_at': now,
+      };
+      final updatedRepo = await txn.update(
         'source_repos',
-        {
-          'id': repoId,
-          'url': normalizedUrl,
-          'name': repoName,
-          'trusted': 0,
-          'last_sync_at': now,
-        },
-        conflictAlgorithm: ConflictAlgorithm.replace,
+        repoValues,
+        where: 'id = ?',
+        whereArgs: [repoId],
       );
-      for (final src in parsedSources) {
-        await txn.insert(
-          'sources',
-          src,
-          conflictAlgorithm: ConflictAlgorithm.replace,
+      if (updatedRepo == 0) {
+        final matchingRepos = await txn.query(
+          'source_repos',
+          columns: ['id'],
+          where: 'url = ?',
+          whereArgs: [normalizedUrl],
+          limit: 1,
         );
+        if (matchingRepos.isNotEmpty) {
+          effectiveRepoId = matchingRepos.first['id'] as String;
+          await txn.update(
+            'source_repos',
+            repoValues,
+            where: 'url = ?',
+            whereArgs: [normalizedUrl],
+          );
+        } else {
+          await txn.insert('source_repos', {
+            'id': repoId,
+            ...repoValues,
+            'trusted': 0,
+          });
+        }
       }
+      for (final src in parsedSources) {
+        final sourceValues = <String, Object?>{
+          ...src,
+          'repo_id': effectiveRepoId,
+        };
+        final updates = Map<String, Object?>.from(sourceValues)
+          ..remove('id')
+          ..remove('enabled')
+          ..remove('health_status');
+        // A locally detected cookie requirement must survive a repo refresh.
+        if (src['requires_webview_cookie'] == 0) {
+          updates.remove('requires_webview_cookie');
+        }
+        final updatedSource = await txn.update(
+          'sources',
+          updates,
+          where: 'id = ?',
+          whereArgs: [src['id']],
+        );
+        if (updatedSource == 0) {
+          await txn.insert('sources', sourceValues);
+        }
+      }
+      return effectiveRepoId;
     });
 
     return SourceIndexImportResult(
-      repoId: repoId,
+      repoId: importedRepoId,
       repoName: repoName,
       importedCount: parsedSources.length,
       skippedCount: skippedCount,
