@@ -57,12 +57,65 @@ class ReaderScreen extends ConsumerStatefulWidget {
   ConsumerState<ReaderScreen> createState() => _ReaderScreenState();
 }
 
+/// Bộ giới hạn tần suất cập nhật xem trước SSE (mặc định 90 ms) giúp giảm rebuild UI
+/// khi nhận hàng trăm token/chương (PERF-02).
+class StreamPreviewThrottler {
+  StreamPreviewThrottler({
+    required this.onEmit,
+    this.interval = const Duration(milliseconds: 90),
+    DateTime Function()? clock,
+  }) : _clock = clock ?? DateTime.now;
+
+  final void Function(String value) onEmit;
+  final Duration interval;
+  final DateTime Function() _clock;
+
+  Timer? _timer;
+  String? _pending;
+  DateTime _lastEmitAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+  void push(String value) {
+    final now = _clock();
+    final elapsed = now.difference(_lastEmitAt);
+    if (elapsed >= interval && _timer == null) {
+      _lastEmitAt = now;
+      _pending = null;
+      onEmit(value);
+      return;
+    }
+    _pending = value;
+    final delay = elapsed >= interval ? Duration.zero : interval - elapsed;
+    _timer ??= Timer(delay, () {
+      _timer = null;
+      final latest = _pending;
+      _pending = null;
+      if (latest != null) {
+        _lastEmitAt = _clock();
+        onEmit(latest);
+      }
+    });
+  }
+
+  void reset() {
+    _timer?.cancel();
+    _timer = null;
+    _pending = null;
+    _lastEmitAt = DateTime.fromMillisecondsSinceEpoch(0);
+  }
+
+  void dispose() {
+    _timer?.cancel();
+    _timer = null;
+    _pending = null;
+  }
+}
+
 class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   final _scrollController = ScrollController();
   PageController? _pageController;
   List<ReaderPageSlice> _cachedPages = const [];
   String _cachedPageKey = '';
-  int _currentPageIndex = 0;
+  final ValueNotifier<int> _currentPageNotifier = ValueNotifier<int>(0);
   late String _activeChapterId;
   int _loadGeneration = 0;
   String? _translatingChapterId;
@@ -71,7 +124,13 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   BookRepository? _repo;
   String _renderedText = '';
   List<String> _renderedTranslatedParagraphs = const [];
-  String? _streamingPreviewText;
+  final ValueNotifier<String?> _streamingPreviewNotifier =
+      ValueNotifier<String?>(null);
+  late final StreamPreviewThrottler _streamThrottler = StreamPreviewThrottler(
+    onEmit: (liveText) {
+      if (mounted) _streamingPreviewNotifier.value = liveText;
+    },
+  );
   String? _translationStatusText;
   List<String> _translationWarnings = const [];
   String _sourceLang = 'zh';
@@ -83,10 +142,13 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   bool _autoScrolling = false;
   double _autoScrollSpeed = 1.0;
   Timer? _autoScrollTimer;
-  double _progress = 0.0;
+  final ValueNotifier<double> _progressNotifier = ValueNotifier<double>(0.0);
   DateTime _lastProgressSavedAt = DateTime.fromMillisecondsSinceEpoch(0);
   bool? _lastIsPagedMode;
   Size? _lastScrollViewportSize;
+
+  double get _progress => _progressNotifier.value;
+  int get _currentPageIndex => _currentPageNotifier.value;
 
   bool get _translatingActiveChapter =>
       _translating && _translatingChapterId == _activeChapterId;
@@ -102,10 +164,23 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   @override
   void dispose() {
     _stopAutoScroll(updateState: false);
+    _streamThrottler.dispose();
     _persistCurrentScroll(force: true, markInHistory: false);
     _scrollController.dispose();
     _pageController?.dispose();
+    _progressNotifier.dispose();
+    _currentPageNotifier.dispose();
+    _streamingPreviewNotifier.dispose();
     super.dispose();
+  }
+
+  void _scheduleStreamPreview(String liveText) {
+    _streamThrottler.push(liveText);
+  }
+
+  void _clearStreamPreview() {
+    _streamThrottler.reset();
+    _streamingPreviewNotifier.value = null;
   }
 
   void _startAutoScroll() {
@@ -142,8 +217,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     final max = _scrollController.position.maxScrollExtent;
     if (max <= 0) return;
     final pct = (_scrollController.offset / max).clamp(0.0, 1.0);
-    if ((pct - _progress).abs() >= 0.02) {
-      setState(() => _progress = pct);
+    if ((pct - _progressNotifier.value).abs() >= 0.02) {
+      _progressNotifier.value = pct;
       _persistCurrentScroll();
     }
   }
@@ -261,12 +336,14 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     final chapterChanged = _activeChapterId != chapterId;
     _activeChapterId = chapterId;
     if (!mounted || gen != _loadGeneration) return;
+    if (chapterChanged) {
+      _clearStreamPreview();
+    }
     setState(() {
       _loading = true;
       _fetchError = null;
       if (chapterChanged) {
         _translationWarnings = const [];
-        _streamingPreviewText = null;
         _translationStatusText = null;
       }
     });
@@ -382,6 +459,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     }
 
     if (!mounted || gen != _loadGeneration) return;
+    _progressNotifier.value =
+        savedProgress?.chapterId == chapterId ? savedProgress!.scrollPercent : 0.0;
     setState(() {
       _chapters = chapters;
       _content = content;
@@ -389,8 +468,6 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       _renderedTranslatedParagraphs = renderedParas;
       _sourceLang = sourceLang;
       _fetchError = fetchError;
-      _progress =
-          savedProgress?.chapterId == chapterId ? savedProgress!.scrollPercent : 0.0;
       _loading = false;
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -480,8 +557,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       }
 
       if (_activeChapterId == targetChapterId) {
+        _streamThrottler.reset();
+        _streamingPreviewNotifier.value = '';
         setState(() {
-          _streamingPreviewText = '';
           _translationStatusText = null;
           _translationWarnings = const [];
           _showOriginal = false;
@@ -536,7 +614,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
             ),
             onStreamPreview: (liveText) {
               if (mounted && _activeChapterId == targetChapterId) {
-                setState(() => _streamingPreviewText = liveText);
+                _scheduleStreamPreview(liveText);
               }
             },
             onStatusUpdate: (status) {
@@ -555,8 +633,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
         },
       );
       if (mounted && _activeChapterId == targetChapterId) {
+        _clearStreamPreview();
         setState(() {
-          _streamingPreviewText = null;
           _translationStatusText = null;
           _translationWarnings = result.warnings;
         });
@@ -564,8 +642,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       }
     } catch (e) {
       if (mounted && _activeChapterId == targetChapterId) {
+        _clearStreamPreview();
         setState(() {
-          _streamingPreviewText = null;
           _translationStatusText = null;
         });
         final formatted = AiErrorFormatter.formatAiError(e);
@@ -592,13 +670,14 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       }
     } finally {
       if (mounted) {
+        _clearStreamPreview();
         setState(() {
           _translating = false;
           _translatingChapterId = null;
-          _streamingPreviewText = null;
           _translationStatusText = null;
         });
       } else {
+        _streamThrottler.dispose();
         _translating = false;
         _translatingChapterId = null;
       }
@@ -626,10 +705,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     final pct = totalPages <= 1
         ? 1.0
         : (pageIndex / (totalPages - 1)).clamp(0.0, 1.0);
-    setState(() {
-      _currentPageIndex = pageIndex;
-      _progress = pct;
-    });
+    _currentPageNotifier.value = pageIndex;
+    _progressNotifier.value = pct;
     unawaited(
       repo
           .saveReadingProgress(
@@ -1122,7 +1199,6 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     final settings = ref.watch(readerSettingsProvider);
     final theme = settings.colorTheme;
     final title = _content?.displayTitle ?? 'Đang tải...';
-    final percentText = '${(_progress * 100).round()}%';
     final isPaged = settings.isPagedMode && !_translatingActiveChapter;
     final viewportSize = MediaQuery.sizeOf(context);
     if (!_loading) {
@@ -1187,9 +1263,12 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                       style: TextStyle(color: theme.muted, fontSize: 13),
                     ),
                   ),
-                  Text(
-                    percentText,
-                    style: TextStyle(color: theme.muted, fontSize: 12),
+                  ValueListenableBuilder<double>(
+                    valueListenable: _progressNotifier,
+                    builder: (context, progress, _) => Text(
+                      '${(progress * 100).round()}%',
+                      style: TextStyle(color: theme.muted, fontSize: 12),
+                    ),
                   ),
                   if (_content?.hasTranslation == true)
                     TextButton(
@@ -1240,12 +1319,15 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                   children: [
                     Icon(Icons.auto_awesome, size: 14, color: theme.muted),
                     const SizedBox(width: 6),
-                    Text(
-                      _translationStatusText ??
-                          ((_streamingPreviewText?.isNotEmpty == true)
-                              ? 'Đang nhận bản dịch trực tiếp (SSE)...'
-                              : 'Đang gửi chương tới AI dịch...'),
-                      style: TextStyle(color: theme.muted, fontSize: 12),
+                    ValueListenableBuilder<String?>(
+                      valueListenable: _streamingPreviewNotifier,
+                      builder: (context, preview, _) => Text(
+                        _translationStatusText ??
+                            ((preview?.isNotEmpty == true)
+                                ? 'Đang nhận bản dịch trực tiếp (SSE)...'
+                                : 'Đang gửi chương tới AI dịch...'),
+                        style: TextStyle(color: theme.muted, fontSize: 12),
+                      ),
                     ),
                   ],
                 ),
@@ -1379,7 +1461,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
               : (_progress * (_cachedPages.length - 1))
                   .round()
                   .clamp(0, _cachedPages.length - 1);
-          _currentPageIndex = targetPage;
+          _currentPageNotifier.value = targetPage;
           final oldController = _pageController;
           _pageController = PageController(initialPage: targetPage);
           if (oldController != null) {
@@ -1453,9 +1535,12 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                         'Chạm trái/phải hoặc ←/→ để lật trang',
                         style: TextStyle(color: theme.muted, fontSize: 11),
                       ),
-                      Text(
-                        'Trang ${(_currentPageIndex + 1).clamp(1, pages.length)} / ${pages.length}',
-                        style: TextStyle(color: theme.muted, fontSize: 12),
+                      ValueListenableBuilder<int>(
+                        valueListenable: _currentPageNotifier,
+                        builder: (context, pageIdx, _) => Text(
+                          'Trang ${(pageIdx + 1).clamp(1, pages.length)} / ${pages.length}',
+                          style: TextStyle(color: theme.muted, fontSize: 12),
+                        ),
                       ),
                     ],
                   ),
@@ -1490,19 +1575,32 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
               ),
             ),
             const SizedBox(height: 18),
-            if (!_translatingActiveChapter &&
-                !_showOriginal &&
+            if (_translatingActiveChapter)
+              ValueListenableBuilder<String?>(
+                valueListenable: _streamingPreviewNotifier,
+                builder: (context, preview, _) => Text(
+                  (preview?.isNotEmpty == true)
+                      ? preview!
+                      : (_renderedText.isNotEmpty
+                          ? _renderedText
+                          : (_fetchError ?? '(Chương chưa tải nội dung)')),
+                  style: TextStyle(
+                    color: theme.foreground,
+                    fontSize: settings.fontSize,
+                    height: settings.lineHeight,
+                    fontFamily: settings.fontFamily,
+                  ),
+                ),
+              )
+            else if (!_showOriginal &&
                 _content?.hasTranslation == true &&
                 _renderedText.isNotEmpty)
               ..._buildInteractiveTranslatedParagraphs(settings, theme)
             else
               Text(
-                (_translatingActiveChapter &&
-                        _streamingPreviewText?.isNotEmpty == true)
-                    ? _streamingPreviewText!
-                    : (_renderedText.isNotEmpty
-                        ? _renderedText
-                        : (_fetchError ?? '(Chương chưa tải nội dung)')),
+                _renderedText.isNotEmpty
+                    ? _renderedText
+                    : (_fetchError ?? '(Chương chưa tải nội dung)'),
                 style: TextStyle(
                   color: theme.foreground,
                   fontSize: settings.fontSize,
