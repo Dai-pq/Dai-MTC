@@ -94,7 +94,7 @@ void main() {
         ),
       );
       await tester.enterText(find.byType(TextField), backup!);
-      await tester.testTextInput.hide();
+      tester.testTextInput.hide();
       await tester.pump();
       final restoreButton = find.ancestor(
         of: find.text('Khôi phục dữ liệu'),

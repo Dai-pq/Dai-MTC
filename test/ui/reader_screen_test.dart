@@ -232,7 +232,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Nội dung chương 3.'), findsOneWidget);
     expect(find.text('Nội dung chương 2.'), findsNothing);
-    progress = await tester.runAsync(() => repo.getReadingProgress('b_reader'));
+    progress = await tester.runAsync<ReadingProgressRecord?>(
+      () => repo.getReadingProgress('b_reader'),
+    );
     expect(progress?.chapterId, 'ch_3');
     await tester.pumpWidget(const SizedBox.shrink());
   });

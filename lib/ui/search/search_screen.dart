@@ -111,7 +111,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             content: Text('Đã ghép nguồn cho "${item.title}". Đang mở chi tiết...'),
           ),
         );
-        await context.pushReplacement('/book/$resolvedBookId');
+        context.pushReplacement('/book/$resolvedBookId');
         return;
       }
 

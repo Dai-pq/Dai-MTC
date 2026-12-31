@@ -796,7 +796,8 @@ void main() {
       expect(await appDb.db.query('chapters'), chapters);
       expect(await appDb.db.query('chapter_raw'), raw);
       expect(await appDb.db.query('translations'), translations);
-      final term = (await repo.listGlossaryTerms(resolvedId)).single;
+      final term =
+          (await repo.listGlossaryTermRecords(bookId: resolvedId)).single;
       expect(term.id, 'imported_term');
       expect(term.vi, 'Thuật ngữ mẫu');
       final rule = (await repo.listReplaceRules(bookId: resolvedId)).single;
@@ -917,7 +918,8 @@ void main() {
           intro: ' New intro ',
         );
 
-        final term = (await repo.listGlossaryTerms(resolvedId)).single;
+        final term =
+            (await repo.listGlossaryTermRecords(bookId: resolvedId)).single;
         expect(term.id, 'target_term');
         expect(term.vi, targetLocked ? 'Target value' : 'Thuật ngữ mẫu');
         expect(term.locked, isTrue);
