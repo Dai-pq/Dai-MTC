@@ -4,13 +4,13 @@ import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart' as sqflite;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
-/// SQLite Schema v2 theo SPEC.md & REVIEW_AND_NEXT_PLAN.md (đóng các P0-2, P0-3, P0-5, P1-8).
+/// SQLite Schema v3 theo SPEC.md, REVIEW_AND_NEXT_PLAN.md & PERF_REVIEW.md.
 class AppDatabase {
   AppDatabase._(this.db);
 
   final Database db;
 
-  static const int schemaVersion = 2;
+  static const int schemaVersion = 3;
 
   static Future<AppDatabase> openDefault({bool singleInstance = true}) async {
     if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
@@ -94,6 +94,25 @@ class AppDatabase {
     if (oldVersion < 2) {
       await _createAppSettingsTable(db);
     }
+    if (oldVersion < 3) {
+      final tables = await db.rawQuery(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'download_queue'",
+      );
+      if (tables.isNotEmpty) {
+        await _createDownloadQueueIndexes(db);
+      }
+    }
+  }
+
+  static Future<void> _createDownloadQueueIndexes(Database db) async {
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_queue_session_status_id '
+      'ON download_queue(session_id, status, id);',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_queue_chapter_id '
+      'ON download_queue(chapter_id);',
+    );
   }
 
   static Future<void> _createAppSettingsTable(Database db) async {
@@ -281,6 +300,7 @@ class AppDatabase {
       );
     ''');
     await db.execute('CREATE INDEX idx_queue_status ON download_queue(status, id);');
+    await _createDownloadQueueIndexes(db);
 
     await db.execute('''
       CREATE TABLE explore_cache (

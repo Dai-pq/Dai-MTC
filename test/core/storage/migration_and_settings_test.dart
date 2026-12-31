@@ -175,5 +175,213 @@ void main() {
       expect(after?.totalChapters, 450);
       expect(after?.coverUrl, 'https://img.invalid/cover.jpg');
     });
+
+    test('upgrades existing v2 database to v3 without data loss and creates download_queue indexes (PERF-08)', () async {
+      final tempDir = await Directory.systemTemp.createTemp('opennovel_mig_v3_');
+      addTearDown(() async {
+        if (tempDir.existsSync()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+      final dbPath = p.join(tempDir.path, 'legacy_v2.db');
+
+      final v2Db = await databaseFactoryFfi.openDatabase(
+        dbPath,
+        options: OpenDatabaseOptions(
+          version: 2,
+          onCreate: (db, version) async {
+            await db.execute('''
+              CREATE TABLE books (
+                id TEXT PRIMARY KEY,
+                source_id TEXT,
+                url TEXT,
+                book_identity_key TEXT NOT NULL,
+                match_status TEXT NOT NULL DEFAULT 'matched',
+                title TEXT NOT NULL,
+                author TEXT NOT NULL DEFAULT '',
+                cover_url TEXT,
+                cover_local_path TEXT,
+                intro TEXT NOT NULL DEFAULT '',
+                genre TEXT NOT NULL DEFAULT '',
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                status TEXT NOT NULL DEFAULT 'ongoing',
+                rating REAL NOT NULL DEFAULT 0.0,
+                total_chapters INTEGER NOT NULL DEFAULT 0,
+                latest_chapter_title TEXT,
+                in_history INTEGER NOT NULL DEFAULT 0,
+                in_bookmark INTEGER NOT NULL DEFAULT 0,
+                notify_enabled INTEGER NOT NULL DEFAULT 0,
+                last_read_chapter_idx INTEGER NOT NULL DEFAULT 0,
+                last_read_at INTEGER,
+                bookmarked_at INTEGER,
+                last_check_at INTEGER
+              );
+            ''');
+            await db.execute('''
+              CREATE TABLE chapters (
+                id TEXT PRIMARY KEY,
+                book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+                idx INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                url TEXT NOT NULL,
+                published_at TEXT,
+                raw_hash TEXT,
+                content_status TEXT NOT NULL DEFAULT 'empty',
+                UNIQUE(book_id, url)
+              );
+            ''');
+            await db.execute('''
+              CREATE TABLE chapter_raw (
+                chapter_id TEXT PRIMARY KEY REFERENCES chapters(id) ON DELETE CASCADE,
+                raw_text TEXT NOT NULL,
+                fetched_at INTEGER NOT NULL
+              );
+            ''');
+            await db.execute('''
+              CREATE TABLE translations (
+                chapter_id TEXT PRIMARY KEY REFERENCES chapters(id) ON DELETE CASCADE,
+                translated_title TEXT NOT NULL,
+                paragraphs_json TEXT NOT NULL,
+                summary TEXT NOT NULL DEFAULT '',
+                model TEXT NOT NULL,
+                prompt_ver INTEGER NOT NULL DEFAULT 1,
+                glossary_ver INTEGER NOT NULL DEFAULT 1,
+                tokens_in INTEGER NOT NULL DEFAULT 0,
+                tokens_out INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL
+              );
+            ''');
+            await db.execute('''
+              CREATE TABLE queue_sessions (
+                id TEXT PRIMARY KEY,
+                max_chapters INTEGER NOT NULL DEFAULT 100,
+                max_tokens INTEGER NOT NULL DEFAULT 500000,
+                used_tokens INTEGER NOT NULL DEFAULT 0,
+                wifi_only INTEGER NOT NULL DEFAULT 1,
+                charging_only INTEGER NOT NULL DEFAULT 0,
+                started_at INTEGER NOT NULL
+              );
+            ''');
+            await db.execute('''
+              CREATE TABLE download_queue (
+                id TEXT PRIMARY KEY,
+                session_id TEXT REFERENCES queue_sessions(id) ON DELETE SET NULL,
+                chapter_id TEXT NOT NULL REFERENCES chapters(id) ON DELETE CASCADE,
+                action TEXT NOT NULL DEFAULT 'fetch',
+                status TEXT NOT NULL DEFAULT 'pending',
+                attempts INTEGER NOT NULL DEFAULT 0,
+                error TEXT,
+                updated_at INTEGER NOT NULL
+              );
+            ''');
+            await db.execute(
+              'CREATE INDEX idx_queue_status ON download_queue(status, id);',
+            );
+            await db.execute('''
+              CREATE TABLE app_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+              );
+            ''');
+
+            await db.insert('books', {
+              'id': 'bk_v2',
+              'book_identity_key': 'v2|book',
+              'title': 'Truyện Từ v2',
+              'total_chapters': 3,
+              'last_read_chapter_idx': 2,
+            });
+            for (var i = 1; i <= 3; i++) {
+              await db.insert('chapters', {
+                'id': 'ch_v2_$i',
+                'book_id': 'bk_v2',
+                'idx': i,
+                'title': 'Chương $i',
+                'url': 'https://example.invalid/v2/$i',
+                'content_status': i == 1 ? 'translated' : (i == 2 ? 'raw' : 'empty'),
+              });
+            }
+            await db.insert('chapter_raw', {
+              'chapter_id': 'ch_v2_1',
+              'raw_text': '原文1',
+              'fetched_at': 100,
+            });
+            await db.insert('translations', {
+              'chapter_id': 'ch_v2_1',
+              'translated_title': 'Chương 1 Dịch',
+              'paragraphs_json': '["Đoạn dịch 1"]',
+              'summary': '',
+              'model': 'mock',
+              'created_at': 101,
+            });
+            await db.insert('chapter_raw', {
+              'chapter_id': 'ch_v2_2',
+              'raw_text': 'Nội dung raw 2',
+              'fetched_at': 102,
+            });
+            await db.insert('queue_sessions', {
+              'id': 'qs_v2_1',
+              'started_at': 200,
+            });
+            await db.insert('queue_sessions', {
+              'id': 'qs_v2_2',
+              'started_at': 300,
+            });
+            await db.insert('download_queue', {
+              'id': 'dq_1',
+              'session_id': 'qs_v2_1',
+              'chapter_id': 'ch_v2_1',
+              'status': 'done',
+              'updated_at': 201,
+            });
+            await db.insert('download_queue', {
+              'id': 'dq_2',
+              'session_id': 'qs_v2_1',
+              'chapter_id': 'ch_v2_2',
+              'status': 'pending',
+              'updated_at': 202,
+            });
+            await db.insert('download_queue', {
+              'id': 'dq_3',
+              'session_id': 'qs_v2_2',
+              'chapter_id': 'ch_v2_3',
+              'status': 'failed',
+              'updated_at': 301,
+            });
+          },
+        ),
+      );
+      await v2Db.close();
+
+      // Mở lại bằng AppDatabase v3 -> phải giữ đủ dữ liệu và tạo đủ 2 index mới.
+      final upgraded = await AppDatabase.openAtPath(dbPath);
+      addTearDown(upgraded.close);
+      final repo = BookRepository(upgraded.db);
+
+      final indexRows =
+          await upgraded.db.rawQuery("PRAGMA index_list('download_queue')");
+      final indexNames =
+          indexRows.map((row) => row['name'] as String).toSet();
+      expect(indexNames, contains('idx_queue_session_status_id'));
+      expect(indexNames, contains('idx_queue_chapter_id'));
+
+      final book = await repo.getBook('bk_v2');
+      expect(book?.title, 'Truyện Từ v2');
+      expect(book?.lastReadChapterIdx, 2);
+
+      final overviews = await repo.listQueueSessionOverviews();
+      expect(overviews.map((o) => o.id), ['qs_v2_2', 'qs_v2_1']);
+      expect(overviews.first.failedCount, 1);
+      expect(overviews.first.doneCount, 0);
+      expect(overviews.last.doneCount, 1);
+      expect(overviews.last.pendingCount, 1);
+
+      final contents = await repo.listChaptersWithContent('bk_v2');
+      expect(contents.map((c) => c.chapter.id), ['ch_v2_1', 'ch_v2_2']);
+      expect(contents.first.displayTitle, 'Chương 1 Dịch');
+      expect(contents.first.displayText, 'Đoạn dịch 1');
+      expect(contents.last.displayText, 'Nội dung raw 2');
+    });
   });
 }

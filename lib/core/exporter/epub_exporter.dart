@@ -49,19 +49,17 @@ class EpubExporter {
       throw StateError('Không tìm thấy truyện ($bookId) để xuất EPUB.');
     }
 
-    final chapters = await repo.listChapters(bookId);
+    final contents = await repo.listChaptersWithContent(bookId);
     final rawItems = <({ChapterRecord chapter, String title, String text})>[];
     final sourceMap = <String, String>{};
-    for (final ch in chapters) {
-      final content = await repo.getChapterContent(ch.id);
-      if (content == null) continue;
+    for (final content in contents) {
       final baseText = content.displayText.trim();
       if (baseText.isEmpty) continue;
       final title = content.displayTitle.trim().isNotEmpty
           ? content.displayTitle.trim()
-          : ch.title;
-      rawItems.add((chapter: ch, title: title, text: baseText));
-      sourceMap[ch.id] = baseText;
+          : content.chapter.title;
+      rawItems.add((chapter: content.chapter, title: title, text: baseText));
+      sourceMap[content.chapter.id] = baseText;
     }
 
     final renderedMap = applyReplaceRules
