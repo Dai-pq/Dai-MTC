@@ -47,10 +47,24 @@ class TranslationPipeline {
     return allTerms.where((t) => t.src.isNotEmpty && rawText.contains(t.src)).toList();
   }
 
+  static final RegExp _preambleRegex = RegExp(
+    r'^(?:dưới đây là bản dịch[^:\n]*:|bản dịch\s*:)\s*',
+    caseSensitive: false,
+  );
+
+  /// Sửa lỗi dịch số La Mã "VI" -> "6" theo đúng ngữ cảnh tiếng Việt ("tu 6" -> "tu vi"),
+  /// không chạm các từ có dấu như "tù 6 năm" hay "tủ 6 ngăn" (SPEC.md / P1-3).
+  static final RegExp _tuSixRegex = RegExp(
+    r'(?<![\p{L}\p{N}_])(t|T)u\s+6(?![\p{L}\p{N}_])',
+    unicode: true,
+  );
+
   /// Tầng 3: Hậu xử lý Regex làm sạch văn bản dịch.
   String postProcessParagraph(String text) {
     return text
         .replaceAll(RegExp(r'^\[\d+\]\s*'), '')
+        .replaceFirst(_preambleRegex, '')
+        .replaceAllMapped(_tuSixRegex, (m) => '${m.group(1)}u vi')
         .replaceAll(RegExp(r'[ \t]{2,}'), ' ')
         .replaceAllMapped(RegExp(r'\s+([,.;:!?])'), (m) => m.group(1)!)
         .trim();

@@ -495,6 +495,29 @@ class BookRepository {
     );
   }
 
+  /// Lấy tóm tắt (`translations.summary`) của chương đã dịch gần nhất trước `currentChapterIdx`
+  /// để giữ mạch truyện và xưng hô liên chương khi dịch AI (GĐ 12.3).
+  Future<String?> getPreviousChapterSummary(
+    String bookId,
+    int currentChapterIdx,
+  ) async {
+    if (currentChapterIdx <= 1) return null;
+    final rows = await db.rawQuery(
+      '''
+      SELECT t.summary
+      FROM translations t
+      INNER JOIN chapters c ON c.id = t.chapter_id
+      WHERE c.book_id = ? AND c.idx < ? AND TRIM(t.summary) != ''
+      ORDER BY c.idx DESC
+      LIMIT 1
+      ''',
+      [bookId, currentChapterIdx],
+    );
+    if (rows.isEmpty) return null;
+    final summary = (rows.first['summary'] as String?)?.trim();
+    return (summary != null && summary.isNotEmpty) ? summary : null;
+  }
+
   Future<ReadingProgressRecord?> getReadingProgress(String bookId) async {
     final rows = await db.query(
       'reading_progress',

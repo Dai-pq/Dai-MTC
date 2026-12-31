@@ -135,6 +135,29 @@ class _AiOnboardingScreenState extends ConsumerState<AiOnboardingScreen> {
               subtitle: Text(preset.note, style: const TextStyle(fontSize: 12)),
               onChanged: (_) => setState(() => _applyPreset(preset)),
             ),
+          if (_selected.kind == AiProviderKind.gemini)
+            Card(
+              color: Colors.amber.withValues(alpha: 0.12),
+              margin: const EdgeInsets.only(top: 6),
+              child: const Padding(
+                padding: EdgeInsets.all(12),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(Icons.info_outline, color: Colors.amber, size: 18),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Lưu ý gói miễn phí Google AI Studio: có giới hạn lượt/phút (dễ gặp HTTP 429 khi dịch liên tục) '
+                        'và theo điều khoản của Google, dữ liệu gói miễn phí có thể được dùng để cải thiện mô hình. '
+                        'Nếu cần riêng tư tuyệt đối, hãy dùng gói trả phí hoặc Ollama cục bộ.',
+                        style: TextStyle(fontSize: 12, height: 1.4),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           const SizedBox(height: 16),
           Text(
             'Bước 2: Nhập API Key (lưu mã hóa cục bộ)',

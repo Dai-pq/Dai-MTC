@@ -104,6 +104,10 @@ class RealQueueExecutor {
     }
 
     final glossary = await bookRepo.listGlossaryTerms(book.id);
+    final previousSummary = await bookRepo.getPreviousChapterSummary(
+      book.id,
+      content.chapter.idx,
+    );
     final engine = _engineFactory(aiConfig);
     final pipeline = TranslationPipeline(engine: engine);
     final paragraphs = content.rawText
@@ -116,6 +120,8 @@ class RealQueueExecutor {
         rawTitle: content.chapter.title,
         paragraphs: paragraphs,
         sourceLang: source.lang.toLowerCase(),
+        genreHint: book.genre.trim().isNotEmpty ? book.genre.trim() : null,
+        previousSummary: previousSummary,
         glossary: glossary,
       ),
     );

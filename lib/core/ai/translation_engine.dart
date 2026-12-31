@@ -37,8 +37,8 @@ class AiProviderPreset {
       kind: AiProviderKind.deepseek,
       displayName: 'DeepSeek',
       defaultBaseUrl: 'https://api.deepseek.com/v1',
-      defaultModel: 'deepseek-chat',
-      note: 'Chi phí thấp, tối ưu cho truyện tiếng Trung, tự động cache ngữ cảnh.',
+      defaultModel: 'deepseek-flash',
+      note: 'Chi phí thấp, tối ưu cho truyện tiếng Trung, tự động cache ngữ cảnh & giảm giá giờ thấp điểm.',
       supportsBatchDiscount: false,
     ),
     AiProviderPreset(
