@@ -14,6 +14,518 @@ void main() {
     sqfliteFfiInit();
   });
 
+  group('SYNC-02 backup merge', () {
+    late Database db;
+
+    setUp(() async {
+      final appDb = await AppDatabase.openInMemory();
+      addTearDown(appDb.close);
+      db = appDb.db;
+      await db.insert('books', {
+        'id': 'local_book',
+        'title': 'Local book',
+        'book_identity_key': 'local|book',
+      });
+    });
+
+    for (final scenario in const [
+      (
+        label: 'newer timestamp wins over higher index',
+        localIdx: 50,
+        localAt: 1000,
+        incomingIdx: 20,
+        incomingAt: 3000,
+        expectedIdx: 20,
+        expectedAt: 3000,
+      ),
+      (
+        label: 'equal timestamps',
+        localIdx: 12,
+        localAt: 2000,
+        incomingIdx: 35,
+        incomingAt: 2000,
+        expectedIdx: 35,
+        expectedAt: 2000,
+      ),
+      (
+        label: 'both timestamps null',
+        localIdx: 12,
+        localAt: null,
+        incomingIdx: 35,
+        incomingAt: null,
+        expectedIdx: 35,
+        expectedAt: null,
+      ),
+      (
+        label: 'local timestamp null',
+        localIdx: 50,
+        localAt: null,
+        incomingIdx: 20,
+        incomingAt: 1000,
+        expectedIdx: 50,
+        expectedAt: 1000,
+      ),
+      (
+        label: 'incoming timestamp null',
+        localIdx: 12,
+        localAt: 2000,
+        incomingIdx: 35,
+        incomingAt: null,
+        expectedIdx: 35,
+        expectedAt: 2000,
+      ),
+      (
+        label: 'equal timestamps preserve higher local index',
+        localIdx: 50,
+        localAt: 2000,
+        incomingIdx: 20,
+        incomingAt: 2000,
+        expectedIdx: 50,
+        expectedAt: 2000,
+      ),
+    ]) {
+      test('Book reading position: ${scenario.label}', () async {
+        await db.update('books', {
+          'last_read_chapter_idx': scenario.localIdx,
+          'last_read_at': scenario.localAt,
+        }, where: 'id = ?', whereArgs: ['local_book']);
+
+        await BackupService.importBackup(db, jsonEncode({
+          'backup_version': 1,
+          'books': [
+            {
+              'id': 'local_book',
+              'title': 'Restored book',
+              'last_read_chapter_idx': scenario.incomingIdx,
+              'last_read_at': scenario.incomingAt,
+            },
+          ],
+        }));
+
+        final book = (await db.query('books')).single;
+        expect(book['last_read_chapter_idx'], scenario.expectedIdx);
+        expect(book['last_read_at'], scenario.expectedAt);
+      });
+    }
+
+    for (final scenario in const [
+      (
+        localFlag: 1,
+        incomingFlag: 0,
+        localCount: 200,
+        incomingCount: 100,
+        localAt: 3000,
+        incomingAt: 1000,
+        expectedFlag: 1,
+        expectedCount: 200,
+        expectedAt: 3000,
+      ),
+      (
+        localFlag: 0,
+        incomingFlag: 1,
+        localCount: 100,
+        incomingCount: 200,
+        localAt: 1000,
+        incomingAt: 3000,
+        expectedFlag: 1,
+        expectedCount: 200,
+        expectedAt: 3000,
+      ),
+      (
+        localFlag: 0,
+        incomingFlag: 0,
+        localCount: 0,
+        incomingCount: 0,
+        localAt: null,
+        incomingAt: 3000,
+        expectedFlag: 0,
+        expectedCount: 0,
+        expectedAt: 3000,
+      ),
+      (
+        localFlag: 1,
+        incomingFlag: 1,
+        localCount: 200,
+        incomingCount: 200,
+        localAt: 3000,
+        incomingAt: null,
+        expectedFlag: 1,
+        expectedCount: 200,
+        expectedAt: 3000,
+      ),
+    ]) {
+      test('Book shelf state merges $scenario', () async {
+        await db.update('books', {
+          'in_history': scenario.localFlag,
+          'in_bookmark': scenario.localFlag,
+          'notify_enabled': scenario.localFlag,
+          'total_chapters': scenario.localCount,
+          'bookmarked_at': scenario.localAt,
+          'last_check_at': scenario.localAt,
+        }, where: 'id = ?', whereArgs: ['local_book']);
+
+        await BackupService.importBackup(db, jsonEncode({
+          'backup_version': 1,
+          'books': [
+            {
+              'id': 'local_book',
+              'title': 'Restored book',
+              'in_history': scenario.incomingFlag,
+              'in_bookmark': scenario.incomingFlag,
+              'notify_enabled': scenario.incomingFlag,
+              'total_chapters': scenario.incomingCount,
+              'bookmarked_at': scenario.incomingAt,
+              'last_check_at': scenario.incomingAt,
+            },
+          ],
+        }));
+
+        final book = (await db.query('books')).single;
+        for (final flag in ['in_history', 'in_bookmark', 'notify_enabled']) {
+          expect(book[flag], scenario.expectedFlag, reason: flag);
+        }
+        expect(book['total_chapters'], scenario.expectedCount);
+        expect(book['bookmarked_at'], scenario.expectedAt);
+        expect(book['last_check_at'], scenario.expectedAt);
+      });
+    }
+
+    group('Reading progress', () {
+      setUp(() async {
+        await db.update('books', {
+          'last_read_chapter_idx': 50,
+          'last_read_at': 2000,
+        }, where: 'id = ?', whereArgs: ['local_book']);
+        await db.insert('books', {
+          'id': 'other_book',
+          'title': 'Other book',
+          'book_identity_key': 'other|book',
+        });
+        for (final chapterId in ['ch_50', 'ch_backup', 'ch_other_book']) {
+          await db.insert('chapters', {
+            'id': chapterId,
+            'book_id': chapterId == 'ch_other_book' ? 'other_book' : 'local_book',
+            'idx': 50,
+            'title': 'Sample chapter',
+            'url': 'https://example.invalid/chapter/$chapterId',
+          });
+        }
+        await db.insert('reading_progress', {
+          'book_id': 'local_book',
+          'chapter_id': 'ch_50',
+          'scroll_percent': 0.7,
+          'scroll_offset': 70.0,
+          'updated_at': 2000,
+        });
+      });
+
+      test('Older backup preserves book position and entire local progress',
+          () async {
+        final before = await db.query('reading_progress');
+        final report = await BackupService.importBackup(db, jsonEncode({
+          'backup_version': 1,
+          'books': [
+            {
+              'id': 'local_book',
+              'title': 'Restored book',
+              'last_read_chapter_idx': 20,
+              'last_read_at': 1000,
+            },
+          ],
+          'reading_progress': [
+            {
+              'book_id': 'local_book',
+              'chapter_id': 'ch_backup',
+              'scroll_percent': 0.2,
+              'scroll_offset': 20.0,
+              'updated_at': 1000,
+            },
+          ],
+        }));
+
+        final book = (await db.query('books',
+            where: 'id = ?', whereArgs: ['local_book'])).single;
+        expect(book['last_read_chapter_idx'], 50);
+        expect(book['last_read_at'], 2000);
+        expect(await db.query('reading_progress'), before);
+        expect(report.progressRestored, 0);
+        expect(await db.query('chapters'), hasLength(3));
+        expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
+      });
+
+      for (final incomingChapter in [
+        null,
+        'ch_other_missing',
+        'ch_other_book',
+        'ch_backup',
+      ]) {
+        for (final localUpdatedAt in [1000, 3000]) {
+          test('Newer or equal progress validates $incomingChapter '
+              'with local timestamp $localUpdatedAt', () async {
+            await db.update('reading_progress', {
+              'updated_at': localUpdatedAt,
+            }, where: 'book_id = ?', whereArgs: ['local_book']);
+
+            final report = await BackupService.importBackup(db, jsonEncode({
+              'backup_version': 1,
+              'reading_progress': [
+                {
+                  'book_id': 'local_book',
+                  'chapter_id': incomingChapter,
+                  'scroll_percent': 0.9,
+                  'scroll_offset': 90.0,
+                  'updated_at': 3000,
+                },
+              ],
+            }));
+
+            final progress = (await db.query('reading_progress')).single;
+            expect(progress['chapter_id'],
+                incomingChapter == 'ch_backup' ? 'ch_backup' : 'ch_50');
+            expect(progress['scroll_percent'], 0.9);
+            expect(progress['scroll_offset'], 90.0);
+            expect(progress['updated_at'], 3000);
+            expect(report.progressRestored, 1);
+            expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
+          });
+        }
+      }
+
+      for (final hasExistingProgress in [false, true]) {
+        for (final incomingChapter in [
+          null,
+          'ch_other_missing',
+          'ch_other_book',
+          'ch_backup',
+        ]) {
+          test('Progress without a valid local chapter: '
+              'existing=$hasExistingProgress, incoming=$incomingChapter',
+              () async {
+            if (hasExistingProgress) {
+              // The FK permits a chapter from another book; restore must not.
+              await db.update('reading_progress', {
+                'chapter_id': 'ch_other_book',
+              }, where: 'book_id = ?', whereArgs: ['local_book']);
+            } else {
+              await db.delete('reading_progress',
+                  where: 'book_id = ?', whereArgs: ['local_book']);
+            }
+
+            await BackupService.importBackup(db, jsonEncode({
+              'backup_version': 1,
+              'reading_progress': [
+                {
+                  'book_id': 'local_book',
+                  'chapter_id': incomingChapter,
+                  'scroll_percent': 0.9,
+                  'scroll_offset': 90.0,
+                  'updated_at': 3000,
+                },
+              ],
+            }));
+
+            final progress = (await db.query('reading_progress')).single;
+            expect(progress['chapter_id'],
+                incomingChapter == 'ch_backup' ? 'ch_backup' : isNull);
+            expect(progress['scroll_percent'], 0.9);
+            expect(progress['scroll_offset'], 90.0);
+            expect(progress['updated_at'], 3000);
+            expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
+          });
+        }
+      }
+    });
+
+    group('Local cover paths', () {
+      late Directory tempDir;
+      late String localPath;
+      late String incomingPath;
+      late String missingPath;
+
+      setUp(() async {
+        tempDir = await Directory.systemTemp.createTemp('backup_merge_cover_');
+        addTearDown(() => tempDir.delete(recursive: true));
+        localPath = (await File(p.join(tempDir.path, 'local.cover'))
+            .writeAsString('local cover fixture')).path;
+        incomingPath = (await File(p.join(tempDir.path, 'incoming.cover'))
+            .writeAsString('incoming cover fixture')).path;
+        missingPath = p.join(tempDir.path, 'missing.cover');
+      });
+
+      for (final incoming in ['null', 'missing', 'valid']) {
+        test('Existing cover survives $incoming backup cover', () async {
+          await db.update('books', {'cover_local_path': localPath},
+              where: 'id = ?', whereArgs: ['local_book']);
+
+          await BackupService.importBackup(db, jsonEncode({
+            'backup_version': 1,
+            'books': [
+              {
+                'id': 'local_book',
+                'title': 'Restored book',
+                'cover_local_path': incoming == 'valid'
+                    ? incomingPath
+                    : incoming == 'missing'
+                        ? missingPath
+                        : null,
+              },
+            ],
+          }));
+
+          expect((await db.query('books')).single['cover_local_path'], localPath);
+        });
+      }
+
+      for (final local in ['null', 'empty', 'missing']) {
+        for (final incomingExists in [false, true]) {
+          test('Unavailable $local cover validates incoming file '
+              '(exists=$incomingExists)', () async {
+            await db.update('books', {
+              'cover_local_path': local == 'empty'
+                  ? ''
+                  : local == 'missing'
+                      ? missingPath
+                      : null,
+            }, where: 'id = ?', whereArgs: ['local_book']);
+
+            await BackupService.importBackup(db, jsonEncode({
+              'backup_version': 1,
+              'books': [
+                {
+                  'id': 'local_book',
+                  'title': 'Restored book',
+                  'cover_local_path': incomingExists ? incomingPath : missingPath,
+                },
+              ],
+            }));
+
+            expect((await db.query('books')).single['cover_local_path'],
+                incomingExists ? incomingPath : isNull);
+          });
+        }
+      }
+
+      test('New books discard unavailable incoming cover paths', () async {
+        await BackupService.importBackup(db, jsonEncode({
+          'backup_version': 1,
+          'books': [
+            {'id': 'new_book', 'title': 'New book', 'cover_local_path': missingPath},
+          ],
+        }));
+
+        final book = (await db.query('books',
+            where: 'id = ?', whereArgs: ['new_book'])).single;
+        expect(book['cover_local_path'], isNull);
+      });
+    });
+
+    for (final bookId in [null, 'local_book']) {
+      for (final localLocked in [0, 1]) {
+        for (final incomingLocked in [0, 1]) {
+          test('Glossary merges by scope/src: book=$bookId, '
+              'local lock=$localLocked, incoming lock=$incomingLocked', () async {
+            await db.insert('glossary_terms', {
+              'id': 'local_term',
+              'book_id': bookId,
+              'src': '山',
+              'vi': 'núi cục bộ',
+              'type': 'term',
+              'locked': localLocked,
+              'hits': 10,
+            });
+            final before = await db.query('glossary_terms');
+            final backup = jsonEncode({
+              'backup_version': 1,
+              'glossary_terms': [
+                {
+                  'id': 'incoming_term',
+                  'book_id': bookId,
+                  'src': '山',
+                  'vi': 'núi khôi phục',
+                  'type': 'name',
+                  'locked': incomingLocked,
+                  'hits': 3,
+                },
+              ],
+            });
+
+            final report = await BackupService.importBackup(db, backup);
+            final rows = await db.query('glossary_terms');
+            expect(rows, hasLength(1));
+            expect(rows.single['id'], 'local_term');
+            expect(rows.single['hits'], 10);
+            if (localLocked == 1 && incomingLocked == 0) {
+              expect(rows, before);
+              expect(report.glossaryRestored, 0);
+            } else {
+              expect(rows.single['vi'], 'núi khôi phục');
+              expect(rows.single['type'], 'name');
+              expect(rows.single['locked'], incomingLocked);
+              expect(report.glossaryRestored, 1);
+            }
+            await BackupService.importBackup(db, backup);
+            expect(await db.query('glossary_terms'), rows);
+            expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
+          });
+        }
+      }
+    }
+
+    test('Glossary keeps scope, handles ID collisions and merges maximum hits',
+        () async {
+      await db.insert('glossary_terms', {
+        'id': 'shared_id',
+        'book_id': null,
+        'src': '山',
+        'vi': 'núi toàn cục',
+        'locked': 1,
+        'hits': 10,
+      });
+      final globalBefore = (await db.query('glossary_terms')).single;
+      final backup = jsonEncode({
+        'backup_version': 1,
+        'glossary_terms': [
+          {
+            'id': 'shared_id',
+            'book_id': 'local_book',
+            'src': '山',
+            'vi': 'núi trong sách',
+            'locked': 1,
+            'hits': 3,
+          },
+          {
+            'id': 'shared_id',
+            'book_id': 'local_book',
+            'src': '山',
+            'vi': 'núi cập nhật',
+            'locked': 1,
+            'hits': 20,
+          },
+          {
+            'id': 'shared_id',
+            'book_id': null,
+            'src': '水',
+            'vi': 'nước',
+            'locked': 0,
+          },
+        ],
+      });
+
+      await BackupService.importBackup(db, backup);
+      final rows = await db.query('glossary_terms', orderBy: 'id');
+      expect(rows, hasLength(3));
+      expect(rows.singleWhere((row) => row['id'] == 'shared_id'), globalBefore);
+      final bookTerm = rows.singleWhere((row) => row['book_id'] == 'local_book');
+      expect(bookTerm['id'], isNot('shared_id'));
+      expect(bookTerm['src'], '山');
+      expect(bookTerm['vi'], 'núi cập nhật');
+      expect(bookTerm['hits'], 20);
+      await BackupService.importBackup(db, backup);
+      expect(await db.query('glossary_terms', orderBy: 'id'), rows);
+      expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
+    });
+  });
+
   test('Restoring sources preserves local books, cache and repo links', () async {
     final appDb = await AppDatabase.openInMemory();
     addTearDown(appDb.close);
@@ -100,6 +612,12 @@ void main() {
           url: 'https://example.invalid/book/1',
           bookIdentityKey: 'same|book',
           title: 'Local title',
+          inHistory: true,
+          inBookmark: true,
+          notifyEnabled: true,
+          totalChapters: 200,
+          lastReadChapterIdx: 50,
+          lastReadAt: 2000,
         ),
       );
       await repo.upsertChapters('bk_device_a', const [
@@ -111,6 +629,20 @@ void main() {
           url: 'https://example.invalid/book/1/chapter/1',
         ),
       ]);
+      await db.insert('reading_progress', {
+        'book_id': 'bk_device_a',
+        'chapter_id': 'local_chapter',
+        'scroll_percent': 0.5,
+        'updated_at': 1000,
+      });
+      await db.insert('glossary_terms', {
+        'id': 'g_a',
+        'book_id': 'bk_device_a',
+        'src': '山',
+        'vi': 'núi cục bộ',
+        'locked': 0,
+        'hits': 10,
+      });
 
       final report = await BackupService.importBackup(db, jsonEncode({
         'backup_version': 1,
@@ -120,10 +652,17 @@ void main() {
             'source_id': 's1',
             'url': backupUrl,
             'title': 'Restored title',
+            'last_read_chapter_idx': 20,
+            'last_read_at': 1000,
           },
         ],
         'reading_progress': [
-          {'book_id': 'bk_device_b', 'scroll_percent': 0.75},
+          {
+            'book_id': 'bk_device_b',
+            'chapter_id': 'chapter_missing_on_this_device',
+            'scroll_percent': 0.75,
+            'updated_at': 3000,
+          },
         ],
         'glossary_terms': [
           {'id': 'g_b', 'book_id': 'bk_device_b', 'src': '山', 'vi': 'núi'},
@@ -146,11 +685,25 @@ void main() {
       expect(books, hasLength(1));
       expect(books.single['id'], 'bk_device_a');
       expect(books.single['title'], 'Restored title');
+      expect(books.single['last_read_chapter_idx'], 50);
+      expect(books.single['last_read_at'], 2000);
+      expect(books.single['total_chapters'], 200);
+      for (final flag in ['in_history', 'in_bookmark', 'notify_enabled']) {
+        expect(books.single[flag], 1, reason: flag);
+      }
       expect((await db.query('chapters')).single['id'], 'local_chapter');
       for (final table in ['reading_progress', 'glossary_terms', 'replace_rules']) {
         expect((await db.query(table)).single['book_id'], 'bk_device_a');
       }
       expect((await repo.getReadingProgress('bk_device_a'))?.scrollPercent, 0.75);
+      final restoredProgress = (await db.query('reading_progress')).single;
+      expect(restoredProgress['chapter_id'], 'local_chapter');
+      expect(restoredProgress['updated_at'], 3000);
+      final restoredTerm = (await db.query('glossary_terms')).single;
+      expect(restoredTerm['id'], 'g_a');
+      expect(restoredTerm['vi'], 'núi');
+      expect(restoredTerm['locked'], 1);
+      expect(restoredTerm['hits'], 10);
       expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
     });
   }

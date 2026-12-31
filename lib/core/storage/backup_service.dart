@@ -1,4 +1,6 @@
 import 'dart:convert';
+import 'dart:io';
+import 'dart:math' show max;
 
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -269,33 +271,29 @@ class BackupService {
         final url = b['url']?.toString();
         final existingById = await txn.query(
           'books',
-          columns: ['id'],
           where: 'id = ?',
           whereArgs: [id],
           limit: 1,
         );
-        String? existingId = existingById.isEmpty
-            ? null
-            : existingById.first['id'] as String;
-        if (existingId == null &&
+        Map<String, Object?>? existingRow =
+            existingById.isEmpty ? null : existingById.first;
+        if (existingRow == null &&
             sourceId != null &&
             sourceId.isNotEmpty &&
             url != null &&
             url.trim().isNotEmpty) {
           final exactMatch = await txn.query(
             'books',
-            columns: ['id'],
             where: 'source_id = ? AND url = ?',
             whereArgs: [sourceId, url],
             limit: 1,
           );
           if (exactMatch.isNotEmpty) {
-            existingId = exactMatch.first['id'] as String;
+            existingRow = exactMatch.first;
           } else {
             final normalizedUrl = normalizeUrlForId(url);
             final candidates = await txn.query(
               'books',
-              columns: ['id', 'url'],
               where: 'source_id = ?',
               whereArgs: [sourceId],
             );
@@ -303,12 +301,13 @@ class BackupService {
               final candidateUrl = candidate['url'] as String?;
               if (candidateUrl != null &&
                   normalizeUrlForId(candidateUrl) == normalizedUrl) {
-                existingId = candidate['id'] as String;
+                existingRow = candidate;
                 break;
               }
             }
           }
         }
+        final existingId = existingRow?['id'] as String?;
         final resolvedId = existingId ?? id;
         final values = <String, Object?>{
           'id': resolvedId,
@@ -320,7 +319,8 @@ class BackupService {
           'title': title,
           'author': (b['author'] as String?) ?? '',
           'cover_url': b['cover_url']?.toString(),
-          'cover_local_path': b['cover_local_path']?.toString(),
+          'cover_local_path':
+              _validCoverLocalPath(b['cover_local_path']?.toString()),
           'intro': (b['intro'] as String?) ?? '',
           'genre': (b['genre'] as String?) ?? '',
           'tags_json': (b['tags_json'] as String?) ?? '[]',
@@ -337,6 +337,41 @@ class BackupService {
           'bookmarked_at': (b['bookmarked_at'] as num?)?.toInt(),
           'last_check_at': (b['last_check_at'] as num?)?.toInt(),
         };
+        if (existingRow != null) {
+          final existingIdx = existingRow['last_read_chapter_idx'] as int;
+          final incomingIdx = values['last_read_chapter_idx'] as int;
+          final existingLastReadAt = existingRow['last_read_at'] as int?;
+          final incomingLastReadAt = values['last_read_at'] as int?;
+          if (existingLastReadAt != null &&
+              incomingLastReadAt != null &&
+              existingLastReadAt != incomingLastReadAt) {
+            if (existingLastReadAt > incomingLastReadAt) {
+              values['last_read_chapter_idx'] = existingIdx;
+              values['last_read_at'] = existingLastReadAt;
+            }
+          } else {
+            values['last_read_chapter_idx'] = max(existingIdx, incomingIdx);
+            values['last_read_at'] =
+                _latestTimestamp(existingLastReadAt, incomingLastReadAt);
+          }
+          for (final flag in ['in_history', 'in_bookmark', 'notify_enabled']) {
+            values[flag] = existingRow[flag] == 1 || values[flag] == 1 ? 1 : 0;
+          }
+          values['total_chapters'] = max(
+            existingRow['total_chapters'] as int,
+            values['total_chapters'] as int,
+          );
+          for (final timestamp in ['bookmarked_at', 'last_check_at']) {
+            values[timestamp] = _latestTimestamp(
+              existingRow[timestamp] as int?,
+              values[timestamp] as int?,
+            );
+          }
+          values['cover_local_path'] = _validCoverLocalPath(
+                existingRow['cover_local_path'] as String?,
+              ) ??
+              values['cover_local_path'];
+        }
         // UPDATE trước rồi mới INSERT để không kích hoạt ON DELETE CASCADE trên chapters.
         if (existingId != null) {
           await txn.update(
@@ -356,18 +391,47 @@ class BackupService {
         final rawBookId = p['book_id']?.toString();
         final bookId = bookIdMap[rawBookId] ?? rawBookId;
         if (bookId == null || bookId.isEmpty) continue;
-        await txn.insert(
+        final existingRows = await txn.query(
           'reading_progress',
-          {
-            'book_id': bookId,
-            'chapter_id': null, // chapter_id có thể chưa tải về trên máy mới
-            'scroll_percent': ((p['scroll_percent'] as num?) ?? 0.0).toDouble(),
-            'scroll_offset': ((p['scroll_offset'] as num?) ?? 0.0).toDouble(),
-            'updated_at': (p['updated_at'] as num?)?.toInt() ??
-                DateTime.now().millisecondsSinceEpoch,
-          },
-          conflictAlgorithm: ConflictAlgorithm.replace,
+          where: 'book_id = ?',
+          whereArgs: [bookId],
+          limit: 1,
         );
+        final existingProgress =
+            existingRows.isEmpty ? null : existingRows.first;
+        final incomingUpdatedAt = (p['updated_at'] as num?)?.toInt() ??
+            DateTime.now().millisecondsSinceEpoch;
+        if (existingProgress != null &&
+            (existingProgress['updated_at'] as int) > incomingUpdatedAt) {
+          continue;
+        }
+        final chapterId = await _existingChapterId(
+              txn,
+              bookId,
+              p['chapter_id']?.toString(),
+            ) ??
+            await _existingChapterId(
+              txn,
+              bookId,
+              existingProgress?['chapter_id'] as String?,
+            );
+        final values = <String, Object?>{
+          'book_id': bookId,
+          'chapter_id': chapterId,
+          'scroll_percent': ((p['scroll_percent'] as num?) ?? 0.0).toDouble(),
+          'scroll_offset': ((p['scroll_offset'] as num?) ?? 0.0).toDouble(),
+          'updated_at': incomingUpdatedAt,
+        };
+        if (existingProgress != null) {
+          await txn.update(
+            'reading_progress',
+            values,
+            where: 'book_id = ?',
+            whereArgs: [bookId],
+          );
+        } else {
+          await txn.insert('reading_progress', values);
+        }
         progressRestored++;
       }
 
@@ -376,20 +440,59 @@ class BackupService {
         final src = g['src']?.toString();
         final vi = g['vi']?.toString();
         if (id == null || src == null || vi == null) continue;
-        await txn.insert(
+        final bookId = bookIdMap[g['book_id']?.toString()] ??
+            g['book_id']?.toString();
+        final existingRows = await txn.query(
           'glossary_terms',
-          {
-            'id': id,
-            'book_id': bookIdMap[g['book_id']?.toString()] ??
-                g['book_id']?.toString(),
-            'src': src,
-            'vi': vi,
-            'type': (g['type'] as String?) ?? 'term',
-            'locked': (g['locked'] as num?)?.toInt() ?? 1,
-            'hits': (g['hits'] as num?)?.toInt() ?? 0,
-          },
-          conflictAlgorithm: ConflictAlgorithm.replace,
+          where: bookId == null
+              ? 'book_id IS NULL AND src = ?'
+              : 'book_id = ? AND src = ?',
+          whereArgs: bookId == null ? [src] : [bookId, src],
+          orderBy: 'locked DESC',
+          limit: 1,
         );
+        final existingTerm = existingRows.isEmpty ? null : existingRows.first;
+        final incomingLocked = (g['locked'] as num?)?.toInt() ?? 1;
+        if (existingTerm != null &&
+            existingTerm['locked'] == 1 &&
+            incomingLocked == 0) {
+          continue;
+        }
+        final values = <String, Object?>{
+          'book_id': bookId,
+          'src': src,
+          'vi': vi,
+          'type': (g['type'] as String?) ?? 'term',
+          'locked': incomingLocked,
+          'hits': max(
+            (existingTerm?['hits'] as int?) ?? 0,
+            (g['hits'] as num?)?.toInt() ?? 0,
+          ),
+        };
+        if (existingTerm != null) {
+          await txn.update(
+            'glossary_terms',
+            values,
+            where: 'id = ?',
+            whereArgs: [existingTerm['id']],
+          );
+        } else {
+          // A backup ID may belong to an unrelated local term. Preserve both.
+          var resolvedId = id;
+          var suffix = 0;
+          while ((await txn.query(
+            'glossary_terms',
+            columns: ['id'],
+            where: 'id = ?',
+            whereArgs: [resolvedId],
+            limit: 1,
+          )).isNotEmpty) {
+            final key = jsonEncode([bookId, src, suffix]);
+            resolvedId = 'gl_restore_${stableShortHash(key)}';
+            suffix++;
+          }
+          await txn.insert('glossary_terms', {'id': resolvedId, ...values});
+        }
         glossaryRestored++;
       }
 
@@ -447,6 +550,33 @@ class BackupService {
       replaceRulesRestored: replaceRulesRestored,
       settingsRestored: settingsRestored,
     );
+  }
+
+  static int? _latestTimestamp(int? existing, int? incoming) {
+    if (existing == null) return incoming;
+    if (incoming == null) return existing;
+    return max(existing, incoming);
+  }
+
+  static String? _validCoverLocalPath(String? path) {
+    if (path == null || path.isEmpty || !File(path).existsSync()) return null;
+    return path;
+  }
+
+  static Future<String?> _existingChapterId(
+    DatabaseExecutor db,
+    String bookId,
+    String? chapterId,
+  ) async {
+    if (chapterId == null) return null;
+    final rows = await db.query(
+      'chapters',
+      columns: ['id'],
+      where: 'id = ? AND book_id = ?',
+      whereArgs: [chapterId, bookId],
+      limit: 1,
+    );
+    return rows.isEmpty ? null : chapterId;
   }
 
   static List<Map<String, dynamic>> _listOfMaps(Object? raw) {
