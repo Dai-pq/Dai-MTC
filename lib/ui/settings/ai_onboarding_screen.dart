@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/ai/ai_error_formatter.dart';
 import '../../core/ai/model_catalog_service.dart';
 import '../../core/ai/openai_compatible_engine.dart';
 import '../../core/ai/translation_engine.dart';
@@ -172,7 +173,14 @@ class _AiOnboardingScreenState extends ConsumerState<AiOnboardingScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Không tải được danh mục model: $e')),
+          SnackBar(
+            content: Text(
+              AiErrorFormatter.formatActionError(
+                e,
+                fallbackPrefix: 'Không tải được danh mục model',
+              ),
+            ),
+          ),
         );
       }
     } finally {
@@ -238,6 +246,15 @@ class _AiOnboardingScreenState extends ConsumerState<AiOnboardingScreen> {
         });
         return;
       }
+      if (TranslationEngineFactory.requiresApiKeyFor(_selected.kind) &&
+          _apiKeyCtrl.text.trim().isEmpty) {
+        if (!mounted) return;
+        setState(() {
+          _testMessage =
+              'Vui lòng nhập API Key trước khi kiểm tra kết nối ${_selected.displayName}.';
+        });
+        return;
+      }
       final engine = OpenAiCompatibleEngine(
         preset: _selected,
         apiKey: _apiKeyCtrl.text,
@@ -253,7 +270,7 @@ class _AiOnboardingScreenState extends ConsumerState<AiOnboardingScreen> {
       });
     } catch (e) {
       if (mounted) {
-        setState(() => _testMessage = 'Kiểm tra thất bại: $e');
+        setState(() => _testMessage = AiErrorFormatter.formatAiError(e).message);
       }
     } finally {
       if (mounted) setState(() => _testing = false);

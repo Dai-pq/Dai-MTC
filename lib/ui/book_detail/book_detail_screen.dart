@@ -432,7 +432,14 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Không xuất được EPUB: $e')),
+          SnackBar(
+            content: Text(
+              AiErrorFormatter.formatActionError(
+                e,
+                fallbackPrefix: 'Không xuất được EPUB',
+              ),
+            ),
+          ),
         );
       }
     } finally {
@@ -472,7 +479,14 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Không tạo được hàng đợi: $e')),
+          SnackBar(
+            content: Text(
+              AiErrorFormatter.formatActionError(
+                e,
+                fallbackPrefix: 'Không tạo được hàng đợi',
+              ),
+            ),
+          ),
         );
       }
     }

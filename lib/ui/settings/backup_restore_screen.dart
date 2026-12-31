@@ -49,7 +49,12 @@ class _BackupRestoreScreenState extends ConsumerState<BackupRestoreScreen> {
       });
     } catch (e) {
       if (mounted) {
-        setState(() => _statusMessage = 'Lỗi tạo bản sao lưu: $e');
+        setState(
+          () => _statusMessage = AiErrorFormatter.formatActionError(
+            e,
+            fallbackPrefix: 'Lỗi tạo bản sao lưu',
+          ),
+        );
       }
     } finally {
       if (mounted) setState(() => _busy = false);
