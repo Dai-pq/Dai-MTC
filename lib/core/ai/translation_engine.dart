@@ -107,6 +107,9 @@ class TranslationResult {
     required this.model,
     required this.tokensIn,
     required this.tokensOut,
+    this.finishReason,
+    this.missingParagraphIndices = const [],
+    this.warnings = const [],
   });
 
   final String translatedTitle;
@@ -116,6 +119,15 @@ class TranslationResult {
   final String model;
   final int tokensIn;
   final int tokensOut;
+
+  /// Lý do kết thúc từ phản hồi AI (`stop`, `length`, `content_filter`, ...).
+  final String? finishReason;
+
+  /// Các chỉ số đoạn (1-based) bị thiếu trong phản hồi AI so với yêu cầu.
+  final List<int> missingParagraphIndices;
+
+  /// Cảnh báo chất lượng cho người đọc (vd: còn chữ sót/thiếu đoạn/AI dừng bất thường sau 1 lần thử lại).
+  final List<String> warnings;
 }
 
 /// Interface trừu tượng cho mọi engine dịch thuật (BYOK AI hiện tại và VietPhrase offline ở v0.5).

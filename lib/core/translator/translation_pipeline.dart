@@ -1,19 +1,26 @@
 import '../ai/openai_compatible_engine.dart';
 import '../ai/translation_engine.dart';
 import 'glossary_matcher.dart';
+import 'translation_quality_checker.dart';
 
-/// Pipeline dịch 3 tầng theo SPEC.md & P0-4:
+/// Pipeline dịch 3 tầng theo SPEC.md & Chặng A3:
 /// 1. Tầng 1: Lọc Glossary chỉ giữ thuật ngữ xuất hiện trong chunk hiện tại (tiết kiệm token).
 /// 2. Tầng 2: Chia chunk ≤ `maxCharsPerChunk` (mặc định 2.600 ký tự) theo ranh giới đoạn + gọi `TranslationEngine`.
-/// 3. Tầng 3: Hậu xử lý Regex làm sạch dấu câu & tag thừa.
+/// 3. Tầng 3: Kiểm tra toàn vẹn (thiếu đoạn, `finish_reason`, chữ ngoại lai sót, âm tiết Việt hỏng),
+///    dịch lại ĐÚNG các đoạn lỗi tối đa 1 lần, vẫn lỗi thì giữ nguyên bản dịch và gắn cảnh báo (không tự xóa ký tự),
+///    cùng hậu xử lý Regex làm sạch dấu câu & tag thừa.
 class TranslationPipeline {
   const TranslationPipeline({
     required this.engine,
     this.maxCharsPerChunk = 2600,
+    this.maxDefectRetries = 1,
   });
 
   final TranslationEngine engine;
   final int maxCharsPerChunk;
+
+  /// Số lần dịch lại tối đa cho các đoạn bị thiếu/lỗi ký tự (mặc định 1).
+  final int maxDefectRetries;
 
   /// Chia danh sách đoạn thành nhiều chunk không vượt quá `maxCharsPerChunk`.
   List<List<String>> splitIntoChunks(List<String> paragraphs) {
@@ -62,7 +69,7 @@ class TranslationPipeline {
     unicode: true,
   );
 
-  /// Tầng 3: Hậu xử lý Regex làm sạch văn bản dịch.
+  /// Tầng 3: Hậu xử lý Regex làm sạch văn bản dịch (không bao giờ tự xóa ký tự nội dung).
   String postProcessParagraph(String text) {
     return text
         .replaceAll(RegExp(r'^\[\d+\]\s*'), '')
@@ -76,6 +83,7 @@ class TranslationPipeline {
   Future<TranslationResult> translateChapter(
     TranslationRequest request, {
     void Function(String livePreviewText)? onStreamPreview,
+    void Function(String statusMessage)? onStatusUpdate,
   }) async {
     final chunks = splitIntoChunks(request.paragraphs);
     if (chunks.isEmpty) {
@@ -94,16 +102,22 @@ class TranslationPipeline {
     final allParagraphs = <String>[];
     final discoveredTerms = <String, TranslationTerm>{};
     final runningGlossary = List<TranslationTerm>.from(request.glossary);
+    final warnings = <String>[];
+    final missingGlobalIndices = <int>[];
+    String? lastAbnormalFinishReason;
     var runningSummary = request.previousSummary;
     var lastSummary = '';
     var totalTokensIn = 0;
     var totalTokensOut = 0;
     var usedModel = engine.engineId;
+    var globalParaOffset = 0;
 
     for (var i = 0; i < chunks.length; i++) {
       final chunkParagraphs = chunks[i];
-      final joinedRaw = '${i == 0 ? request.rawTitle : ''}\n${chunkParagraphs.join('\n')}';
-      final relevantGlossary = filterRelevantGlossary(joinedRaw, runningGlossary);
+      final joinedRaw =
+          '${i == 0 ? request.rawTitle : ''}\n${chunkParagraphs.join('\n')}';
+      final relevantGlossary =
+          filterRelevantGlossary(joinedRaw, runningGlossary);
 
       final chunkReq = TranslationRequest(
         rawTitle: i == 0 ? request.rawTitle : translatedTitle,
@@ -130,13 +144,189 @@ class TranslationPipeline {
         chunkRes = await engine.translate(chunkReq);
       }
 
+      totalTokensIn += chunkRes.tokensIn;
+      totalTokensOut += chunkRes.tokensOut;
+      usedModel = chunkRes.model;
+
+      if (TranslationQualityChecker.isAbnormalFinishReason(
+          chunkRes.finishReason)) {
+        lastAbnormalFinishReason = chunkRes.finishReason;
+        warnings.add(
+          'AI dừng bất thường (${chunkRes.finishReason}) ở phần ${i + 1}/${chunks.length}.',
+        );
+      }
+
       if (i == 0 && chunkRes.translatedTitle.isNotEmpty) {
         translatedTitle = postProcessParagraph(chunkRes.translatedTitle);
       }
-      for (final p in chunkRes.paragraphs) {
-        final cleaned = postProcessParagraph(p);
-        if (cleaned.isNotEmpty) allParagraphs.add(cleaned);
+
+      // Chuẩn hóa danh sách đoạn đầu ra khớp 1-1 với chunkParagraphs để phát hiện thiếu & lỗi từng đoạn.
+      final slots = List<String>.generate(chunkParagraphs.length, (slotIdx) {
+        if (slotIdx < chunkRes.paragraphs.length) {
+          return postProcessParagraph(chunkRes.paragraphs[slotIdx]);
+        }
+        return '';
+      });
+      // Giữ thêm đoạn dư (nếu model tách thêm đoạn ngoài chỉ số) để không làm mất nội dung.
+      final extraTrailing = <String>[];
+      if (chunkRes.paragraphs.length > chunkParagraphs.length) {
+        for (var k = chunkParagraphs.length; k < chunkRes.paragraphs.length; k++) {
+          final cleaned = postProcessParagraph(chunkRes.paragraphs[k]);
+          if (cleaned.isNotEmpty) extraTrailing.add(cleaned);
+        }
       }
+
+      // Xác định chỉ số đoạn (0-based trong chunk) bị thiếu hoặc lỗi chữ ngoại lai/âm tiết hỏng.
+      List<int> findDefectiveLocalIndices() {
+        final bad = <int>[];
+        for (var idx = 0; idx < slots.length; idx++) {
+          final text = slots[idx];
+          if (text.isEmpty ||
+              TranslationQualityChecker.inspectText(text).hasIssue) {
+            bad.add(idx);
+          }
+        }
+        return bad;
+      }
+
+      var defectiveIndices = findDefectiveLocalIndices();
+      var titleIssue = i == 0
+          ? TranslationQualityChecker.inspectText(translatedTitle)
+          : const TextIntegrityIssue();
+
+      // Dịch lại ĐÚNG các đoạn bị thiếu/lỗi tối đa `maxDefectRetries` lần (mặc định 1).
+      if (maxDefectRetries > 0 &&
+          (defectiveIndices.isNotEmpty || titleIssue.hasIssue)) {
+        final retryLocalIndices = List<int>.from(defectiveIndices);
+        final retryRawParagraphs = retryLocalIndices.isNotEmpty
+            ? [for (final idx in retryLocalIndices) chunkParagraphs[idx]]
+            : [chunkParagraphs.first];
+
+        onStatusUpdate?.call(
+          'Đang dịch lại ${retryLocalIndices.length} đoạn lỗi/thiếu (tối đa 1 lần)...',
+        );
+
+        try {
+          final retryRawJoin =
+              '${titleIssue.hasIssue ? request.rawTitle : ''}\n${retryRawParagraphs.join('\n')}';
+          final retryGlossary =
+              filterRelevantGlossary(retryRawJoin, runningGlossary);
+
+          final retryRes = await engine.translate(
+            TranslationRequest(
+              rawTitle: titleIssue.hasIssue ? request.rawTitle : translatedTitle,
+              paragraphs: retryRawParagraphs,
+              sourceLang: request.sourceLang,
+              genreHint: request.genreHint,
+              previousSummary: runningSummary,
+              glossary: retryGlossary,
+            ),
+          );
+          totalTokensIn += retryRes.tokensIn;
+          totalTokensOut += retryRes.tokensOut;
+
+          if (TranslationQualityChecker.isAbnormalFinishReason(
+              retryRes.finishReason)) {
+            lastAbnormalFinishReason = retryRes.finishReason;
+            warnings.add(
+              'Lần dịch lại đoạn lỗi dừng bất thường (${retryRes.finishReason}).',
+            );
+          }
+
+          if (titleIssue.hasIssue && retryRes.translatedTitle.isNotEmpty) {
+            final candidateTitle =
+                postProcessParagraph(retryRes.translatedTitle);
+            if (candidateTitle.isNotEmpty &&
+                !TranslationQualityChecker.inspectText(candidateTitle).hasIssue) {
+              translatedTitle = candidateTitle;
+              titleIssue = const TextIntegrityIssue();
+            }
+          }
+
+          for (var j = 0; j < retryLocalIndices.length; j++) {
+            if (j >= retryRes.paragraphs.length) break;
+            final candidate = postProcessParagraph(retryRes.paragraphs[j]);
+            if (candidate.isEmpty) continue;
+
+            final targetSlot = retryLocalIndices[j];
+            final oldText = slots[targetSlot];
+            final oldIssue = TranslationQualityChecker.inspectText(oldText);
+            final newIssue = TranslationQualityChecker.inspectText(candidate);
+
+            // Chấp nhận bản dịch lại nếu lấp được đoạn thiếu, hết lỗi, hoặc ít token lỗi hơn.
+            if (oldText.isEmpty ||
+                !newIssue.hasIssue ||
+                newIssue.allSampleTokens.length <
+                    oldIssue.allSampleTokens.length) {
+              slots[targetSlot] = candidate;
+            }
+          }
+
+          // Cập nhật lại live preview (chế độ streaming) ngay khi vừa vá xong đoạn lỗi.
+          if (onStreamPreview != null) {
+            final mergedPreview = [
+              ...allParagraphs,
+              ...slots.where((s) => s.isNotEmpty),
+              ...extraTrailing,
+            ].join('\n\n');
+            if (mergedPreview.isNotEmpty) {
+              onStreamPreview(mergedPreview);
+            }
+          }
+        } catch (e) {
+          warnings.add(
+            'Không thể dịch lại đoạn lỗi (giữ nguyên bản dịch hiện có): $e',
+          );
+        }
+      }
+
+      // Kiểm tra lại sau 1 lần dịch lại — TUYỆT ĐỐI KHÔNG tự xóa ký tự, chỉ giữ bản dịch & cảnh báo.
+      final stillMissing = <int>[];
+      final stillCorruptedParas = <int>[];
+      final corruptedSamples = <String>[];
+
+      if (i == 0 && titleIssue.hasIssue) {
+        corruptedSamples.addAll(titleIssue.allSampleTokens.take(3));
+        warnings.add(
+          'Tiêu đề chương vẫn còn ký tự ngoại lai/âm tiết lỗi sau khi dịch lại (${titleIssue.allSampleTokens.take(3).join(', ')}).',
+        );
+      }
+
+      for (var idx = 0; idx < slots.length; idx++) {
+        final globalIdx = globalParaOffset + idx + 1;
+        final text = slots[idx];
+        if (text.isEmpty) {
+          stillMissing.add(globalIdx);
+          missingGlobalIndices.add(globalIdx);
+          continue;
+        }
+        final issue = TranslationQualityChecker.inspectText(text);
+        if (issue.hasIssue) {
+          stillCorruptedParas.add(globalIdx);
+          for (final tok in issue.allSampleTokens) {
+            if (corruptedSamples.length < 5 && !corruptedSamples.contains(tok)) {
+              corruptedSamples.add(tok);
+            }
+          }
+        }
+        allParagraphs.add(text);
+      }
+      allParagraphs.addAll(extraTrailing);
+
+      if (stillMissing.isNotEmpty) {
+        warnings.add(
+          'Thiếu ${stillMissing.length} đoạn (đoạn ${stillMissing.join(', ')}) sau khi thử dịch lại 1 lần.',
+        );
+      }
+      if (stillCorruptedParas.isNotEmpty) {
+        final sampleNote = corruptedSamples.isNotEmpty
+            ? ' (vd: ${corruptedSamples.join(', ')})'
+            : '';
+        warnings.add(
+          'Đoạn ${stillCorruptedParas.join(', ')} còn chữ sót hoặc âm tiết lỗi$sampleNote — đã giữ nguyên bản dịch để bạn tự kiểm tra.',
+        );
+      }
+
       for (final term in chunkRes.newTerms) {
         if (!discoveredTerms.containsKey(term.src)) {
           discoveredTerms[term.src] = term;
@@ -147,9 +337,7 @@ class TranslationPipeline {
         lastSummary = chunkRes.summary;
         runningSummary = chunkRes.summary;
       }
-      totalTokensIn += chunkRes.tokensIn;
-      totalTokensOut += chunkRes.tokensOut;
-      usedModel = chunkRes.model;
+      globalParaOffset += chunkParagraphs.length;
     }
 
     return TranslationResult(
@@ -160,6 +348,9 @@ class TranslationPipeline {
       model: usedModel,
       tokensIn: totalTokensIn,
       tokensOut: totalTokensOut,
+      finishReason: lastAbnormalFinishReason ?? 'stop',
+      missingParagraphIndices: missingGlobalIndices,
+      warnings: warnings,
     );
   }
 }

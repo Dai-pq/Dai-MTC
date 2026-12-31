@@ -18,7 +18,7 @@ class _FakeEngine implements TranslationEngine {
     return TranslationResult(
       translatedTitle: 'Chương 1 (Dịch)',
       paragraphs: request.paragraphs
-          .map((p) => '[99] Đã dịch ($idx) : $p')
+          .map((p) => '[99] Đã dịch ($idx) : đoạn ${p.length} ký tự.')
           .toList(),
       newTerms: idx == 1
           ? const [TranslationTerm(src: '灵剑', vi: 'Linh Kiếm', type: 'term')]

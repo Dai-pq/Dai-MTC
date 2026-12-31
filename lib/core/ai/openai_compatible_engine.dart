@@ -181,15 +181,17 @@ class OpenAiCompatibleEngine implements TranslationEngine {
       final data = rawData;
 
       final choices = data['choices'] as List<dynamic>?;
-      final firstMsg = (choices != null && choices.isNotEmpty)
-          ? (choices.first as Map<String, dynamic>)['message']
-              as Map<String, dynamic>?
+      final firstChoice = (choices != null && choices.isNotEmpty)
+          ? choices.first as Map<String, dynamic>
           : null;
+      final firstMsg = firstChoice?['message'] as Map<String, dynamic>?;
+      final finishReason = firstChoice?['finish_reason']?.toString();
       final rawContent = (firstMsg?['content'] as String?) ?? '';
 
       final parsed = TranslationPromptCodec.parseResponse(
         rawContent,
         fallbackTitle: request.rawTitle,
+        expectedParagraphCount: request.paragraphs.length,
       );
 
       final usage = data['usage'] as Map<String, dynamic>?;
@@ -204,6 +206,8 @@ class OpenAiCompatibleEngine implements TranslationEngine {
         model: model,
         tokensIn: tokensIn,
         tokensOut: tokensOut,
+        finishReason: finishReason,
+        missingParagraphIndices: parsed.missingParagraphIndices,
       );
     } on DioException catch (e) {
       final detail = e.error != null ? ' - ${_redactSecret(e.error.runtimeType.toString())}' : '';
@@ -318,6 +322,7 @@ class OpenAiCompatibleEngine implements TranslationEngine {
       var tokensIn = 0;
       var tokensOut = 0;
       var lastPreview = '';
+      String? finishReason;
 
       final lineStream =
           body.stream.cast<List<int>>().transform(utf8.decoder).transform(const LineSplitter());
@@ -342,6 +347,10 @@ class OpenAiCompatibleEngine implements TranslationEngine {
               final choices = decoded['choices'] as List<dynamic>?;
               if (choices != null && choices.isNotEmpty) {
                 final first = choices.first as Map<String, dynamic>;
+                final frameReason = first['finish_reason']?.toString();
+                if (frameReason != null && frameReason.isNotEmpty) {
+                  finishReason = frameReason;
+                }
                 final delta = first['delta'] as Map<String, dynamic>?;
                 final msg = first['message'] as Map<String, dynamic>?;
                 final piece = (delta?['content'] as String?) ??
@@ -372,10 +381,11 @@ class OpenAiCompatibleEngine implements TranslationEngine {
           final decoded = jsonDecode(fallbackNonSseBuf.toString());
           if (decoded is Map<String, dynamic>) {
             final choices = decoded['choices'] as List<dynamic>?;
-            final firstMsg = (choices != null && choices.isNotEmpty)
-                ? (choices.first as Map<String, dynamic>)['message']
-                    as Map<String, dynamic>?
+            final firstChoice = (choices != null && choices.isNotEmpty)
+                ? choices.first as Map<String, dynamic>
                 : null;
+            final firstMsg = firstChoice?['message'] as Map<String, dynamic>?;
+            finishReason = firstChoice?['finish_reason']?.toString() ?? finishReason;
             final content = (firstMsg?['content'] as String?) ?? '';
             rawBuf.write(content);
             final usage = decoded['usage'] as Map<String, dynamic>?;
@@ -391,6 +401,7 @@ class OpenAiCompatibleEngine implements TranslationEngine {
       final parsed = TranslationPromptCodec.parseResponse(
         rawBuf.toString(),
         fallbackTitle: request.rawTitle,
+        expectedParagraphCount: request.paragraphs.length,
       );
 
       return TranslationResult(
@@ -401,6 +412,8 @@ class OpenAiCompatibleEngine implements TranslationEngine {
         model: model,
         tokensIn: tokensIn,
         tokensOut: tokensOut,
+        finishReason: finishReason,
+        missingParagraphIndices: parsed.missingParagraphIndices,
       );
     } on DioException catch (e) {
       final detail = e.error != null

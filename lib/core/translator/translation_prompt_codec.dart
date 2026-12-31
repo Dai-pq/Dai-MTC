@@ -8,12 +8,20 @@ class ParsedAiTranslation {
     required this.paragraphs,
     required this.summary,
     required this.newTerms,
+    this.indexedParagraphs = const {},
+    this.missingParagraphIndices = const [],
   });
 
   final String translatedTitle;
   final List<String> paragraphs;
   final String summary;
   final List<TranslationTerm> newTerms;
+
+  /// Ánh xạ chỉ số đoạn 1-based `[k]` -> nội dung đã dịch (rỗng nếu model không đánh số `[k]`).
+  final Map<int, String> indexedParagraphs;
+
+  /// Danh sách chỉ số 1-based bị thiếu khi đối chiếu với `expectedParagraphCount`.
+  final List<int> missingParagraphIndices;
 }
 
 /// Bộ mã hóa/giải mã giao thức dịch `[1]..[n]` + `<<<META` (P0-4).
@@ -65,6 +73,7 @@ class TranslationPromptCodec {
   static ParsedAiTranslation parseResponse(
     String rawOutput, {
     required String fallbackTitle,
+    int? expectedParagraphCount,
   }) {
     var text = rawOutput.trim();
     // Gỡ markdown code fence nếu model tự bọc
@@ -113,11 +122,45 @@ class TranslationPromptCodec {
       fallbackLines.add(line);
     }
 
-    final paragraphs = indexed.isNotEmpty
-        ? (indexed.entries.toList()..sort((a, b) => a.key.compareTo(b.key)))
-            .map((e) => e.value)
+    final missingIndices = <int>[];
+    final List<String> paragraphs;
+    if (indexed.isNotEmpty) {
+      if (expectedParagraphCount != null && expectedParagraphCount > 0) {
+        paragraphs = List<String>.generate(expectedParagraphCount, (i) {
+          final k = i + 1;
+          final val = indexed[k];
+          if (val == null || val.isEmpty) {
+            missingIndices.add(k);
+            return '';
+          }
+          return val;
+        });
+        // Giữ thêm đoạn vượt số lượng (nếu có) ở cuối để không làm mất chữ.
+        final extraKeys = indexed.keys
+            .where((k) => k > expectedParagraphCount)
             .toList()
-        : fallbackLines;
+          ..sort();
+        for (final k in extraKeys) {
+          final val = indexed[k];
+          if (val != null && val.isNotEmpty) {
+            paragraphs.add(val);
+          }
+        }
+      } else {
+        paragraphs = (indexed.entries.toList()
+              ..sort((a, b) => a.key.compareTo(b.key)))
+            .map((e) => e.value)
+            .toList();
+      }
+    } else {
+      paragraphs = List<String>.from(fallbackLines);
+      if (expectedParagraphCount != null &&
+          expectedParagraphCount > paragraphs.length) {
+        for (var k = paragraphs.length + 1; k <= expectedParagraphCount; k++) {
+          missingIndices.add(k);
+        }
+      }
+    }
 
     var summary = '';
     final newTerms = <TranslationTerm>[];
@@ -150,6 +193,8 @@ class TranslationPromptCodec {
       paragraphs: paragraphs,
       summary: summary,
       newTerms: newTerms,
+      indexedParagraphs: Map<int, String>.unmodifiable(indexed),
+      missingParagraphIndices: List<int>.unmodifiable(missingIndices),
     );
   }
 }

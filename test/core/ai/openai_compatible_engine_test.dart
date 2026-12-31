@@ -297,4 +297,45 @@ void main() {
     expect(result.tokensIn, 85);
     expect(result.tokensOut, 42);
   });
+
+  test('captures abnormal finish_reason and missing paragraph indices in translate & stream',
+      () async {
+    final adapter = _MockAiAdapter((options) async {
+      final body = jsonEncode({
+        'choices': [
+          {
+            'finish_reason': 'length',
+            'message': {
+              'content': 'TITLE: Chương 9\n[1] Đoạn một bị cắt giữa chừng.',
+            },
+          },
+        ],
+        'usage': {'prompt_tokens': 50, 'completion_tokens': 20},
+      });
+      return ResponseBody.fromBytes(
+        utf8.encode(body),
+        200,
+        headers: {
+          Headers.contentTypeHeader: ['application/json'],
+        },
+      );
+    });
+
+    final dio = Dio()..httpClientAdapter = adapter;
+    final engine = OpenAiCompatibleEngine(
+      preset: AiProviderPreset.onboardingPresets.first,
+      apiKey: 'secret-test-key',
+      dio: dio,
+    );
+
+    final result = await engine.translate(
+      const TranslationRequest(
+        rawTitle: '第九章',
+        paragraphs: ['第一段', '第二段'],
+        sourceLang: 'zh',
+      ),
+    );
+    expect(result.finishReason, 'length');
+    expect(result.missingParagraphIndices, [2]);
+  });
 }

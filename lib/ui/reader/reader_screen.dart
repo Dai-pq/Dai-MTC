@@ -46,6 +46,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   BookRepository? _repo;
   String _renderedText = '';
   String? _streamingPreviewText;
+  String? _translationStatusText;
+  List<String> _translationWarnings = const [];
   String _sourceLang = 'zh';
   String? _fetchError;
   bool _showOriginal = false;
@@ -131,6 +133,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     setState(() {
       _loading = true;
       _fetchError = null;
+      if (_activeChapterId != chapterId) {
+        _translationWarnings = const [];
+      }
     });
     final repo = ref.read(bookRepositoryProvider);
     _repo = repo;
@@ -262,6 +267,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     setState(() {
       _translating = true;
       _streamingPreviewText = '';
+      _translationStatusText = null;
+      _translationWarnings = const [];
       _showOriginal = false;
     });
     try {
@@ -304,6 +311,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
             setState(() => _streamingPreviewText = liveText);
           }
         },
+        onStatusUpdate: (status) {
+          if (mounted) {
+            setState(() => _translationStatusText = status);
+          }
+        },
       );
 
       await repo.saveTranslation(
@@ -312,12 +324,19 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
         result: result,
       );
       if (mounted) {
-        setState(() => _streamingPreviewText = null);
+        setState(() {
+          _streamingPreviewText = null;
+          _translationStatusText = null;
+          _translationWarnings = result.warnings;
+        });
       }
       await _loadChapter(content.chapter.id);
     } catch (e) {
       if (mounted) {
-        setState(() => _streamingPreviewText = null);
+        setState(() {
+          _streamingPreviewText = null;
+          _translationStatusText = null;
+        });
         final formatted = AiErrorFormatter.formatAiError(e);
         final router = GoRouter.of(context);
         final messenger = ScaffoldMessenger.of(context);
@@ -535,15 +554,56 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                     Icon(Icons.auto_awesome, size: 14, color: theme.muted),
                     const SizedBox(width: 6),
                     Text(
-                      (_streamingPreviewText?.isNotEmpty == true)
-                          ? 'Đang nhận bản dịch trực tiếp (SSE)...'
-                          : 'Đang gửi chương tới AI dịch...',
+                      _translationStatusText ??
+                          ((_streamingPreviewText?.isNotEmpty == true)
+                              ? 'Đang nhận bản dịch trực tiếp (SSE)...'
+                              : 'Đang gửi chương tới AI dịch...'),
                       style: TextStyle(color: theme.muted, fontSize: 12),
                     ),
                   ],
                 ),
               ),
             ],
+            if (!_translating && _translationWarnings.isNotEmpty)
+              Container(
+                width: double.infinity,
+                margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: Colors.amber.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: Colors.amber.shade700.withValues(alpha: 0.5),
+                  ),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      Icons.warning_amber_rounded,
+                      size: 18,
+                      color: Colors.amber.shade800,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        _translationWarnings.join('\n'),
+                        style: TextStyle(
+                          color: theme.foreground,
+                          fontSize: 12,
+                          height: 1.35,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                      icon: Icon(Icons.close, size: 16, color: theme.muted),
+                      onPressed: () => setState(() => _translationWarnings = const []),
+                    ),
+                  ],
+                ),
+              ),
             Expanded(
               child: _loading
                   ? const Center(child: CircularProgressIndicator())

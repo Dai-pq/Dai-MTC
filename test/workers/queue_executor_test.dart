@@ -55,7 +55,7 @@ class _FakeEngine implements TranslationEngine {
   Future<TranslationResult> translate(TranslationRequest request) async {
     requests.add(request);
     return TranslationResult(
-      translatedTitle: 'Dịch: ${request.rawTitle}',
+      translatedTitle: 'Chương đã dịch',
       paragraphs: const ['Đoạn 1 đã dịch.', 'Đoạn 2 đã dịch.'],
       summary: 'Tóm tắt cho ${request.rawTitle}',
       newTerms: const [TranslationTerm(src: '原文', vi: 'Nguyên văn', type: 'term')],
