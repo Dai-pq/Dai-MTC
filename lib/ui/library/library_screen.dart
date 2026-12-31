@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/storage/book_repository.dart';
 import '../../core/storage/providers.dart';
+import '../widgets/book_cover_image.dart';
 
 class LibraryScreen extends ConsumerWidget {
   const LibraryScreen({super.key});
@@ -127,14 +128,12 @@ class _ShelfBookTile extends ConsumerWidget {
 
     return ListTile(
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-      leading: Container(
+      leading: BookCoverImage(
+        coverUrl: book.coverUrl,
+        sourceId: book.sourceId,
         width: 48,
         height: 64,
-        decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.surface,
-          borderRadius: BorderRadius.circular(6),
-        ),
-        child: const Icon(Icons.book, color: Colors.white54),
+        placeholderIcon: Icons.book,
       ),
       title: Text(
         book.title,
@@ -220,13 +219,44 @@ class _ShelfBookTile extends ConsumerWidget {
               ListTile(
                 leading: const Icon(Icons.download_outlined),
                 title: const Text('Tải truyện về máy'),
-                onTap: () {
+                subtitle: const Text('Thêm 20 chương chưa tải vào hàng đợi'),
+                onTap: () async {
+                  final router = GoRouter.of(context);
+                  final messenger = ScaffoldMessenger.of(context);
                   Navigator.pop(sheetCtx);
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('Hàng đợi tải nền sẽ kích hoạt ở GĐ 5.'),
-                    ),
-                  );
+                  if (book.isPendingMatch || book.sourceId == null) {
+                    messenger.clearSnackBars();
+                    messenger.showSnackBar(
+                      const SnackBar(
+                        content: Text('Hãy ghép nguồn truyện trước khi tải.'),
+                      ),
+                    );
+                    return;
+                  }
+                  try {
+                    final sessionId = await ref
+                        .read(queueCoordinatorProvider)
+                        .enqueueBookChapters(
+                          bookId: book.id,
+                          action: 'fetch',
+                          limit: 20,
+                        );
+                    messenger.clearSnackBars();
+                    messenger.showSnackBar(
+                      SnackBar(
+                        content: Text('Đã tạo phiên hàng đợi $sessionId.'),
+                        action: SnackBarAction(
+                          label: 'Mở hàng đợi',
+                          onPressed: () => router.push('/queue'),
+                        ),
+                      ),
+                    );
+                  } catch (e) {
+                    messenger.clearSnackBars();
+                    messenger.showSnackBar(
+                      SnackBar(content: Text('Không tạo được hàng đợi: $e')),
+                    );
+                  }
                 },
               ),
               SwitchListTile(

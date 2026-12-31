@@ -226,14 +226,28 @@ class _DownloadQueueScreenState extends ConsumerState<DownloadQueueScreen> {
                                 if (s.hasPausedOrFailed) ...[
                                   const SizedBox(width: 8),
                                   FilledButton.icon(
-                                    onPressed: () async {
-                                      await ref
-                                          .read(bookRepositoryProvider)
-                                          .resumeQueueSession(s.id);
-                                      await _load();
-                                    },
-                                    icon: const Icon(Icons.play_arrow, size: 18),
-                                    label: const Text('Tiếp tục'),
+                                    onPressed: _runningSessionId == null
+                                        ? () async {
+                                            await ref
+                                                .read(bookRepositoryProvider)
+                                                .resumeQueueSession(s.id);
+                                            await _load();
+                                            if (mounted) {
+                                              await _runSession(s.id);
+                                            }
+                                          }
+                                        : null,
+                                    icon: Icon(
+                                      s.failedCount > 0 && s.pausedCount == 0
+                                          ? Icons.refresh
+                                          : Icons.play_arrow,
+                                      size: 18,
+                                    ),
+                                    label: Text(
+                                      s.failedCount > 0 && s.pausedCount == 0
+                                          ? 'Thử lại lỗi'
+                                          : 'Tiếp tục',
+                                    ),
                                   ),
                                 ],
                                 const SizedBox(width: 8),

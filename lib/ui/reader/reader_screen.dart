@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/ai/ai_error_formatter.dart';
 import '../../core/ai/openai_compatible_engine.dart';
 import '../../core/ai/translation_engine.dart';
 import '../../core/source/source_service.dart';
@@ -168,7 +169,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
               );
             }
           } catch (e) {
-            fetchError = 'Không thể tải nội dung chương: $e';
+            fetchError = AiErrorFormatter.formatSourceError(e);
           }
         }
       }
@@ -251,8 +252,13 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     setState(() => _translating = true);
     try {
       final repo = ref.read(bookRepositoryProvider);
-    _repo = repo;
+      _repo = repo;
+      final book = await repo.getBook(widget.bookId);
       final glossary = await repo.listGlossaryTerms(widget.bookId);
+      final previousSummary = await repo.getPreviousChapterSummary(
+        widget.bookId,
+        content.chapter.idx,
+      );
       final preset = AiProviderPreset.onboardingPresets.firstWhere(
         (p) => p.kind == aiConfig.providerKind,
         orElse: () => AiProviderPreset.onboardingPresets.first,
@@ -274,6 +280,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
           rawTitle: content.chapter.title,
           paragraphs: paragraphs,
           sourceLang: _sourceLang,
+          genreHint:
+              (book != null && book.genre.trim().isNotEmpty) ? book.genre.trim() : null,
+          previousSummary: previousSummary,
           glossary: glossary,
         ),
       );
@@ -286,12 +295,25 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       await _loadChapter(content.chapter.id);
     } catch (e) {
       if (mounted) {
+        final formatted = AiErrorFormatter.formatAiError(e);
+        final router = GoRouter.of(context);
         final messenger = ScaffoldMessenger.of(context);
         messenger.clearSnackBars();
         messenger.showSnackBar(
           SnackBar(
-            duration: const Duration(seconds: 6),
-            content: Text('Dịch AI thất bại: $e'),
+            duration: const Duration(seconds: 7),
+            content: Text(formatted.message),
+            action: formatted.action == UserErrorAction.editAiKey
+                ? SnackBarAction(
+                    label: 'Sửa API Key',
+                    onPressed: () => router.push('/settings/ai-setup'),
+                  )
+                : (formatted.action == UserErrorAction.retry
+                    ? SnackBarAction(
+                        label: 'Thử lại',
+                        onPressed: _translateCurrentChapter,
+                      )
+                    : null),
           ),
         );
       }
@@ -309,23 +331,6 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     if (next >= 0 && next < _chapters.length) {
       _loadChapter(_chapters[next].id);
     }
-  }
-
-  List<String> _paginateText(String text, {int charsPerPage = 900}) {
-    if (text.trim().isEmpty) return const ['(Chương chưa có nội dung)'];
-    final paragraphs = text.split(RegExp(r'\n+'));
-    final pages = <String>[];
-    final buf = StringBuffer();
-    for (final p in paragraphs) {
-      if (buf.length + p.length > charsPerPage && buf.isNotEmpty) {
-        pages.add(buf.toString().trim());
-        buf.clear();
-      }
-      buf.writeln(p);
-      buf.writeln();
-    }
-    if (buf.isNotEmpty) pages.add(buf.toString().trim());
-    return pages.isEmpty ? const ['(Chương chưa có nội dung)'] : pages;
   }
 
   void _openOverlaySheet({int initialTab = 0}) {
@@ -427,9 +432,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                   : GestureDetector(
                       behavior: HitTestBehavior.translucent,
                       onTap: () => _openOverlaySheet(initialTab: 0),
-                      child: settings.isPagedMode
-                          ? _buildPagedBody(settings, theme, title)
-                          : _buildScrollBody(settings, theme, title),
+                      child: _buildScrollBody(settings, theme, title),
                     ),
             ),
           ],
@@ -501,55 +504,6 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
           ],
         ),
       ),
-    );
-  }
-
-  Widget _buildPagedBody(
-    ReaderSettings settings,
-    ReaderColorTheme theme,
-    String title,
-  ) {
-    final pages = _paginateText(_renderedText);
-    return PageView.builder(
-      itemCount: pages.length,
-      onPageChanged: (index) {
-        setState(() {
-          _progress = pages.length <= 1 ? 1.0 : index / (pages.length - 1);
-        });
-      },
-      itemBuilder: (context, index) {
-        return Padding(
-          padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
-          child: SingleChildScrollView(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (index == 0) ...[
-                  Text(
-                    title,
-                    style: TextStyle(
-                      color: theme.foreground,
-                      fontSize: settings.fontSize + 4,
-                      fontWeight: FontWeight.bold,
-                      fontFamily: settings.fontFamily,
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                ],
-                Text(
-                  pages[index],
-                  style: TextStyle(
-                    color: theme.foreground,
-                    fontSize: settings.fontSize,
-                    height: settings.lineHeight,
-                    fontFamily: settings.fontFamily,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
-      },
     );
   }
 }
@@ -628,26 +582,11 @@ class _ReaderOverlaySheet extends ConsumerWidget {
                         ],
                       ),
                     ),
-                    // Tab 2: Cài đặt (Chế độ đọc, Cỡ chữ, 8 màu nền, 7 font SIL OFL 1.1)
+                    // Tab 2: Cài đặt (Cỡ chữ, 8 màu nền, 3 font SIL OFL 1.1 nhúng thật;
+                    // tạm ẩn Lật trang ở v0.1.0-beta cho đến GĐ 14 viết lại chuẩn TextPainter).
                     ListView(
                       padding: const EdgeInsets.all(16),
                       children: [
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            const Text('Kiểu đọc'),
-                            SegmentedButton<bool>(
-                              segments: const [
-                                ButtonSegment(value: false, label: Text('Cuộn dọc')),
-                                ButtonSegment(value: true, label: Text('Lật trang')),
-                              ],
-                              selected: {settings.isPagedMode},
-                              onSelectionChanged: (s) =>
-                                  notifier.setPagedMode(s.first),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
                         Row(
                           children: [
                             const Text('Cỡ chữ'),

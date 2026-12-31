@@ -19,7 +19,7 @@ class _SourceManagerScreenState extends ConsumerState<SourceManagerScreen> {
   Future<void> _showImportDialog() async {
     final urlCtrl = TextEditingController();
     final jsonCtrl = TextEditingController();
-    var useJsonMode = true;
+    var useJsonMode = false;
 
     final confirmed = await showDialog<bool>(
       context: context,
@@ -33,8 +33,8 @@ class _SourceManagerScreenState extends ConsumerState<SourceManagerScreen> {
               children: [
                 SegmentedButton<bool>(
                   segments: const [
-                    ButtonSegment(value: true, label: Text('Dán JSON')),
                     ButtonSegment(value: false, label: Text('URL Index')),
+                    ButtonSegment(value: true, label: Text('Dán JSON')),
                   ],
                   selected: {useJsonMode},
                   onSelectionChanged: (s) =>

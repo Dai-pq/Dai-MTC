@@ -6,6 +6,7 @@ import '../../core/source/source_service.dart';
 import '../../core/storage/book_repository.dart';
 import '../../core/storage/providers.dart';
 import '../settings/cloudflare_verify_screen.dart';
+import '../widgets/book_cover_image.dart';
 
 class BookDetailScreen extends ConsumerStatefulWidget {
   const BookDetailScreen({required this.bookId, super.key});
@@ -194,15 +195,110 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
       return;
     }
     final lastIdx = _book?.lastReadChapterIdx ?? 0;
-    final target = _chapters.firstWhere(
-      (c) => c.idx == lastIdx,
-      orElse: () => _chapters.first,
-    );
+    ChapterRecord? exact;
+    for (final c in _chapters) {
+      if (c.idx == lastIdx) {
+        exact = c;
+        break;
+      }
+    }
+    final ChapterRecord target;
+    if (exact != null) {
+      target = exact;
+    } else if (lastIdx > 0) {
+      target =
+          lastIdx > _chapters.last.idx ? _chapters.last : _chapters.first;
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(
+          SnackBar(
+            duration: const Duration(seconds: 5),
+            content: Text(
+              'Chương $lastIdx chưa có trong ${_chapters.length} chương đã tải. '
+              'Đang mở chương gần nhất (${target.title}); hãy cập nhật thêm mục lục nếu cần.',
+            ),
+          ),
+        );
+    } else {
+      target = _chapters.first;
+    }
     await context.push('/reader/${widget.bookId}/${target.id}');
     if (mounted) await _load();
   }
 
-  Future<void> _enqueueBatch(String action) async {
+  Future<void> _promptAndEnqueueTranslate() async {
+    final book = _book;
+    if (book == null) return;
+    if (book.isPendingMatch || book.sourceId == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Hãy ghép nguồn truyện trước khi dịch.')),
+      );
+      return;
+    }
+
+    var selectedLimit = 20;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          const avgInPerCh = 3000;
+          const avgOutPerCh = 4700;
+          final estIn = selectedLimit * avgInPerCh;
+          final estOut = selectedLimit * avgOutPerCh;
+          final estTotal = estIn + estOut;
+          return AlertDialog(
+            title: const Text('Xác nhận tải & dịch AI'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Chọn số chương cho phiên hàng đợi:'),
+                const SizedBox(height: 10),
+                SegmentedButton<int>(
+                  segments: const [
+                    ButtonSegment(value: 5, label: Text('5 chương')),
+                    ButtonSegment(value: 20, label: Text('20 chương')),
+                    ButtonSegment(value: 50, label: Text('50 chương')),
+                  ],
+                  selected: {selectedLimit},
+                  onSelectionChanged: (s) =>
+                      setDialogState(() => selectedLimit = s.first),
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  'Ước tính (~3.000 chữ Hán/chương):\n'
+                  '• Input: ~${(estIn / 1000).round()}k token\n'
+                  '• Output: ~${(estOut / 1000).round()}k token\n'
+                  '• Tổng: ~${(estTotal / 1000).round()}k token',
+                  style: const TextStyle(fontSize: 13, height: 1.45),
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  'Lưu ý: Gói miễn phí Gemini có giới hạn lượt/phút (có thể gặp HTTP 429 khi dịch nhiều chương liên tục).',
+                  style: TextStyle(fontSize: 12, color: Colors.amber.shade300),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(false),
+                child: const Text('Hủy'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(ctx).pop(true),
+                child: Text('Tạo hàng đợi ($selectedLimit ch.)'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    if (confirmed == true && mounted) {
+      await _enqueueBatch('translate', limit: selectedLimit);
+    }
+  }
+
+  Future<void> _enqueueBatch(String action, {int limit = 20}) async {
     final book = _book;
     if (book == null) return;
     if (book.isPendingMatch || book.sourceId == null) {
@@ -216,7 +312,7 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
       final sessionId = await coordinator.enqueueBookChapters(
         bookId: book.id,
         action: action,
-        limit: 20,
+        limit: limit,
       );
       if (!mounted) return;
       final router = GoRouter.of(context);
@@ -257,7 +353,7 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
         _reverseToc ? _chapters.reversed.toList() : _chapters;
 
     return DefaultTabController(
-      length: 4,
+      length: 3,
       child: Scaffold(
         body: NestedScrollView(
           headerSliverBuilder: (context, innerBoxIsScrolled) => [
@@ -304,14 +400,13 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Container(
+                      BookCoverImage(
+                        coverUrl: book.coverUrl,
+                        sourceId: book.sourceId,
                         width: 64,
                         height: 84,
-                        decoration: BoxDecoration(
-                          color: Colors.white10,
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: const Icon(Icons.menu_book, size: 30),
+                        borderRadius: 8,
+                        iconSize: 30,
                       ),
                       const SizedBox(width: 14),
                       Expanded(
@@ -358,7 +453,6 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
                   Tab(text: 'Giới Thiệu'),
                   Tab(text: 'D.S Chương'),
                   Tab(text: 'Cấu hình Dịch'),
-                  Tab(text: 'Ghi Chú'),
                 ],
               ),
             ),
@@ -520,12 +614,12 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
                   ),
                   ListTile(
                     leading: const Icon(Icons.translate),
-                    title: const Text('Tải & Dịch AI 20 chương'),
+                    title: const Text('Tải & Dịch AI hàng loạt'),
                     subtitle: const Text(
-                      'Tạo phiên treo máy với giới hạn ngân sách token',
+                      'Chọn 5 / 20 / 50 chương kèm ước tính token trước khi chạy',
                     ),
                     trailing: const Icon(Icons.chevron_right),
-                    onTap: () => _enqueueBatch('translate'),
+                    onTap: _promptAndEnqueueTranslate,
                   ),
                   const Divider(),
                   ListTile(
@@ -538,16 +632,6 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
                     onTap: () => context.push('/replace-rules/${book.id}'),
                   ),
                 ],
-              ),
-              // 4. Ghi Chú
-              const Center(
-                child: Padding(
-                  padding: EdgeInsets.all(24),
-                  child: Text(
-                    'Ghi chú cá nhân cho truyện (lưu cục bộ trên máy).',
-                    textAlign: TextAlign.center,
-                  ),
-                ),
               ),
             ],
           ),
