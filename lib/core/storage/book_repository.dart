@@ -1124,27 +1124,67 @@ class BookRepository {
   /// Áp `replace_rules` theo từng đoạn trong 1 Isolate duy nhất để bảo toàn
   /// chỉ số 1-1 với `translations.paragraphs_json` ngay cả khi quy tắc chèn `\n\n`
   /// hoặc xóa rỗng một đoạn (USR-02).
+  /// Khi có [chapterId], cache danh sách JSON bằng rules_version âm để tách khỏi văn bản phẳng.
   Future<List<String>> getRenderedTranslatedParagraphs({
     required List<String> paragraphs,
     String? bookId,
+    String? chapterId,
     Duration isolateTimeout = const Duration(seconds: 3),
+    void Function()? onIsolateRun,
   }) async {
     if (paragraphs.isEmpty) return const [];
     final rules = await listReplaceRules(bookId: bookId);
     if (rules.isEmpty) return List<String>.from(paragraphs);
+
+    final int? cacheVersion;
+    if (chapterId != null && chapterId.isNotEmpty) {
+      final version = TextReplacerIsolate.computeRulesVersion(rules);
+      cacheVersion = -(version + 1);
+      final cached = await db.query(
+        'render_cache',
+        columns: ['rendered_text'],
+        where: 'chapter_id = ? AND rules_version = ?',
+        whereArgs: [chapterId, cacheVersion],
+        limit: 1,
+      );
+      if (cached.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(cached.first['rendered_text']! as String);
+          if (decoded is List && decoded.length == paragraphs.length) {
+            return decoded.map((e) => e.toString()).toList();
+          }
+        } on FormatException {
+          // Cache JSON hỏng: tính lại và thay thế sau khi Isolate thành công.
+        }
+      }
+    } else {
+      cacheVersion = null;
+    }
+
     final indexed = <String, String>{
       for (var i = 0; i < paragraphs.length; i++) '$i': paragraphs[i],
     };
+    onIsolateRun?.call();
     final res = await TextReplacerIsolate.applyBatchInIsolate(
       chapterTexts: indexed,
       rules: rules,
       bookId: bookId,
       timeout: isolateTimeout,
     );
-    return [
+    final renderedList = [
       for (var i = 0; i < paragraphs.length; i++)
         res.renderedTexts['$i'] ?? paragraphs[i],
     ];
+    if (cacheVersion != null && !res.hadTimeoutOrError) {
+      // SELECT kiểm tra chương còn tồn tại ngay trong lệnh ghi, tránh lỗi FK khi bị xóa.
+      await db.rawInsert(
+        'INSERT OR REPLACE INTO render_cache '
+        '(chapter_id, rules_version, rendered_text) '
+        'SELECT id, ?, ? FROM chapters WHERE id = ?',
+        [cacheVersion, jsonEncode(renderedList), chapterId],
+      );
+    }
+    return renderedList;
   }
 
   /// Tìm kiếm toàn văn trong các chương đã tải/dịch của 1 bộ truyện (GĐ 16.2 / SEC-05, 0 đổi DB).

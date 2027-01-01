@@ -287,6 +287,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       renderedParas = await repo.getRenderedTranslatedParagraphs(
         paragraphs: content.translatedParagraphs!,
         bookId: widget.bookId,
+        chapterId: content.chapter.id,
       );
       rendered = renderedParas.where((p) => p.trim().isNotEmpty).join('\n\n');
     } else {
@@ -452,6 +453,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
         renderedParas = await repo.getRenderedTranslatedParagraphs(
           paragraphs: content.translatedParagraphs!,
           bookId: widget.bookId,
+          chapterId: content.chapter.id,
         );
         rendered = renderedParas.where((p) => p.trim().isNotEmpty).join('\n\n');
       } else {
