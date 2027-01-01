@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/ai/model_catalog_service.dart';
 import '../../core/ai/translation_engine.dart';
+import '../../core/storage/book_repository.dart';
 import '../../core/storage/providers.dart';
 import '../../workers/notification_service.dart';
 
@@ -20,6 +21,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   bool _autoCheckEnabled = true;
   bool _checkingNow = false;
   bool _checkingUpdate = false;
+  bool _cleaningCaches = false;
 
   @override
   void initState() {
@@ -128,6 +130,45 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     } finally {
       if (mounted) setState(() => _checkingUpdate = false);
     }
+  }
+
+  Future<void> _cleanupCaches() async {
+    if (_cleaningCaches) return;
+    setState(() => _cleaningCaches = true);
+    try {
+      final result =
+          await ref.read(bookRepositoryProvider).cleanupCachesAndVacuum(
+                isQueueRunningInProcess:
+                    ref.read(queueCoordinatorProvider).isRunning,
+              );
+      if (!mounted) return;
+      final vacuumStatus = result.vacuumError ??
+          (result.vacuumCompleted ? 'VACUUM thành công.' : 'Đã bỏ qua VACUUM.');
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Đã xóa: render_cache ${result.renderCacheDeleted}, '
+            'explore_cache ${result.exploreCacheDeleted}, '
+            'download_queue ${result.downloadQueueDeleted} dòng. $vacuumStatus',
+          ),
+        ),
+      );
+    } on QueueBusyForMaintenanceException catch (error) {
+      _showCleanupError(error.toString());
+    } on DatabaseMaintenanceException catch (error) {
+      _showCleanupError(error.message);
+    } catch (_) {
+      _showCleanupError('Không thể dọn hoặc tối ưu DB. Hãy thử lại sau.');
+    } finally {
+      if (mounted) setState(() => _cleaningCaches = false);
+    }
+  }
+
+  void _showCleanupError(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+    );
   }
 
   @override
@@ -260,6 +301,20 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             ),
             trailing: const Icon(Icons.chevron_right),
             onTap: () => context.push('/settings/backup'),
+          ),
+          const Divider(height: 1),
+          ListTile(
+            leading: const Icon(Icons.cleaning_services_outlined),
+            title: const Text('Dọn bộ nhớ đệm & Tối ưu DB (VACUUM)'),
+            subtitle: const Text('Xóa cache và lịch sử hàng đợi cũ, thu gọn tệp DB'),
+            trailing: _cleaningCaches
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.chevron_right),
+            onTap: _cleaningCaches ? null : _cleanupCaches,
           ),
           const Divider(height: 1),
           ListTile(

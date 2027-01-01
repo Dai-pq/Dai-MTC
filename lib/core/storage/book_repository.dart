@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../../workers/download_queue_worker.dart';
 import '../ai/translation_engine.dart';
 import '../importer/novel_fever_shelf_importer.dart';
 import '../replacer/text_replacer.dart';
@@ -221,6 +222,41 @@ class BookChapterSearchHit {
   final String chapterTitle;
   final String snippet;
   final bool isFromTranslation;
+}
+
+class QueueBusyForMaintenanceException implements Exception {
+  const QueueBusyForMaintenanceException();
+
+  @override
+  String toString() =>
+      'Hàng đợi đang chạy. Hãy tạm dừng và chờ hàng đợi dừng trước khi tối ưu DB.';
+}
+
+class DatabaseMaintenanceException implements Exception {
+  const DatabaseMaintenanceException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+class CacheCleanupResult {
+  const CacheCleanupResult({
+    required this.renderCacheDeleted,
+    required this.exploreCacheDeleted,
+    required this.downloadQueueDeleted,
+    required this.queueSessionsDeleted,
+    this.vacuumCompleted = false,
+    this.vacuumError,
+  });
+
+  final int renderCacheDeleted;
+  final int exploreCacheDeleted;
+  final int downloadQueueDeleted;
+  final int queueSessionsDeleted;
+  final bool vacuumCompleted;
+  final String? vacuumError;
 }
 
 class BookRepository {
@@ -970,27 +1006,174 @@ class BookRepository {
 
   Future<void> upsertReplaceRule(ReplaceRule rule) async {
     final now = DateTime.now().millisecondsSinceEpoch;
-    await db.insert(
-      'replace_rules',
-      {
-        'id': rule.id,
-        'scope': rule.scope,
-        'book_id': rule.bookId,
-        'pattern': rule.pattern,
-        'replacement': rule.replacement,
-        'is_regex': rule.isRegex ? 1 : 0,
-        'whole_word': rule.wholeWord ? 1 : 0,
-        'case_sensitive': rule.caseSensitive ? 1 : 0,
-        'priority': rule.priority,
-        'is_enabled': rule.isEnabled ? 1 : 0,
-        'created_at': now,
-      },
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    await db.transaction((txn) async {
+      final previous = await txn.query(
+        'replace_rules',
+        columns: ['scope', 'book_id'],
+        where: 'id = ?',
+        whereArgs: [rule.id],
+      );
+      await txn.insert(
+        'replace_rules',
+        {
+          'id': rule.id,
+          'scope': rule.scope,
+          'book_id': rule.bookId,
+          'pattern': rule.pattern,
+          'replacement': rule.replacement,
+          'is_regex': rule.isRegex ? 1 : 0,
+          'whole_word': rule.wholeWord ? 1 : 0,
+          'case_sensitive': rule.caseSensitive ? 1 : 0,
+          'priority': rule.priority,
+          'is_enabled': rule.isEnabled ? 1 : 0,
+          'created_at': now,
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+      await _invalidateRuleCaches(txn, [
+        ...previous,
+        {'scope': rule.scope, 'book_id': rule.bookId},
+      ]);
+    });
   }
 
   Future<void> deleteReplaceRule(String ruleId) async {
-    await db.delete('replace_rules', where: 'id = ?', whereArgs: [ruleId]);
+    await db.transaction((txn) async {
+      final previous = await txn.query(
+        'replace_rules',
+        columns: ['scope', 'book_id'],
+        where: 'id = ?',
+        whereArgs: [ruleId],
+      );
+      await txn.delete('replace_rules', where: 'id = ?', whereArgs: [ruleId]);
+      await _invalidateRuleCaches(txn, previous);
+    });
+  }
+
+  Future<void> _invalidateRuleCaches(
+    Transaction txn,
+    List<Map<String, Object?>> rules,
+  ) async {
+    if (rules.any((rule) => rule['scope'] == 'global' || rule['book_id'] == null)) {
+      await txn.delete('render_cache');
+      return;
+    }
+    final bookIds = rules
+        .where((rule) => rule['scope'] == 'book')
+        .map((rule) => rule['book_id'])
+        .whereType<String>()
+        .toSet();
+    for (final bookId in bookIds) {
+      await txn.delete(
+        'render_cache',
+        where: 'chapter_id IN (SELECT id FROM chapters WHERE book_id = ?)',
+        whereArgs: [bookId],
+      );
+    }
+  }
+
+  /// Dọn dữ liệu tái tạo được; giữ nguyên bản gốc và hàng đợi chưa kết thúc.
+  /// Checkpoint và VACUUM chỉ chạy sau khi transaction dọn dẹp đã đóng.
+  Future<CacheCleanupResult> cleanupCachesAndVacuum({
+    bool clearRenderCache = true,
+    bool runVacuum = true,
+    bool isQueueRunningInProcess = false,
+    DateTime Function()? clock,
+  }) async {
+    Future<void> ensureQueueIdle() async {
+      if (isQueueRunningInProcess ||
+          await DownloadQueueWorker.hasFreshRunningItems(db, clock: clock)) {
+        throw const QueueBusyForMaintenanceException();
+      }
+    }
+
+    if (runVacuum) await ensureQueueIdle();
+    final now = (clock ?? DateTime.now)().millisecondsSinceEpoch;
+    final cutoff = now - const Duration(days: 30).inMilliseconds;
+    late CacheCleanupResult deleted;
+    try {
+      deleted = await db.transaction((txn) async {
+        final renderCount =
+            clearRenderCache ? await txn.delete('render_cache') : 0;
+        final exploreCount = await txn.delete(
+          'explore_cache',
+          where: 'expires_at < ?',
+          whereArgs: [now],
+        );
+        final queueCount = await txn.delete(
+          'download_queue',
+          where: "updated_at < ? AND status IN "
+              "('done', 'completed', 'failed', 'cancelled')",
+          whereArgs: [cutoff],
+        );
+        final sessionCount = await txn.delete(
+          'queue_sessions',
+          where: 'started_at < ? AND NOT EXISTS '
+              '(SELECT 1 FROM download_queue '
+              'WHERE download_queue.session_id = queue_sessions.id)',
+          whereArgs: [cutoff],
+        );
+        return CacheCleanupResult(
+          renderCacheDeleted: renderCount,
+          exploreCacheDeleted: exploreCount,
+          downloadQueueDeleted: queueCount,
+          queueSessionsDeleted: sessionCount,
+        );
+      });
+    } on DatabaseException catch (error) {
+      throw DatabaseMaintenanceException(_maintenanceErrorMessage(error));
+    }
+    if (!runVacuum) return deleted;
+
+    await ensureQueueIdle();
+    String? vacuumError;
+    var vacuumCompleted = false;
+    try {
+      await _checkpointForMaintenance();
+      await db.execute('VACUUM;');
+      vacuumCompleted = true;
+      // WAL có thể chứa các trang VACUUM vừa viết; thu hồi cả tệp chính lẫn WAL.
+      await _checkpointForMaintenance();
+    } on DatabaseException catch (error) {
+      vacuumError = _maintenanceErrorMessage(error);
+    }
+    return CacheCleanupResult(
+      renderCacheDeleted: deleted.renderCacheDeleted,
+      exploreCacheDeleted: deleted.exploreCacheDeleted,
+      downloadQueueDeleted: deleted.downloadQueueDeleted,
+      queueSessionsDeleted: deleted.queueSessionsDeleted,
+      vacuumCompleted: vacuumCompleted,
+      vacuumError: vacuumError,
+    );
+  }
+
+  Future<void> _checkpointForMaintenance() async {
+    try {
+      await db.rawQuery('PRAGMA wal_checkpoint(TRUNCATE);');
+    } on DatabaseException {
+      // DB trong bộ nhớ hoặc không dùng WAL có thể không hỗ trợ checkpoint.
+      // VACUUM bên ngoài transaction vẫn được thử và báo lỗi riêng nếu thất bại.
+    }
+  }
+
+  String _maintenanceErrorMessage(DatabaseException error) {
+    final code = error.getResultCode();
+    final message = error.toString().toLowerCase();
+    if (code == 13 ||
+        message.contains('sqlite_full') ||
+        message.contains('database or disk is full')) {
+      return 'Không thể tối ưu DB vì ổ đĩa đầy. Hãy giải phóng dung lượng rồi thử lại.';
+    }
+    if (code == 5 ||
+        code == 6 ||
+        message.contains('sqlite_busy') ||
+        message.contains('sqlite_locked') ||
+        message.contains('database is locked') ||
+        message.contains('database table is locked') ||
+        message.contains('database is busy')) {
+      return 'DB đang bận hoặc bị khóa. Hãy chờ các tác vụ kết thúc rồi thử lại.';
+    }
+    return 'Không thể dọn hoặc tối ưu DB. Hãy kiểm tra dung lượng và thử lại.';
   }
 
   /// Trả về văn bản đã áp `replace_rules` thông qua `Isolate` + bảng `render_cache`.

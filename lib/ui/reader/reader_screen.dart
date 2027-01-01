@@ -8,6 +8,7 @@ import 'package:go_router/go_router.dart';
 import '../../core/ai/ai_error_formatter.dart';
 import '../../core/ai/translation_engine.dart';
 import '../../core/ai/translation_engine_factory.dart';
+import '../../core/replacer/text_replacer.dart';
 import '../../core/source/source_service.dart';
 import '../../core/storage/book_repository.dart';
 import '../../core/storage/providers.dart';
@@ -843,19 +844,15 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     if (pattern.isEmpty) return;
 
     final repo = ref.read(bookRepositoryProvider);
-    await repo.db.insert('replace_rules', {
-      'id': 'rr_q_${DateTime.now().microsecondsSinceEpoch}',
-      'scope': 'book',
-      'book_id': widget.bookId,
-      'pattern': pattern,
-      'replacement': result.replacement,
-      'is_regex': 0,
-      'whole_word': result.wholeWord ? 1 : 0,
-      'case_sensitive': 0,
-      'priority': 10,
-      'is_enabled': 1,
-      'created_at': DateTime.now().millisecondsSinceEpoch,
-    });
+    await repo.upsertReplaceRule(ReplaceRule(
+      id: 'rr_q_${DateTime.now().microsecondsSinceEpoch}',
+      scope: 'book',
+      bookId: widget.bookId,
+      pattern: pattern,
+      replacement: result.replacement,
+      wholeWord: result.wholeWord,
+      priority: 10,
+    ));
     await _loadChapter(_activeChapterId);
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
