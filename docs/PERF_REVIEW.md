@@ -294,3 +294,15 @@ Do Flutter SDK cục bộ treo tại `flutter_tools.snapshot` và chưa kết n�
 4. **Thay `BookCoverImage` bằng thư viện nặng (`cached_network_image` / `flutter_cache_manager`):** Kéo thêm nhiều transitive dependency & tăng rủi ro xung đột license/bảo trì trong khi app đã chặn `cacheWidth` và chỉ cần disk cache nhẹ ~100 dòng (nếu cần dùng bìa offline) là đủ.
 5. **Tối ưu vi mô `SourceHttpClient._nextAllowedByHost` hoặc `upsertChapters` SQLite thuần:** `upsertChapters` 1.000 chương mới trên SQLite chỉ tốn **`8.01 ms`** `[Đã đo]` (chủ yếu chờ mạng 1 giây/trang TOC). Chỉ nên bỏ `SELECT changes()` trong vòng lặp nếu đã sửa phần repo lân cận, không cần tách thành ưu tiên riêng.
 6. **Chuyển `ReaderPaginator` sang Isolate riêng:** `TextPainter` phụ thuộc `dart:ui` nên **không thể** chạy trong background Dart Isolate chuẩn. Hướng đúng là giảm từ 2 lần xuống 1 lần `TextPainter.layout()` trên mỗi đoạn tràn và debounce slider (PERF-03), không tốn công kiến trúc sai hướng.
+
+---
+
+## 12. Trạng thái triển khai & Đo lại sau Đợt 1 (`perf/batch-1`) và Đợt 2 (`perf/batch-2`)
+
+- **Đợt 1 (đã merge `main` tại `a5a66c3`, CI [`53019330721`](https://github.com/Dai-pq/Dai-MTC/actions/runs/53019330721) 413/413 PASS):** `PERF-12`, `PERF-08` (2 index `download_queue` + gộp N+1 `listQueueSessionOverviews`, nâng `schemaVersion = 3`), `PERF-02` (`ValueNotifier` tiến độ + throttle SSE 80–100 ms), `PERF-14` (EPUB trong Isolate), `PERF-06` (14 dialog controllers + shared `Dio`), `PERF-04` & `PERF-05` (`SliverGrid` Khám Phá, cache `_chapters` Reader, bỏ Future trong `RankingScreen.build()`).
+- **Đợt 2 (nhánh `perf/batch-2` `2026e2c`, CI full build [`53138918624`](https://github.com/Dai-pq/Dai-MTC/actions/runs/53138918624) 547/547 PASS, `schemaVersion` giữ nguyên `3`):** `PERF-09`, `PERF-16`, `PERF-10`, `PERF-03`, `PERF-01`, `PERF-08 (keyset)`, `PERF-15`, `PERF-13`, `PERF-07 (nhẹ)`.
+- **Số liệu đo mới `[Đã đo]`:**
+  - `PERF-08 (keyset)` trên CI (`perf_08_keyset_search_test.dart`): tìm tiếng Việt có dấu trên **5.000 chương** đạt **`27–43 ms`** (`39 ms` ở run `53138651807`, khớp 3/3 chương).
+  - `PERF-16` trên CI (`perf_16_cache_cleanup_test.dart`): on-disk `VACUUM` thu nhỏ thực tế tệp SQLite sau khi xóa dữ liệu rác (PASS).
+  - Thiết bị Android thật `YPQS6PI7JBCY4LHE` (APK `arm64-v8a` `24.13 MB` từ `53138918624`): khởi động lạnh **`1347 ms`**, `TOTAL PSS` **`146,327 KB`** (~142.9 MB), **0** `wakelock_plus` (`USB powered: true`), **0** `SQLiteException`/`FATAL EXCEPTION`.
+- **Chưa làm theo phạm vi đã chốt:** `PERF-17` (loại `libsqlite3.so`), chuyển `ReaderScreen` sang `SliverList`, auto-scroll `Ticker`, disk cache bìa `PERF-07` đầy đủ, cache `VietPhrase` theo mtime.
