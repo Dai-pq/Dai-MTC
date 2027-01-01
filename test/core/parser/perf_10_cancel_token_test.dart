@@ -607,7 +607,12 @@ void main() {
     pending.complete(_html(_tocPage(1)));
     await tester.pump();
     await tester.tap(find.text('D.S Chương'));
-    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await _pumpUntil(
+      tester,
+      () => find.text('Chưa có mục lục chương.').evaluate().isNotEmpty,
+    );
 
     expect(find.text('Chưa có mục lục chương.'), findsOneWidget);
     expect(find.textContaining('SourceFetchCancelledException'), findsNothing);
