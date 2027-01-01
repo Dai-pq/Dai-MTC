@@ -1,7 +1,5 @@
 import 'dart:convert';
 import 'dart:isolate';
-import 'dart:typed_data';
-import 'dart:ui' show PlatformDispatcher;
 
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart' show CancelToken;
@@ -329,7 +327,8 @@ void main() {
       final restore = installGlobalErrorHandlers(buffer: buffer);
       addTearDown(restore);
       expect(
-        () => FlutterError.onError!(FlutterErrorDetails(exception: 'failure')),
+        () =>
+            FlutterError.onError!(const FlutterErrorDetails(exception: 'failure')),
         throwsA(same(forwardedFailure)),
       );
       expect(buffer.entries.single.message, 'failure');
@@ -351,7 +350,7 @@ void main() {
       final buffer = AppErrorBuffer();
       final restore = installGlobalErrorHandlers(buffer: buffer);
       addTearDown(restore);
-      final details = FlutterErrorDetails(exception: 'fallback failure');
+      const details = FlutterErrorDetails(exception: 'fallback failure');
       FlutterError.onError!(details);
       expect(presented, same(details));
       expect(

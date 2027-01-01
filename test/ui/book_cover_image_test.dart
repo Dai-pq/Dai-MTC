@@ -74,7 +74,7 @@ void main() {
 
   group('BookCoverImage.computeCacheWidth', () {
     test('scales logical width with DPR clamped to 1 through 3', () {
-      const expectedByDpr = <double, int>{
+      final expectedByDpr = <double, int>{
         0.5: 48,
         1.0: 48,
         2.0: 96,
