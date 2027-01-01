@@ -817,6 +817,21 @@ class SourceService {
         'nextPageUrl': null,
       };
     }
+
+    // Đọc link & nhãn trang tiếp trên DOM gốc trước khi removeSelectors xóa node con.
+    String? nextPageUrl;
+    if (chapter.nextPageSelector.isNotEmpty) {
+      final nextEl = doc.querySelector(chapter.nextPageSelector);
+      final href = nextEl?.attributes['href']?.trim();
+      final nextText = nextEl?.text.trim() ?? '';
+      if (href != null &&
+          href.isNotEmpty &&
+          (chapter.nextPageTextContains.isEmpty ||
+              nextText.contains(chapter.nextPageTextContains))) {
+        nextPageUrl = Uri.parse(baseUriStr).resolve(href).toString();
+      }
+    }
+
     for (final selector in chapter.removeSelectors) {
       for (final node in container.querySelectorAll(selector)) {
         node.remove();
@@ -837,18 +852,6 @@ class SourceService {
       paragraphs.add(cleaned);
     }
 
-    String? nextPageUrl;
-    if (chapter.nextPageSelector.isNotEmpty) {
-      final nextEl = doc.querySelector(chapter.nextPageSelector);
-      final href = nextEl?.attributes['href']?.trim();
-      final nextText = nextEl?.text.trim() ?? '';
-      if (href != null &&
-          href.isNotEmpty &&
-          (chapter.nextPageTextContains.isEmpty ||
-              nextText.contains(chapter.nextPageTextContains))) {
-        nextPageUrl = Uri.parse(baseUriStr).resolve(href).toString();
-      }
-    }
     final rawText = paragraphs.join('\n');
     return {
       'paragraphs': paragraphs,
