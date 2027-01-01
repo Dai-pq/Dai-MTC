@@ -1836,10 +1836,20 @@ class BookRepository {
       where: "session_id = ? AND status IN ('paused', 'failed')",
       whereArgs: [sessionId],
     );
+    await db.delete(
+      'app_settings',
+      where: 'key = ?',
+      whereArgs: ['queue.bg_retry_count.$sessionId'],
+    );
   }
 
   Future<void> deleteQueueSession(String sessionId) async {
     await db.transaction((txn) async {
+      await txn.delete(
+        'app_settings',
+        where: 'key = ?',
+        whereArgs: ['queue.bg_retry_count.$sessionId'],
+      );
       await txn.delete(
         'download_queue',
         where: 'session_id = ?',

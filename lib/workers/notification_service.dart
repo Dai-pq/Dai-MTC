@@ -17,9 +17,31 @@ import 'queue_executor.dart';
 const String kNewChapterTaskUniqueName = 'opennovel_new_chapter_check';
 const String kNewChapterTaskName = 'checkNewChapters';
 const String kBackgroundQueueTaskName = 'runDownloadQueueSession';
+const int kMaxBackgroundQueueRetries = 6;
 const String kAutoCheckSettingKey = 'checker.auto_enabled';
 const String kWindowsStartupLastCheckKey =
     'checker.windows_last_startup_check_at';
+
+String backgroundQueueRetrySettingKey(String sessionId) =>
+    'queue.bg_retry_count.$sessionId';
+
+@immutable
+class BackgroundQueueTaskResult {
+  const BackgroundQueueTaskResult({
+    required this.summary,
+    required this.pendingCount,
+    required this.retryCount,
+    required this.shouldRetry,
+  });
+
+  final QueueRunSummary summary;
+  final int pendingCount;
+  final int retryCount;
+  final bool shouldRetry;
+
+  // false asks WorkManager to retry the same unique work with its OS constraints.
+  bool get workmanagerSuccess => !shouldRetry;
+}
 
 /// Driver trừu tượng cho thông báo cục bộ (Android & Windows), dễ mock trong unit test.
 abstract interface class AppNotificationDriver {
@@ -191,10 +213,16 @@ void openNovelWorkmanagerDispatcher() {
           db: database.db,
           executor: executor.execute,
         );
-        await worker.runSession(sessionId);
-        return true;
+        final result = await NewChapterBackgroundScheduler.runBackgroundQueueTask(
+          database: database,
+          sessionId: sessionId,
+          worker: worker,
+        );
+        return result.workmanagerSuccess;
       } catch (_) {
-        return false;
+        // Retry opening the DB (false = retry), but stop unexpected failures
+        // after it opens (true = done) so a broken DB/counter cannot loop forever.
+        return database != null;
       } finally {
         await database?.close();
       }
@@ -228,6 +256,58 @@ void openNovelWorkmanagerDispatcher() {
 /// - Windows: chờ 10 giây rồi kiểm tra nếu đã qua cooldown 6 giờ, không chặn UI.
 class NewChapterBackgroundScheduler {
   static bool _wmInitialized = false;
+
+  static Future<BackgroundQueueTaskResult> runBackgroundQueueTask({
+    required AppDatabase database,
+    required String sessionId,
+    required DownloadQueueWorker worker,
+    int maxRetries = kMaxBackgroundQueueRetries,
+  }) async {
+    final summary = await worker.runSession(sessionId);
+    final rows = await database.db.rawQuery(
+      "SELECT COUNT(*) AS cnt FROM download_queue WHERE session_id = ? AND status = 'pending'",
+      [sessionId],
+    );
+    final pendingCount = (rows.first['cnt'] as int?) ?? 0;
+    final repo = BookRepository(database.db);
+    final retryKey = backgroundQueueRetrySettingKey(sessionId);
+    final storedRetry = int.tryParse(await repo.getSetting(retryKey) ?? '') ?? 0;
+    var retryCount = storedRetry < 0 ? 0 : storedRetry;
+    var shouldRetry = false;
+
+    switch (summary.stopReason) {
+      case QueueStopReason.completed:
+      case QueueStopReason.chapterBudgetReached:
+      case QueueStopReason.tokenBudgetReached:
+        retryCount = 0;
+        await repo.setSetting(retryKey, '0');
+        break;
+      case QueueStopReason.paused:
+        // Fatal errors, manual pauses and deleted sessions never auto-resume.
+        break;
+      case QueueStopReason.constraintsNotMet:
+      case QueueStopReason.systemTimeout:
+        if (pendingCount <= 0 || summary.completedInRun > 0) {
+          // Only consecutive runs without progress consume the retry allowance.
+          retryCount = 0;
+          shouldRetry = pendingCount > 0;
+        } else {
+          final retryLimit = maxRetries < 0 ? 0 : maxRetries;
+          final nextRetry = retryCount + 1;
+          shouldRetry = nextRetry <= retryLimit;
+          retryCount = shouldRetry ? nextRetry : retryLimit;
+        }
+        await repo.setSetting(retryKey, retryCount.toString());
+        break;
+    }
+
+    return BackgroundQueueTaskResult(
+      summary: summary,
+      pendingCount: pendingCount,
+      retryCount: retryCount,
+      shouldRetry: shouldRetry,
+    );
+  }
 
   static Future<void> initializeOnStartup(
     AppDatabase database, {
