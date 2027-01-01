@@ -1396,9 +1396,16 @@ class BookRepository {
 
     final hits = <BookChapterSearchHit>[];
     const pageSize = 100;
-    var offset = 0;
+    int? lastIdx;
+    String? lastChapterId;
 
     while (hits.length < limit) {
+      final cursorFilter = lastIdx == null
+          ? ''
+          : 'AND (c.idx > ? OR (c.idx = ? AND c.id > ?))';
+      final cursorArgs = <Object?>[
+        if (lastIdx != null) ...[lastIdx, lastIdx, lastChapterId],
+      ];
       final List<Map<String, Object?>> rows;
       if (canUseSqliteLike) {
         rows = await db.rawQuery(
@@ -1417,8 +1424,8 @@ class BookRepository {
               OR t.paragraphs_json LIKE ? ESCAPE '\\'
               OR r.raw_text LIKE ? ESCAPE '\\'
             )
-          ORDER BY c.idx ASC
-          LIMIT ? OFFSET ?
+          $cursorFilter
+          ORDER BY c.idx ASC, c.id ASC LIMIT ?
           ''',
           [
             bookId,
@@ -1426,8 +1433,8 @@ class BookRepository {
             likePattern,
             likePattern,
             likePattern,
+            ...cursorArgs,
             pageSize,
-            offset,
           ],
         );
       } else {
@@ -1441,10 +1448,10 @@ class BookRepository {
           LEFT JOIN chapter_raw r ON r.chapter_id = c.id
           WHERE c.book_id = ?
             AND (t.chapter_id IS NOT NULL OR r.chapter_id IS NOT NULL)
-          ORDER BY c.idx ASC
-          LIMIT ? OFFSET ?
+          $cursorFilter
+          ORDER BY c.idx ASC, c.id ASC LIMIT ?
           ''',
-          [bookId, pageSize, offset],
+          [bookId, ...cursorArgs, pageSize],
         );
       }
 
@@ -1509,8 +1516,9 @@ class BookRepository {
           );
         }
       }
+      lastIdx = (rows.last['idx'] as int?) ?? 0;
+      lastChapterId = rows.last['id']! as String;
       if (rows.length < pageSize) break;
-      offset += pageSize;
     }
     return hits;
   }
