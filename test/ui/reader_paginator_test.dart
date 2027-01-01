@@ -14,15 +14,41 @@ class _RecordingSettingsRepository extends BookRepository {
   final writes = <MapEntry<String, String>>[];
   final _pendingWrites = <Future<void>>[];
   int completedWrites = 0;
+  int inFlightIo = 0;
 
   @override
   Future<void> setSetting(String key, String value) {
     writes.add(MapEntry(key, value));
+    inFlightIo++;
     final write = super.setSetting(key, value).then((_) {
       completedWrites++;
-    });
+    }).whenComplete(() => inFlightIo--);
     _pendingWrites.add(write);
     return write;
+  }
+
+  @override
+  Future<void> saveReadingProgress({
+    required String bookId,
+    required String chapterId,
+    required int chapterIdx,
+    required double scrollPercent,
+    double scrollOffset = 0.0,
+    bool markInHistory = true,
+  }) {
+    inFlightIo++;
+    final future = super
+        .saveReadingProgress(
+          bookId: bookId,
+          chapterId: chapterId,
+          chapterIdx: chapterIdx,
+          scrollPercent: scrollPercent,
+          scrollOffset: scrollOffset,
+          markInHistory: markInHistory,
+        )
+        .whenComplete(() => inFlightIo--);
+    _pendingWrites.add(future);
+    return future;
   }
 
   Future<void> drainWrites() async {
@@ -67,13 +93,19 @@ Future<void> _drainSettingsWrites(
   WidgetTester tester,
   _RecordingSettingsRepository repo,
 ) async {
-  for (var i = 0; i < 40 && repo.completedWrites < repo.writes.length; i++) {
+  // Progress transactions can outlive settings writes and still hold SQLite's
+  // lock. Alternate real I/O with fake-zone microtasks until both are finished.
+  for (var i = 0;
+      i < 60 &&
+          (repo.completedWrites < repo.writes.length || repo.inFlightIo != 0);
+      i++) {
     await tester.runAsync(
       () => Future<void>.delayed(const Duration(milliseconds: 20)),
     );
     await tester.pump();
   }
   expect(repo.completedWrites, repo.writes.length);
+  expect(repo.inFlightIo, 0);
 }
 
 Slider _settingsSlider(WidgetTester tester, String label) {
