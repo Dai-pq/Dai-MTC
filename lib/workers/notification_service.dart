@@ -220,9 +220,16 @@ void openNovelWorkmanagerDispatcher() {
         );
         return result.workmanagerSuccess;
       } catch (_) {
-        // Retry opening the DB (false = retry), but stop unexpected failures
-        // after it opens (true = done) so a broken DB/counter cannot loop forever.
-        return database != null;
+        // Nếu DB đã mở, dùng chung bộ đếm retry bền vững để thử lại có giới hạn
+        // (vd lỗi SQLITE_BUSY/mạng bất ngờ) thay vì dừng ngay hoặc lặp vô hạn.
+        if (database != null && database.db.isOpen) {
+          return NewChapterBackgroundScheduler.consumeErrorRetryOrStop(
+            database: database,
+            sessionId: sessionId,
+          );
+        }
+        // DB không mở được (thiếu/hỏng file): dừng an toàn tránh đốt pin vô hạn.
+        return true;
       } finally {
         await database?.close();
       }
@@ -307,6 +314,32 @@ class NewChapterBackgroundScheduler {
       retryCount: retryCount,
       shouldRetry: shouldRetry,
     );
+  }
+
+  /// Tiêu thụ 1 lượt retry bền vững khi tác vụ nền gặp ngoại lệ bất ngờ sau khi mở DB.
+  /// Trả `false` để WorkManager retry khi còn hạn mức; trả `true` (dừng) khi chạm trần
+  /// hoặc khi không thể cập nhật bộ đếm (DB hỏng/đã đóng).
+  static Future<bool> consumeErrorRetryOrStop({
+    required AppDatabase database,
+    required String sessionId,
+    int maxRetries = kMaxBackgroundQueueRetries,
+  }) async {
+    try {
+      if (!database.db.isOpen) return true;
+      final repo = BookRepository(database.db);
+      final retryKey = backgroundQueueRetrySettingKey(sessionId);
+      final storedRetry =
+          int.tryParse(await repo.getSetting(retryKey) ?? '') ?? 0;
+      final current = storedRetry < 0 ? 0 : storedRetry;
+      final retryLimit = maxRetries < 0 ? 0 : maxRetries;
+      final nextRetry = current + 1;
+      final shouldRetry = nextRetry <= retryLimit;
+      final persisted = shouldRetry ? nextRetry : retryLimit;
+      await repo.setSetting(retryKey, persisted.toString());
+      return !shouldRetry;
+    } catch (_) {
+      return true;
+    }
   }
 
   static Future<void> initializeOnStartup(

@@ -560,4 +560,31 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
+
+  test('cleanup preserves old done items belonging to an unfinished session',
+      () async {
+    await _seedSession(appDb.db, 'mixed-session', _oldMs);
+    await _seedQueue(appDb.db, 'mixed-done', 'done', _oldMs,
+        sessionId: 'mixed-session');
+    await _seedQueue(appDb.db, 'mixed-paused', 'paused', _oldMs,
+        sessionId: 'mixed-session');
+    await _seedSession(appDb.db, 'finished-session', _oldMs);
+    await _seedQueue(appDb.db, 'finished-done', 'done', _oldMs,
+        sessionId: 'finished-session');
+
+    final result = await repo.cleanupCachesAndVacuum(
+      clock: () => _now,
+      runVacuum: false,
+    );
+    expect(result.downloadQueueDeleted, 1);
+    expect(result.queueSessionsDeleted, 1);
+    expect(
+      (await appDb.db.query('download_queue')).map((row) => row['id']),
+      unorderedEquals(['mixed-done', 'mixed-paused']),
+    );
+    expect(
+      (await appDb.db.query('queue_sessions')).map((row) => row['id']),
+      ['mixed-session'],
+    );
+  });
 }

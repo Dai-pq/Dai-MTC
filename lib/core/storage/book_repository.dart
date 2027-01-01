@@ -1103,7 +1103,11 @@ class BookRepository {
         final queueCount = await txn.delete(
           'download_queue',
           where: "updated_at < ? AND status IN "
-              "('done', 'completed', 'failed', 'cancelled')",
+              "('done', 'completed', 'failed', 'cancelled') "
+              "AND (session_id IS NULL OR NOT EXISTS ("
+              "SELECT 1 FROM download_queue q2 "
+              "WHERE q2.session_id = download_queue.session_id "
+              "AND q2.status IN ('pending', 'running', 'paused')))",
           whereArgs: [cutoff],
         );
         final sessionCount = await txn.delete(

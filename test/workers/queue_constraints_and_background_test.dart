@@ -480,5 +480,29 @@ void main() {
         isEmpty,
       );
     });
+
+    test('consumeErrorRetryOrStop caps unexpected background errors cleanly',
+        () async {
+      for (var attempt = 1; attempt <= 4; attempt++) {
+        final done =
+            await NewChapterBackgroundScheduler.consumeErrorRetryOrStop(
+          database: db,
+          sessionId: sessionId,
+          maxRetries: 2,
+        );
+        expect(done, attempt > 2);
+      }
+      expect(await repo.getSetting(retryKey), '2');
+
+      await db.close();
+      expect(
+        await NewChapterBackgroundScheduler.consumeErrorRetryOrStop(
+          database: db,
+          sessionId: sessionId,
+          maxRetries: 2,
+        ),
+        isTrue,
+      );
+    });
   });
 }
