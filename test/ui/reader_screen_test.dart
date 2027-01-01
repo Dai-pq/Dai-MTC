@@ -478,4 +478,59 @@ void main() {
       expect(File(fontFile).existsSync(), isTrue, reason: 'Missing $fontFile');
     }
   });
+
+  test('StreamPreviewThrottler throttles rapid SSE bursts to ~90ms while preserving latest text (PERF-02)',
+      () async {
+    final emitted = <String>[];
+    final throttler = StreamPreviewThrottler(
+      interval: const Duration(milliseconds: 90),
+      onEmit: emitted.add,
+    );
+    addTearDown(throttler.dispose);
+
+    for (var i = 1; i <= 25; i++) {
+      throttler.push('chunk-$i');
+    }
+    // Lần đầu phát ngay; 24 lần dồn trong cùng cửa sổ bị gom lại.
+    expect(emitted, ['chunk-1']);
+
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    expect(emitted, ['chunk-1', 'chunk-25']);
+  });
+
+  testWidgets('Scrolling updates Reader progress percentage via ValueNotifier without losing content (PERF-02)',
+      (tester) async {
+    final longBody = List.generate(
+      80,
+      (i) => 'Đoạn văn dài số ${i + 1}: Lâm Phong bước tiếp trên con đường tu tiên đầy chông gai.',
+    ).join('\n\n');
+    await tester.runAsync(() async {
+      await repo.saveChapterRaw(
+        chapterId: 'ch_1',
+        rawText: longBody,
+        rawHash: 'hash_long',
+      );
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          appDatabaseProvider.overrideWithValue(appDb),
+          secretStoreProvider.overrideWithValue(InMemorySecretStore()),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.dark(),
+          home: const ReaderScreen(bookId: 'b_reader', chapterId: 'ch_1'),
+        ),
+      ),
+    );
+    await _waitFor(tester, find.textContaining('Đoạn văn dài số 1:'));
+    expect(find.text('0%'), findsOneWidget);
+
+    await tester.drag(find.byType(SingleChildScrollView), const Offset(0, -1200));
+    await tester.pump();
+    expect(find.text('0%'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _drainReaderIo(tester);
+  });
 }

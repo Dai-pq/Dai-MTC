@@ -21,72 +21,13 @@ class _SourceManagerScreenState extends ConsumerState<SourceManagerScreen> {
   String? _statusMessage;
 
   Future<void> _showImportDialog() async {
-    final urlCtrl = TextEditingController();
-    final jsonCtrl = TextEditingController();
-    var useJsonMode = false;
-
-    final confirmed = await showDialog<bool>(
+    final result = await showDialog<
+        ({bool useJsonMode, String url, String jsonText})>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          title: const Text('Thêm kho nguồn truyện'),
-          content: SizedBox(
-            width: 420,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                SegmentedButton<bool>(
-                  segments: const [
-                    ButtonSegment(value: false, label: Text('URL Index')),
-                    ButtonSegment(value: true, label: Text('Dán JSON')),
-                  ],
-                  selected: {useJsonMode},
-                  onSelectionChanged: (s) =>
-                      setDialogState(() => useJsonMode = s.first),
-                ),
-                const SizedBox(height: 12),
-                if (useJsonMode)
-                  TextField(
-                    controller: jsonCtrl,
-                    maxLines: 6,
-                    autocorrect: false,
-                    enableSuggestions: false,
-                    decoration: const InputDecoration(
-                      labelText: 'JSON nguồn / Remote Source Index',
-                      hintText: '{"id": "src_1", "name": "...", "base_url": "https://..."}',
-                      border: OutlineInputBorder(),
-                    ),
-                  )
-                else
-                  TextField(
-                    controller: urlCtrl,
-                    keyboardType: TextInputType.url,
-                    autocorrect: false,
-                    enableSuggestions: false,
-                    decoration: const InputDecoration(
-                      labelText: 'URL file JSON kho nguồn',
-                      hintText: 'https://example.com/sources.json',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('Hủy'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text('Nhập nguồn'),
-            ),
-          ],
-        ),
-      ),
+      builder: (_) => const _SourceImportDialog(),
     );
 
-    if (confirmed != true || !mounted) return;
+    if (result == null || !mounted) return;
     setState(() {
       _busy = true;
       _statusMessage = null;
@@ -94,18 +35,18 @@ class _SourceManagerScreenState extends ConsumerState<SourceManagerScreen> {
 
     try {
       final manager = ref.read(sourceRepoManagerProvider);
-      final result = useJsonMode
-          ? await manager.importFromJsonString(jsonCtrl.text)
-          : await manager.importFromUrl(urlCtrl.text);
+      final importRes = result.useJsonMode
+          ? await manager.importFromJsonString(result.jsonText)
+          : await manager.importFromUrl(result.url);
       ref.invalidate(allSourcesProvider);
       ref.invalidate(enabledSourcesProvider);
       if (mounted) {
-        final skippedNote = result.skippedCount > 0
-            ? ' (bỏ qua ${result.skippedCount} nguồn dùng JS/không tương thích)'
+        final skippedNote = importRes.skippedCount > 0
+            ? ' (bỏ qua ${importRes.skippedCount} nguồn dùng JS/không tương thích)'
             : '';
         setState(() {
           _statusMessage =
-              'Đã nhập ${result.importedCount} nguồn từ "${result.repoName}"$skippedNote.';
+              'Đã nhập ${importRes.importedCount} nguồn từ "${importRes.repoName}"$skippedNote.';
         });
       }
     } catch (e) {
@@ -122,84 +63,19 @@ class _SourceManagerScreenState extends ConsumerState<SourceManagerScreen> {
   }
 
   Future<void> _showAutoParserDialog() async {
-    final detailUrlCtrl = TextEditingController();
-    final chapterUrlCtrl = TextEditingController();
-    final nameCtrl = TextEditingController();
-    var allowAiFallback = true;
-
-    final confirmed = await showDialog<bool>(
+    final input = await showDialog<
+        ({
+          String detailUrl,
+          String chapterUrl,
+          String name,
+          bool allowAiFallback,
+        })>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          title: const Text('Tạo nguồn tự động từ URL (Auto-Parser)'),
-          content: SizedBox(
-            width: 440,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Ưu tiên Readability Heuristic (0 token AI) + tiền kiểm SPA. '
-                    'Chỉ gửi khung DOM rút gọn cho AI (tối đa 2 vòng tự sửa) nếu heuristic không tách được.',
-                    style: TextStyle(fontSize: 12.5, height: 1.4),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: detailUrlCtrl,
-                    keyboardType: TextInputType.url,
-                    decoration: const InputDecoration(
-                      labelText: 'URL trang chi tiết truyện (bắt buộc)',
-                      hintText: 'https://example.invalid/book/123/',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: chapterUrlCtrl,
-                    keyboardType: TextInputType.url,
-                    decoration: const InputDecoration(
-                      labelText: 'URL 1 chương mẫu (tùy chọn — giúp đo selector chính xác)',
-                      hintText: 'https://example.invalid/book/123/ch-1.html',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: nameCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Tên hiển thị nguồn (tùy chọn)',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('Dùng AI nếu Heuristic (0 token) thất bại'),
-                    value: allowAiFallback,
-                    onChanged: (v) => setDialogState(() => allowAiFallback = v),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('Hủy'),
-            ),
-            FilledButton.icon(
-              onPressed: () => Navigator.of(ctx).pop(true),
-              icon: const Icon(Icons.auto_fix_high, size: 16),
-              label: const Text('Phân tích'),
-            ),
-          ],
-        ),
-      ),
+      builder: (_) => const _AutoParserDialog(),
     );
 
-    if (confirmed != true || !mounted) return;
-    final detailUri = Uri.tryParse(detailUrlCtrl.text.trim());
+    if (input == null || !mounted) return;
+    final detailUri = Uri.tryParse(input.detailUrl.trim());
     if (detailUri == null || !detailUri.hasScheme || detailUri.host.isEmpty) {
       setState(() => _statusMessage = 'URL trang chi tiết không hợp lệ.');
       return;
@@ -234,7 +110,7 @@ class _SourceManagerScreenState extends ConsumerState<SourceManagerScreen> {
 
       Uri? chapterUri;
       String? chapterHtml;
-      final chapUrlRaw = chapterUrlCtrl.text.trim();
+      final chapUrlRaw = input.chapterUrl.trim();
       if (chapUrlRaw.isNotEmpty) {
         chapterUri = Uri.tryParse(chapUrlRaw);
         if (chapterUri != null && chapterUri.hasScheme && chapterUri.host.isNotEmpty) {
@@ -256,7 +132,7 @@ class _SourceManagerScreenState extends ConsumerState<SourceManagerScreen> {
       }
 
       AutoParserAiCaller? aiCaller;
-      if (allowAiFallback) {
+      if (input.allowAiFallback) {
         final cfg =
             await ref.read(secureAiKeyStoreProvider).loadActiveConfig();
         if (cfg.hasApiKey ||
@@ -276,7 +152,7 @@ class _SourceManagerScreenState extends ConsumerState<SourceManagerScreen> {
         detailHtml: detailResp.html,
         chapterUri: chapterUri,
         chapterHtml: chapterHtml,
-        sourceNameOverride: nameCtrl.text.trim(),
+        sourceNameOverride: input.name.trim(),
         aiCaller: aiCaller,
       );
 
@@ -477,6 +353,187 @@ class _SourceManagerScreenState extends ConsumerState<SourceManagerScreen> {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _SourceImportDialog extends StatefulWidget {
+  const _SourceImportDialog();
+
+  @override
+  State<_SourceImportDialog> createState() => _SourceImportDialogState();
+}
+
+class _SourceImportDialogState extends State<_SourceImportDialog> {
+  final _urlCtrl = TextEditingController();
+  final _jsonCtrl = TextEditingController();
+  var _useJsonMode = false;
+
+  @override
+  void dispose() {
+    _urlCtrl.dispose();
+    _jsonCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Thêm kho nguồn truyện'),
+      content: SizedBox(
+        width: 420,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SegmentedButton<bool>(
+              segments: const [
+                ButtonSegment(value: false, label: Text('URL Index')),
+                ButtonSegment(value: true, label: Text('Dán JSON')),
+              ],
+              selected: {_useJsonMode},
+              onSelectionChanged: (s) =>
+                  setState(() => _useJsonMode = s.first),
+            ),
+            const SizedBox(height: 12),
+            if (_useJsonMode)
+              TextField(
+                controller: _jsonCtrl,
+                maxLines: 6,
+                autocorrect: false,
+                enableSuggestions: false,
+                decoration: const InputDecoration(
+                  labelText: 'JSON nguồn / Remote Source Index',
+                  hintText:
+                      '{"id": "src_1", "name": "...", "base_url": "https://..."}',
+                  border: OutlineInputBorder(),
+                ),
+              )
+            else
+              TextField(
+                controller: _urlCtrl,
+                keyboardType: TextInputType.url,
+                autocorrect: false,
+                enableSuggestions: false,
+                decoration: const InputDecoration(
+                  labelText: 'URL file JSON kho nguồn',
+                  hintText: 'https://example.com/sources.json',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Hủy'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop((
+            useJsonMode: _useJsonMode,
+            url: _urlCtrl.text,
+            jsonText: _jsonCtrl.text,
+          )),
+          child: const Text('Nhập nguồn'),
+        ),
+      ],
+    );
+  }
+}
+
+class _AutoParserDialog extends StatefulWidget {
+  const _AutoParserDialog();
+
+  @override
+  State<_AutoParserDialog> createState() => _AutoParserDialogState();
+}
+
+class _AutoParserDialogState extends State<_AutoParserDialog> {
+  final _detailUrlCtrl = TextEditingController();
+  final _chapterUrlCtrl = TextEditingController();
+  final _nameCtrl = TextEditingController();
+  var _allowAiFallback = true;
+
+  @override
+  void dispose() {
+    _detailUrlCtrl.dispose();
+    _chapterUrlCtrl.dispose();
+    _nameCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Tạo nguồn tự động từ URL (Auto-Parser)'),
+      content: SizedBox(
+        width: 440,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Ưu tiên Readability Heuristic (0 token AI) + tiền kiểm SPA. '
+                'Chỉ gửi khung DOM rút gọn cho AI (tối đa 2 vòng tự sửa) nếu heuristic không tách được.',
+                style: TextStyle(fontSize: 12.5, height: 1.4),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _detailUrlCtrl,
+                keyboardType: TextInputType.url,
+                decoration: const InputDecoration(
+                  labelText: 'URL trang chi tiết truyện (bắt buộc)',
+                  hintText: 'https://example.invalid/book/123/',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _chapterUrlCtrl,
+                keyboardType: TextInputType.url,
+                decoration: const InputDecoration(
+                  labelText:
+                      'URL 1 chương mẫu (tùy chọn — giúp đo selector chính xác)',
+                  hintText: 'https://example.invalid/book/123/ch-1.html',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _nameCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Tên hiển thị nguồn (tùy chọn)',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 6),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Dùng AI nếu Heuristic (0 token) thất bại'),
+                value: _allowAiFallback,
+                onChanged: (v) => setState(() => _allowAiFallback = v),
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Hủy'),
+        ),
+        FilledButton.icon(
+          onPressed: () => Navigator.of(context).pop((
+            detailUrl: _detailUrlCtrl.text,
+            chapterUrl: _chapterUrlCtrl.text,
+            name: _nameCtrl.text,
+            allowAiFallback: _allowAiFallback,
+          )),
+          icon: const Icon(Icons.auto_fix_high, size: 16),
+          label: const Text('Phân tích'),
+        ),
+      ],
     );
   }
 }

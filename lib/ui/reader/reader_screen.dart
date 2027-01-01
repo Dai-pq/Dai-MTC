@@ -57,21 +57,85 @@ class ReaderScreen extends ConsumerStatefulWidget {
   ConsumerState<ReaderScreen> createState() => _ReaderScreenState();
 }
 
+/// Bộ giới hạn tần suất cập nhật xem trước SSE (mặc định 90 ms) giúp giảm rebuild UI
+/// khi nhận hàng trăm token/chương (PERF-02).
+class StreamPreviewThrottler {
+  StreamPreviewThrottler({
+    required this.onEmit,
+    this.interval = const Duration(milliseconds: 90),
+    DateTime Function()? clock,
+  }) : _clock = clock ?? DateTime.now;
+
+  final void Function(String value) onEmit;
+  final Duration interval;
+  final DateTime Function() _clock;
+
+  Timer? _timer;
+  String? _pending;
+  DateTime _lastEmitAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+  void push(String value) {
+    final now = _clock();
+    final elapsed = now.difference(_lastEmitAt);
+    if (elapsed >= interval && _timer == null) {
+      _lastEmitAt = now;
+      _pending = null;
+      onEmit(value);
+      return;
+    }
+    _pending = value;
+    final delay = elapsed >= interval ? Duration.zero : interval - elapsed;
+    _timer ??= Timer(delay, () {
+      _timer = null;
+      final latest = _pending;
+      _pending = null;
+      if (latest != null) {
+        _lastEmitAt = _clock();
+        onEmit(latest);
+      }
+    });
+  }
+
+  void reset() {
+    _timer?.cancel();
+    _timer = null;
+    _pending = null;
+    _lastEmitAt = DateTime.fromMillisecondsSinceEpoch(0);
+  }
+
+  void dispose() {
+    _timer?.cancel();
+    _timer = null;
+    _pending = null;
+  }
+}
+
 class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   final _scrollController = ScrollController();
   PageController? _pageController;
   List<ReaderPageSlice> _cachedPages = const [];
   String _cachedPageKey = '';
-  int _currentPageIndex = 0;
+  final ValueNotifier<int> _currentPageNotifier = ValueNotifier<int>(0);
   late String _activeChapterId;
   int _loadGeneration = 0;
   String? _translatingChapterId;
   List<ChapterRecord> _chapters = const [];
+  String? _cachedChaptersBookId;
+  String? _cachedChaptersSourceId;
+  String? _cachedChaptersBookUrl;
+  int? _cachedChaptersTotalCount;
+  int? _cachedChaptersTocVersion;
   ChapterContentRecord? _content;
   BookRepository? _repo;
   String _renderedText = '';
   List<String> _renderedTranslatedParagraphs = const [];
-  String? _streamingPreviewText;
+  final ValueNotifier<String?> _streamingPreviewNotifier =
+      ValueNotifier<String?>(null);
+  late final StreamPreviewThrottler _streamThrottler = StreamPreviewThrottler(
+    onEmit: (liveText) {
+      if (mounted) _streamingPreviewNotifier.value = liveText;
+    },
+  );
   String? _translationStatusText;
   List<String> _translationWarnings = const [];
   String _sourceLang = 'zh';
@@ -83,10 +147,13 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   bool _autoScrolling = false;
   double _autoScrollSpeed = 1.0;
   Timer? _autoScrollTimer;
-  double _progress = 0.0;
+  final ValueNotifier<double> _progressNotifier = ValueNotifier<double>(0.0);
   DateTime _lastProgressSavedAt = DateTime.fromMillisecondsSinceEpoch(0);
   bool? _lastIsPagedMode;
   Size? _lastScrollViewportSize;
+
+  double get _progress => _progressNotifier.value;
+  int get _currentPageIndex => _currentPageNotifier.value;
 
   bool get _translatingActiveChapter =>
       _translating && _translatingChapterId == _activeChapterId;
@@ -102,10 +169,23 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   @override
   void dispose() {
     _stopAutoScroll(updateState: false);
+    _streamThrottler.dispose();
     _persistCurrentScroll(force: true, markInHistory: false);
     _scrollController.dispose();
     _pageController?.dispose();
+    _progressNotifier.dispose();
+    _currentPageNotifier.dispose();
+    _streamingPreviewNotifier.dispose();
     super.dispose();
+  }
+
+  void _scheduleStreamPreview(String liveText) {
+    _streamThrottler.push(liveText);
+  }
+
+  void _clearStreamPreview() {
+    _streamThrottler.reset();
+    _streamingPreviewNotifier.value = null;
   }
 
   void _startAutoScroll() {
@@ -142,8 +222,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     final max = _scrollController.position.maxScrollExtent;
     if (max <= 0) return;
     final pct = (_scrollController.offset / max).clamp(0.0, 1.0);
-    if ((pct - _progress).abs() >= 0.02) {
-      setState(() => _progress = pct);
+    if ((pct - _progressNotifier.value).abs() >= 0.02) {
+      _progressNotifier.value = pct;
       _persistCurrentScroll();
     }
   }
@@ -261,20 +341,33 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     final chapterChanged = _activeChapterId != chapterId;
     _activeChapterId = chapterId;
     if (!mounted || gen != _loadGeneration) return;
+    if (chapterChanged) {
+      _clearStreamPreview();
+    }
     setState(() {
       _loading = true;
       _fetchError = null;
       if (chapterChanged) {
         _translationWarnings = const [];
-        _streamingPreviewText = null;
         _translationStatusText = null;
       }
     });
     final repo = ref.read(bookRepositoryProvider);
     _repo = repo;
-    final chapters = await repo.listChapters(widget.bookId);
-    if (!mounted || gen != _loadGeneration) return;
     final book = await repo.getBook(widget.bookId);
+    if (!mounted || gen != _loadGeneration) return;
+    final tocVersion = ref.read(bookTocVersionProvider(widget.bookId));
+    final needsReloadChapters = forceFetch ||
+        _chapters.isEmpty ||
+        _cachedChaptersBookId != widget.bookId ||
+        _cachedChaptersTocVersion != tocVersion ||
+        _cachedChaptersSourceId != book?.sourceId ||
+        _cachedChaptersBookUrl != book?.url ||
+        _cachedChaptersTotalCount != book?.totalChapters ||
+        !_chapters.any((c) => c.id == chapterId);
+    final chapters = needsReloadChapters
+        ? await repo.listChapters(widget.bookId)
+        : _chapters;
     if (!mounted || gen != _loadGeneration) return;
     var content = await repo.getChapterContent(chapterId);
     if (!mounted || gen != _loadGeneration) return;
@@ -382,6 +475,13 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     }
 
     if (!mounted || gen != _loadGeneration) return;
+    _progressNotifier.value =
+        savedProgress?.chapterId == chapterId ? savedProgress!.scrollPercent : 0.0;
+    _cachedChaptersBookId = widget.bookId;
+    _cachedChaptersSourceId = book?.sourceId;
+    _cachedChaptersBookUrl = book?.url;
+    _cachedChaptersTotalCount = book?.totalChapters;
+    _cachedChaptersTocVersion = tocVersion;
     setState(() {
       _chapters = chapters;
       _content = content;
@@ -389,8 +489,6 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       _renderedTranslatedParagraphs = renderedParas;
       _sourceLang = sourceLang;
       _fetchError = fetchError;
-      _progress =
-          savedProgress?.chapterId == chapterId ? savedProgress!.scrollPercent : 0.0;
       _loading = false;
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -480,8 +578,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       }
 
       if (_activeChapterId == targetChapterId) {
+        _streamThrottler.reset();
+        _streamingPreviewNotifier.value = '';
         setState(() {
-          _streamingPreviewText = '';
           _translationStatusText = null;
           _translationWarnings = const [];
           _showOriginal = false;
@@ -515,7 +614,10 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
             widget.bookId,
             content.chapter.idx,
           );
-          final engine = await TranslationEngineFactory.create(aiConfig);
+          final engine = await TranslationEngineFactory.create(
+            aiConfig,
+            dio: ref.read(aiDioProvider),
+          );
           final pipeline = TranslationPipeline(engine: engine);
           final paragraphs = content.rawText
               .split(RegExp(r'\r?\n+'))
@@ -536,7 +638,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
             ),
             onStreamPreview: (liveText) {
               if (mounted && _activeChapterId == targetChapterId) {
-                setState(() => _streamingPreviewText = liveText);
+                _scheduleStreamPreview(liveText);
               }
             },
             onStatusUpdate: (status) {
@@ -555,8 +657,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
         },
       );
       if (mounted && _activeChapterId == targetChapterId) {
+        _clearStreamPreview();
         setState(() {
-          _streamingPreviewText = null;
           _translationStatusText = null;
           _translationWarnings = result.warnings;
         });
@@ -564,8 +666,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       }
     } catch (e) {
       if (mounted && _activeChapterId == targetChapterId) {
+        _clearStreamPreview();
         setState(() {
-          _streamingPreviewText = null;
           _translationStatusText = null;
         });
         final formatted = AiErrorFormatter.formatAiError(e);
@@ -592,13 +694,14 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       }
     } finally {
       if (mounted) {
+        _clearStreamPreview();
         setState(() {
           _translating = false;
           _translatingChapterId = null;
-          _streamingPreviewText = null;
           _translationStatusText = null;
         });
       } else {
+        _streamThrottler.dispose();
         _translating = false;
         _translatingChapterId = null;
       }
@@ -626,10 +729,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     final pct = totalPages <= 1
         ? 1.0
         : (pageIndex / (totalPages - 1)).clamp(0.0, 1.0);
-    setState(() {
-      _currentPageIndex = pageIndex;
-      _progress = pct;
-    });
+    _currentPageNotifier.value = pageIndex;
+    _progressNotifier.value = pct;
     unawaited(
       repo
           .saveReadingProgress(
@@ -730,55 +831,13 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   }
 
   Future<void> _showQuickAddReplaceRuleDialog() async {
-    final patternCtrl = TextEditingController();
-    final replaceCtrl = TextEditingController();
-    var wholeWord = true;
-    final confirmed = await showDialog<bool>(
+    final result = await showDialog<
+        ({String pattern, String replacement, bool wholeWord})>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          title: const Text('Thay chữ toàn truyện (nhanh)'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: patternCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Cụm từ lỗi cần thay',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: replaceCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Thay bằng',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Khớp nguyên từ tiếng Việt'),
-                value: wholeWord,
-                onChanged: (v) => setDialogState(() => wholeWord = v),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('Hủy'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text('Áp dụng ngay'),
-            ),
-          ],
-        ),
-      ),
+      builder: (_) => const _QuickAddReplaceRuleDialog(),
     );
-    if (confirmed != true || !mounted) return;
-    final pattern = patternCtrl.text.trim();
+    if (result == null || !mounted) return;
+    final pattern = result.pattern.trim();
     if (pattern.isEmpty) return;
 
     final repo = ref.read(bookRepositoryProvider);
@@ -787,9 +846,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       'scope': 'book',
       'book_id': widget.bookId,
       'pattern': pattern,
-      'replacement': replaceCtrl.text,
+      'replacement': result.replacement,
       'is_regex': 0,
-      'whole_word': wholeWord ? 1 : 0,
+      'whole_word': result.wholeWord ? 1 : 0,
       'case_sensitive': 0,
       'priority': 10,
       'is_enabled': 1,
@@ -800,7 +859,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            'Đã thêm quy tắc "$pattern" → "${replaceCtrl.text}" (không sửa bản gốc).',
+            'Đã thêm quy tắc "$pattern" → "${result.replacement}" (không sửa bản gốc).',
           ),
         ),
       );
@@ -808,69 +867,14 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   }
 
   Future<void> _showQuickAddGlossaryDialog() async {
-    final srcCtrl = TextEditingController();
-    final viCtrl = TextEditingController();
-    var selectedType = 'char_m';
-    final confirmed = await showDialog<bool>(
+    final result =
+        await showDialog<({String src, String vi, String type})>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          title: const Text('Khóa Glossary / Giới tính nhanh'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: srcCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Tên / Từ gốc (Hán/Hàn)',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: viCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Tên tiếng Việt cố định',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 10),
-              DropdownButtonFormField<String>(
-                initialValue: selectedType,
-                decoration: const InputDecoration(
-                  labelText: 'Phân loại & Đại từ',
-                  border: OutlineInputBorder(),
-                ),
-                items: const ['char_m', 'char_f', 'char_n', 'skill', 'org', 'realm', 'term']
-                    .map(
-                      (t) => DropdownMenuItem(
-                        value: t,
-                        child: Text(TranslationPromptCodec.genderDisplayLabel(t)),
-                      ),
-                    )
-                    .toList(),
-                onChanged: (v) {
-                  if (v != null) setDialogState(() => selectedType = v);
-                },
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('Hủy'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text('Khóa lại'),
-            ),
-          ],
-        ),
-      ),
+      builder: (_) => const _QuickAddGlossaryDialog(),
     );
-    if (confirmed != true || !mounted) return;
-    final src = srcCtrl.text.trim();
-    final vi = viCtrl.text.trim();
+    if (result == null || !mounted) return;
+    final src = result.src.trim();
+    final vi = result.vi.trim();
     if (src.isEmpty || vi.isEmpty) return;
 
     await ref.read(bookRepositoryProvider).upsertGlossaryTermRecord(
@@ -879,7 +883,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
             bookId: widget.bookId,
             src: src,
             vi: vi,
-            type: selectedType,
+            type: result.type,
             locked: true,
           ),
         );
@@ -887,7 +891,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            'Đã khóa "$src" → "$vi" (${TranslationPromptCodec.genderDisplayLabel(selectedType)}).',
+            'Đã khóa "$src" → "$vi" (${TranslationPromptCodec.genderDisplayLabel(result.type)}).',
           ),
         ),
       );
@@ -964,62 +968,15 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
         ? rawParas[paragraphIndex]
         : translatedParas[paragraphIndex];
     final currentVi = translatedParas[paragraphIndex];
-    final noteCtrl = TextEditingController();
-
-    final confirmed = await showDialog<bool>(
+    final userNote = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Dịch lại đoạn [${paragraphIndex + 1}]'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Bản dịch hiện tại:',
-                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-              ),
-              const SizedBox(height: 4),
-              Text(currentVi, style: const TextStyle(fontSize: 13)),
-              if (paragraphIndex < rawParas.length) ...[
-                const SizedBox(height: 10),
-                const Text(
-                  'Đoạn gốc:',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  rawParagraph,
-                  style: TextStyle(fontSize: 12, color: Colors.grey.shade400),
-                ),
-              ],
-              const SizedBox(height: 12),
-              TextField(
-                controller: noteCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Ghi chú sửa cho AI (tùy chọn)',
-                  hintText: 'Vd: Nhân vật A là nam, dùng "hắn"; dịch mượt hơn',
-                  border: OutlineInputBorder(),
-                ),
-                maxLines: 2,
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Hủy'),
-          ),
-          FilledButton.icon(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            icon: const Icon(Icons.auto_fix_high, size: 16),
-            label: const Text('Dịch lại đoạn này'),
-          ),
-        ],
+      builder: (_) => _RetranslateParagraphDialog(
+        paragraphNumber: paragraphIndex + 1,
+        currentVi: currentVi,
+        rawParagraph: paragraphIndex < rawParas.length ? rawParagraph : null,
       ),
     );
-    if (confirmed != true) return;
+    if (userNote == null) return;
     if (_translating || !mounted || _activeChapterId != targetChapterId) return;
     if (ref.read(chapterTranslationCoordinatorProvider).isInFlight(targetChapterId)) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1059,7 +1016,10 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       final book = await repo.getBook(widget.bookId);
       final glossary = await repo.listGlossaryTerms(widget.bookId);
       final styleLevel = await repo.getTranslationStyleLevel();
-      final engine = await TranslationEngineFactory.create(aiConfig);
+      final engine = await TranslationEngineFactory.create(
+        aiConfig,
+        dio: ref.read(aiDioProvider),
+      );
       final pipeline = TranslationPipeline(engine: engine);
       final res = await pipeline.retranslateSingleParagraph(
         rawTitle: content.chapter.title,
@@ -1074,7 +1034,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
         nextTranslatedParagraph: paragraphIndex + 1 < translatedParas.length
             ? translatedParas[paragraphIndex + 1]
             : null,
-        userNote: noteCtrl.text.trim().isEmpty ? null : noteCtrl.text.trim(),
+        userNote: userNote.trim().isEmpty ? null : userNote.trim(),
       );
       if (res.paragraphs.isNotEmpty && res.paragraphs.first.trim().isNotEmpty) {
         await repo.updateTranslatedParagraph(
@@ -1117,12 +1077,29 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     }
   }
 
+  Future<void> _refreshCachedChapters() async {
+    final repo = ref.read(bookRepositoryProvider);
+    final book = await repo.getBook(widget.bookId);
+    final chapters = await repo.listChapters(widget.bookId);
+    if (!mounted) return;
+    _cachedChaptersBookId = widget.bookId;
+    _cachedChaptersSourceId = book?.sourceId;
+    _cachedChaptersBookUrl = book?.url;
+    _cachedChaptersTotalCount = book?.totalChapters;
+    _cachedChaptersTocVersion = ref.read(bookTocVersionProvider(widget.bookId));
+    setState(() => _chapters = chapters);
+  }
+
   @override
   Widget build(BuildContext context) {
+    ref.listen<int>(bookTocVersionProvider(widget.bookId), (prev, next) {
+      if (prev != null && prev != next && mounted) {
+        unawaited(_refreshCachedChapters());
+      }
+    });
     final settings = ref.watch(readerSettingsProvider);
     final theme = settings.colorTheme;
     final title = _content?.displayTitle ?? 'Đang tải...';
-    final percentText = '${(_progress * 100).round()}%';
     final isPaged = settings.isPagedMode && !_translatingActiveChapter;
     final viewportSize = MediaQuery.sizeOf(context);
     if (!_loading) {
@@ -1187,9 +1164,12 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                       style: TextStyle(color: theme.muted, fontSize: 13),
                     ),
                   ),
-                  Text(
-                    percentText,
-                    style: TextStyle(color: theme.muted, fontSize: 12),
+                  ValueListenableBuilder<double>(
+                    valueListenable: _progressNotifier,
+                    builder: (context, progress, _) => Text(
+                      '${(progress * 100).round()}%',
+                      style: TextStyle(color: theme.muted, fontSize: 12),
+                    ),
                   ),
                   if (_content?.hasTranslation == true)
                     TextButton(
@@ -1240,12 +1220,15 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                   children: [
                     Icon(Icons.auto_awesome, size: 14, color: theme.muted),
                     const SizedBox(width: 6),
-                    Text(
-                      _translationStatusText ??
-                          ((_streamingPreviewText?.isNotEmpty == true)
-                              ? 'Đang nhận bản dịch trực tiếp (SSE)...'
-                              : 'Đang gửi chương tới AI dịch...'),
-                      style: TextStyle(color: theme.muted, fontSize: 12),
+                    ValueListenableBuilder<String?>(
+                      valueListenable: _streamingPreviewNotifier,
+                      builder: (context, preview, _) => Text(
+                        _translationStatusText ??
+                            ((preview?.isNotEmpty == true)
+                                ? 'Đang nhận bản dịch trực tiếp (SSE)...'
+                                : 'Đang gửi chương tới AI dịch...'),
+                        style: TextStyle(color: theme.muted, fontSize: 12),
+                      ),
                     ),
                   ],
                 ),
@@ -1379,7 +1362,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
               : (_progress * (_cachedPages.length - 1))
                   .round()
                   .clamp(0, _cachedPages.length - 1);
-          _currentPageIndex = targetPage;
+          _currentPageNotifier.value = targetPage;
           final oldController = _pageController;
           _pageController = PageController(initialPage: targetPage);
           if (oldController != null) {
@@ -1453,9 +1436,12 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                         'Chạm trái/phải hoặc ←/→ để lật trang',
                         style: TextStyle(color: theme.muted, fontSize: 11),
                       ),
-                      Text(
-                        'Trang ${(_currentPageIndex + 1).clamp(1, pages.length)} / ${pages.length}',
-                        style: TextStyle(color: theme.muted, fontSize: 12),
+                      ValueListenableBuilder<int>(
+                        valueListenable: _currentPageNotifier,
+                        builder: (context, pageIdx, _) => Text(
+                          'Trang ${(pageIdx + 1).clamp(1, pages.length)} / ${pages.length}',
+                          style: TextStyle(color: theme.muted, fontSize: 12),
+                        ),
                       ),
                     ],
                   ),
@@ -1490,19 +1476,32 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
               ),
             ),
             const SizedBox(height: 18),
-            if (!_translatingActiveChapter &&
-                !_showOriginal &&
+            if (_translatingActiveChapter)
+              ValueListenableBuilder<String?>(
+                valueListenable: _streamingPreviewNotifier,
+                builder: (context, preview, _) => Text(
+                  (preview?.isNotEmpty == true)
+                      ? preview!
+                      : (_renderedText.isNotEmpty
+                          ? _renderedText
+                          : (_fetchError ?? '(Chương chưa tải nội dung)')),
+                  style: TextStyle(
+                    color: theme.foreground,
+                    fontSize: settings.fontSize,
+                    height: settings.lineHeight,
+                    fontFamily: settings.fontFamily,
+                  ),
+                ),
+              )
+            else if (!_showOriginal &&
                 _content?.hasTranslation == true &&
                 _renderedText.isNotEmpty)
               ..._buildInteractiveTranslatedParagraphs(settings, theme)
             else
               Text(
-                (_translatingActiveChapter &&
-                        _streamingPreviewText?.isNotEmpty == true)
-                    ? _streamingPreviewText!
-                    : (_renderedText.isNotEmpty
-                        ? _renderedText
-                        : (_fetchError ?? '(Chương chưa tải nội dung)')),
+                _renderedText.isNotEmpty
+                    ? _renderedText
+                    : (_fetchError ?? '(Chương chưa tải nội dung)'),
                 style: TextStyle(
                   color: theme.foreground,
                   fontSize: settings.fontSize,
@@ -1874,6 +1873,245 @@ class _ReaderOverlaySheet extends ConsumerWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _QuickAddReplaceRuleDialog extends StatefulWidget {
+  const _QuickAddReplaceRuleDialog();
+
+  @override
+  State<_QuickAddReplaceRuleDialog> createState() =>
+      _QuickAddReplaceRuleDialogState();
+}
+
+class _QuickAddReplaceRuleDialogState
+    extends State<_QuickAddReplaceRuleDialog> {
+  final _patternCtrl = TextEditingController();
+  final _replaceCtrl = TextEditingController();
+  var _wholeWord = true;
+
+  @override
+  void dispose() {
+    _patternCtrl.dispose();
+    _replaceCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Thay chữ toàn truyện (nhanh)'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(
+            controller: _patternCtrl,
+            decoration: const InputDecoration(
+              labelText: 'Cụm từ lỗi cần thay',
+              border: OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _replaceCtrl,
+            decoration: const InputDecoration(
+              labelText: 'Thay bằng',
+              border: OutlineInputBorder(),
+            ),
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Khớp nguyên từ tiếng Việt'),
+            value: _wholeWord,
+            onChanged: (v) => setState(() => _wholeWord = v),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Hủy'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop((
+            pattern: _patternCtrl.text,
+            replacement: _replaceCtrl.text,
+            wholeWord: _wholeWord,
+          )),
+          child: const Text('Áp dụng ngay'),
+        ),
+      ],
+    );
+  }
+}
+
+class _QuickAddGlossaryDialog extends StatefulWidget {
+  const _QuickAddGlossaryDialog();
+
+  @override
+  State<_QuickAddGlossaryDialog> createState() =>
+      _QuickAddGlossaryDialogState();
+}
+
+class _QuickAddGlossaryDialogState extends State<_QuickAddGlossaryDialog> {
+  final _srcCtrl = TextEditingController();
+  final _viCtrl = TextEditingController();
+  var _selectedType = 'char_m';
+
+  @override
+  void dispose() {
+    _srcCtrl.dispose();
+    _viCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Khóa Glossary / Giới tính nhanh'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(
+            controller: _srcCtrl,
+            decoration: const InputDecoration(
+              labelText: 'Tên / Từ gốc (Hán/Hàn)',
+              border: OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _viCtrl,
+            decoration: const InputDecoration(
+              labelText: 'Tên tiếng Việt cố định',
+              border: OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 10),
+          DropdownButtonFormField<String>(
+            initialValue: _selectedType,
+            decoration: const InputDecoration(
+              labelText: 'Phân loại & Đại từ',
+              border: OutlineInputBorder(),
+            ),
+            items: const [
+              'char_m',
+              'char_f',
+              'char_n',
+              'skill',
+              'org',
+              'realm',
+              'term',
+            ]
+                .map(
+                  (t) => DropdownMenuItem(
+                    value: t,
+                    child: Text(TranslationPromptCodec.genderDisplayLabel(t)),
+                  ),
+                )
+                .toList(),
+            onChanged: (v) {
+              if (v != null) setState(() => _selectedType = v);
+            },
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Hủy'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop((
+            src: _srcCtrl.text,
+            vi: _viCtrl.text,
+            type: _selectedType,
+          )),
+          child: const Text('Khóa lại'),
+        ),
+      ],
+    );
+  }
+}
+
+class _RetranslateParagraphDialog extends StatefulWidget {
+  const _RetranslateParagraphDialog({
+    required this.paragraphNumber,
+    required this.currentVi,
+    required this.rawParagraph,
+  });
+
+  final int paragraphNumber;
+  final String currentVi;
+  final String? rawParagraph;
+
+  @override
+  State<_RetranslateParagraphDialog> createState() =>
+      _RetranslateParagraphDialogState();
+}
+
+class _RetranslateParagraphDialogState
+    extends State<_RetranslateParagraphDialog> {
+  final _noteCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _noteCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text('Dịch lại đoạn [${widget.paragraphNumber}]'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Bản dịch hiện tại:',
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 4),
+            Text(widget.currentVi, style: const TextStyle(fontSize: 13)),
+            if (widget.rawParagraph != null) ...[
+              const SizedBox(height: 10),
+              const Text(
+                'Đoạn gốc:',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                widget.rawParagraph!,
+                style: TextStyle(fontSize: 12, color: Colors.grey.shade400),
+              ),
+            ],
+            const SizedBox(height: 12),
+            TextField(
+              controller: _noteCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Ghi chú sửa cho AI (tùy chọn)',
+                hintText: 'Vd: Nhân vật A là nam, dùng "hắn"; dịch mượt hơn',
+                border: OutlineInputBorder(),
+              ),
+              maxLines: 2,
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Hủy'),
+        ),
+        FilledButton.icon(
+          onPressed: () => Navigator.of(context).pop(_noteCtrl.text),
+          icon: const Icon(Icons.auto_fix_high, size: 16),
+          label: const Text('Dịch lại đoạn này'),
+        ),
+      ],
     );
   }
 }

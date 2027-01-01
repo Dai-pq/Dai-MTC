@@ -523,4 +523,41 @@ void main() {
     expect(result.finishReason, 'length');
     expect(result.missingParagraphIndices, [2]);
   });
+
+  test('LiveStreamPreviewBuilder parses incrementally with split markers and matches formatLiveStreamPreview (PERF-02)',
+      () {
+    final chunks = <String>[
+      '```text\n',
+      'TI',
+      'TLE: Chương 10: Kiếm Ý\n',
+      '[1',
+      '] Gió ',
+      'thu thổi qua sơn cốc.\n',
+      '[2] Lâm Phong rút kiếm.\r\n',
+      '<<<ME',
+      'TA\n',
+      '{"summary":"Tóm tắt","terms":[]}\n',
+      'META>>>',
+    ];
+    final builder = LiveStreamPreviewBuilder();
+    final raw = StringBuffer();
+    for (final chunk in chunks) {
+      raw.write(chunk);
+      builder.append(chunk);
+      final preview = builder.buildPreview();
+      expect(preview, isNot(contains('<<<')));
+      expect(preview, isNot(contains('TITLE')));
+    }
+
+    expect(
+      builder.buildPreview(),
+      OpenAiCompatibleEngine.formatLiveStreamPreview(raw.toString()),
+    );
+    expect(
+      builder.buildPreview(),
+      'Gió thu thổi qua sơn cốc.\n\nLâm Phong rút kiếm.',
+    );
+    // Dừng xử lý ngay sau khi gặp <<<META, không xử lý phần JSON phía sau.
+    expect(builder.processedChars, lessThan(raw.length));
+  });
 }

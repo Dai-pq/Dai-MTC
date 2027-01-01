@@ -1,3 +1,5 @@
+import 'package:dio/dio.dart';
+
 import '../storage/secure_ai_key_store.dart';
 import '../translator/vietphrase_dictionary_store.dart';
 import '../translator/vietphrase_engine.dart';
@@ -5,10 +7,14 @@ import 'openai_compatible_engine.dart';
 import 'translation_engine.dart';
 
 /// Factory tập trung tạo [TranslationEngine] từ [SavedAiConfig]
-/// (tự chọn [VietPhraseEngine] offline 0 API Key hoặc [OpenAiCompatibleEngine]).
+/// (tự chọn [VietPhraseEngine] offline 0 API Key hoặc [OpenAiCompatibleEngine]),
+/// tái sử dụng chung một instance [Dio] để giữ HTTP/TLS connection pool (PERF-06).
 class TranslationEngineFactory {
+  static final Dio sharedAiDio = Dio();
+
   static Future<TranslationEngine> create(
     SavedAiConfig config, {
+    Dio? dio,
     VietPhraseDictionaryStore? vietPhraseStore,
   }) async {
     if (config.providerKind == AiProviderKind.vietphraseOffline) {
@@ -26,6 +32,7 @@ class TranslationEngineFactory {
       apiKey: config.apiKey,
       baseUrlOverride: config.baseUrl,
       modelOverride: config.model,
+      dio: dio ?? sharedAiDio,
     );
   }
 

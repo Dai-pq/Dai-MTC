@@ -17,6 +17,106 @@ class AiEngineException implements Exception {
   String toString() => 'AiEngineException($statusCode): $message';
 }
 
+/// Bộ dựng bản xem trước SSE theo từng chunk mới (`O(chunk.length)`) thay vì chạy lại
+/// regex trên toàn bộ văn bản tích lũy mỗi token (`O(N^2)`) (PERF-02).
+class LiveStreamPreviewBuilder {
+  static const String _metaMarker = '<<<META';
+  static final RegExp _titlePrefixRegex =
+      RegExp(r'^TITLE\s*:', caseSensitive: false);
+  static final RegExp _paraIndexPrefixRegex = RegExp(r'^\[\d+\]\s*');
+
+  final StringBuffer _committed = StringBuffer();
+  String _pendingLine = '';
+  bool _metaReached = false;
+  int _processedChars = 0;
+
+  int get processedChars => _processedChars;
+
+  /// Nạp thêm một mẩu text mới từ SSE delta. Trả về `true` nếu có dữ liệu trước `<<<META`.
+  bool append(String piece) {
+    if (_metaReached || piece.isEmpty) return false;
+    _processedChars += piece.length;
+    var chunk = _pendingLine.isEmpty ? piece : '$_pendingLine$piece';
+    final metaIdx = chunk.indexOf(_metaMarker);
+    if (metaIdx >= 0) {
+      _metaReached = true;
+      chunk = chunk.substring(0, metaIdx);
+    }
+
+    var start = 0;
+    while (true) {
+      final nl = chunk.indexOf('\n', start);
+      if (nl < 0) break;
+      _commitLine(chunk.substring(start, nl));
+      start = nl + 1;
+    }
+
+    final tail = chunk.substring(start);
+    if (_metaReached) {
+      _commitLine(tail);
+      _pendingLine = '';
+    } else {
+      _pendingLine = tail;
+    }
+    return true;
+  }
+
+  void _commitLine(String rawLine) {
+    final cleaned = _cleanLine(rawLine);
+    if (cleaned.isEmpty) return;
+    if (_committed.isNotEmpty) {
+      _committed.write('\n\n');
+    }
+    _committed.write(cleaned);
+  }
+
+  static String _cleanLine(String rawLine) {
+    final line = rawLine.trim();
+    if (line.isEmpty || line.startsWith('```')) return '';
+    if (_titlePrefixRegex.hasMatch(line)) return '';
+    return line.replaceFirst(_paraIndexPrefixRegex, '');
+  }
+
+  static String _stripPartialMetaSuffix(String line) {
+    final maxCheck = line.length < _metaMarker.length - 1
+        ? line.length
+        : _metaMarker.length - 1;
+    for (var len = maxCheck; len >= 1; len--) {
+      if (line.endsWith(_metaMarker.substring(0, len))) {
+        return line.substring(0, line.length - len);
+      }
+    }
+    return line;
+  }
+
+  static bool _isPartialControlPrefix(String trimmed) {
+    if (trimmed.isEmpty) return true;
+    // Giữ lại dấu mở đầu của TITLE:, ``` hoặc [12] cho đến khi đủ ký tự xác định.
+    final upper = trimmed.toUpperCase();
+    if (upper.length <= 6 && 'TITLE:'.startsWith(upper)) return true;
+    if (trimmed == '`' || trimmed == '``') return true;
+    if (RegExp(r'^\[\d*\]?$').hasMatch(trimmed)) return true;
+    return false;
+  }
+
+  String buildPreview() {
+    if (_metaReached || _pendingLine.isEmpty) {
+      return _committed.toString();
+    }
+    final safeTail = _stripPartialMetaSuffix(_pendingLine);
+    final trimmed = safeTail.trim();
+    if (_isPartialControlPrefix(trimmed)) {
+      return _committed.toString();
+    }
+    final cleanedTail = _cleanLine(safeTail);
+    if (cleanedTail.isEmpty) {
+      return _committed.toString();
+    }
+    if (_committed.isEmpty) return cleanedTail;
+    return '${_committed.toString()}\n\n$cleanedTail';
+  }
+}
+
 /// Adapter dùng chung chuẩn OpenAI `/chat/completions` cho:
 /// - Google Gemini (mặc định #1)
 /// - DeepSeek (#2)
@@ -43,6 +143,9 @@ class OpenAiCompatibleEngine implements TranslationEngine {
   final String model;
   final Dio _dio;
   final bool allowAndroidEmulatorHost;
+
+  /// Truy cập [Dio] đang dùng (hữu ích cho kiểm thử tái sử dụng connection pool).
+  Dio get dioClient => _dio;
 
   @override
   String get engineId => '${preset.kind.name}:$model';
@@ -316,6 +419,7 @@ class OpenAiCompatibleEngine implements TranslationEngine {
 
       final rawBuf = StringBuffer();
       final fallbackNonSseBuf = StringBuffer();
+      final previewBuilder = onDelta != null ? LiveStreamPreviewBuilder() : null;
       var sawSseData = false;
       var tokensIn = 0;
       var tokensOut = 0;
@@ -358,11 +462,11 @@ class OpenAiCompatibleEngine implements TranslationEngine {
                     '';
                 if (piece.isNotEmpty) {
                   rawBuf.write(piece);
-                  if (onDelta != null) {
-                    final preview = formatLiveStreamPreview(rawBuf.toString());
+                  if (previewBuilder != null && previewBuilder.append(piece)) {
+                    final preview = previewBuilder.buildPreview();
                     if (preview.isNotEmpty && preview != lastPreview) {
                       lastPreview = preview;
-                      onDelta(preview);
+                      onDelta!(preview);
                     }
                   }
                 }

@@ -763,6 +763,53 @@ class BookRepository {
     );
   }
 
+  /// Tải toàn bộ chương đã có nội dung (`chapter_raw` hoặc `translations`) của 1 bộ truyện
+  /// trong 1 truy vấn `LEFT JOIN` duy nhất thay vì vòng lặp N+1 `getChapterContent` (PERF-08).
+  Future<List<ChapterContentRecord>> listChaptersWithContent(
+    String bookId,
+  ) async {
+    final rows = await db.rawQuery(
+      '''
+      SELECT c.id, c.book_id, c.idx, c.title, c.url, c.published_at,
+             c.raw_hash, c.content_status,
+             r.raw_text,
+             t.translated_title, t.paragraphs_json
+      FROM chapters c
+      LEFT JOIN chapter_raw r ON r.chapter_id = c.id
+      LEFT JOIN translations t ON t.chapter_id = c.id
+      WHERE c.book_id = ?
+        AND (r.chapter_id IS NOT NULL OR t.chapter_id IS NOT NULL)
+      ORDER BY c.idx ASC
+      ''',
+      [bookId],
+    );
+    final result = <ChapterContentRecord>[];
+    for (final row in rows) {
+      final chapter = ChapterRecord.fromMap(row);
+      final rawText = (row['raw_text'] as String?) ?? '';
+      final translatedTitle = row['translated_title'] as String?;
+      List<String>? translatedParagraphs;
+      final jsonStr = row['paragraphs_json'] as String?;
+      if (jsonStr != null && jsonStr.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(jsonStr);
+          if (decoded is List) {
+            translatedParagraphs = decoded.map((e) => e.toString()).toList();
+          }
+        } catch (_) {}
+      }
+      result.add(
+        ChapterContentRecord(
+          chapter: chapter,
+          rawText: rawText,
+          translatedTitle: translatedTitle,
+          translatedParagraphs: translatedParagraphs,
+        ),
+      );
+    }
+    return result;
+  }
+
   /// Lấy tóm tắt (`translations.summary`) của chương đã dịch gần nhất trước `currentChapterIdx`
   /// để giữ mạch truyện và xưng hô liên chương khi dịch AI (GĐ 12.3).
   Future<String?> getPreviousChapterSummary(
@@ -1495,36 +1542,44 @@ class BookRepository {
       'queue_sessions',
       orderBy: 'started_at DESC',
     );
-    final result = <QueueSessionOverview>[];
-    for (final s in sessions) {
-      final id = s['id']! as String;
-      final counts = await db.rawQuery(
-        'SELECT status, COUNT(*) AS cnt FROM download_queue '
-        'WHERE session_id = ? GROUP BY status',
-        [id],
-      );
-      final map = <String, int>{};
-      for (final row in counts) {
-        map[row['status']! as String] = (row['cnt'] as int?) ?? 0;
-      }
-      result.add(
-        QueueSessionOverview(
-          id: id,
-          maxChapters: (s['max_chapters'] as int?) ?? 100,
-          maxTokens: (s['max_tokens'] as int?) ?? 500000,
-          usedTokens: (s['used_tokens'] as int?) ?? 0,
-          wifiOnly: ((s['wifi_only'] as int?) ?? 1) == 1,
-          chargingOnly: ((s['charging_only'] as int?) ?? 0) == 1,
-          startedAt: (s['started_at'] as int?) ?? 0,
-          pendingCount: map['pending'] ?? 0,
-          runningCount: map['running'] ?? 0,
-          doneCount: map['done'] ?? 0,
-          failedCount: map['failed'] ?? 0,
-          pausedCount: map['paused'] ?? 0,
-        ),
-      );
+    if (sessions.isEmpty) return const [];
+
+    final counts = await db.rawQuery(
+      'SELECT session_id, status, COUNT(*) AS cnt '
+      'FROM download_queue '
+      'WHERE session_id IS NOT NULL '
+      'GROUP BY session_id, status',
+    );
+    final countsBySession = <String, Map<String, int>>{};
+    for (final row in counts) {
+      final sid = row['session_id'] as String?;
+      final status = row['status'] as String?;
+      if (sid == null || status == null) continue;
+      final bucket = countsBySession.putIfAbsent(sid, () => <String, int>{});
+      bucket[status] = (row['cnt'] as int?) ?? 0;
     }
-    return result;
+
+    return [
+      for (final s in sessions)
+        () {
+          final id = s['id']! as String;
+          final map = countsBySession[id] ?? const <String, int>{};
+          return QueueSessionOverview(
+            id: id,
+            maxChapters: (s['max_chapters'] as int?) ?? 100,
+            maxTokens: (s['max_tokens'] as int?) ?? 500000,
+            usedTokens: (s['used_tokens'] as int?) ?? 0,
+            wifiOnly: ((s['wifi_only'] as int?) ?? 1) == 1,
+            chargingOnly: ((s['charging_only'] as int?) ?? 0) == 1,
+            startedAt: (s['started_at'] as int?) ?? 0,
+            pendingCount: map['pending'] ?? 0,
+            runningCount: map['running'] ?? 0,
+            doneCount: map['done'] ?? 0,
+            failedCount: map['failed'] ?? 0,
+            pausedCount: map['paused'] ?? 0,
+          );
+        }(),
+    ];
   }
 
   Future<void> pauseQueueSession(String sessionId) async {

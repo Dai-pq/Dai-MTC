@@ -103,6 +103,10 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           status: item.status,
           intro: item.intro,
         );
+        ref.read(bookTocVersionProvider(widget.bindBookId!).notifier).state++;
+        if (resolvedBookId != widget.bindBookId) {
+          ref.read(bookTocVersionProvider(resolvedBookId).notifier).state++;
+        }
         ref.invalidate(historyBooksProvider);
         ref.invalidate(bookmarkedBooksProvider);
         if (!mounted) return;

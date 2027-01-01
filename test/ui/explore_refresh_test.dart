@@ -129,11 +129,12 @@ void main() {
       ),
     );
 
-    // Chặng B3: Tự động tải metadata khi cache rỗng (0 token AI) và hiển thị dạng lưới bìa.
+    // Chặng B3 / PERF-04: Tự động tải metadata khi cache rỗng (0 token AI) và hiển thị dạng SliverGrid.
     await _waitFor(tester, find.text('Truyện Đề Cử Hot'));
     expect(find.text('Truyện Đề Cử Hot'), findsOneWidget);
-    expect(find.byType(GridView), findsWidgets);
-    await tester.drag(find.byType(ListView).first, const Offset(0, -350));
+    expect(find.byType(SliverGrid), findsWidgets);
+    expect(find.byType(GridView), findsNothing);
+    await tester.drag(find.byType(CustomScrollView).first, const Offset(0, -350));
     await tester.pumpAndSettle();
     await _waitFor(tester, find.text('Truyện Mới Cập Nhật'));
     expect(find.text('Truyện Mới Cập Nhật'), findsOneWidget);

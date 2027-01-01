@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
@@ -49,19 +50,17 @@ class EpubExporter {
       throw StateError('Không tìm thấy truyện ($bookId) để xuất EPUB.');
     }
 
-    final chapters = await repo.listChapters(bookId);
+    final contents = await repo.listChaptersWithContent(bookId);
     final rawItems = <({ChapterRecord chapter, String title, String text})>[];
     final sourceMap = <String, String>{};
-    for (final ch in chapters) {
-      final content = await repo.getChapterContent(ch.id);
-      if (content == null) continue;
+    for (final content in contents) {
       final baseText = content.displayText.trim();
       if (baseText.isEmpty) continue;
       final title = content.displayTitle.trim().isNotEmpty
           ? content.displayTitle.trim()
-          : ch.title;
-      rawItems.add((chapter: ch, title: title, text: baseText));
-      sourceMap[ch.id] = baseText;
+          : content.chapter.title;
+      rawItems.add((chapter: content.chapter, title: title, text: baseText));
+      sourceMap[content.chapter.id] = baseText;
     }
 
     final renderedMap = applyReplaceRules
@@ -97,7 +96,11 @@ class EpubExporter {
       );
     }
 
-    final bytes = buildEpubBytes(
+    // Giải phóng các bản sao trung gian trước khi nén ZIP trên Isolate nền (PERF-14).
+    rawItems.clear();
+    sourceMap.clear();
+
+    final bytes = await buildEpubBytesInIsolate(
       bookId: book.id,
       title: book.title,
       author: book.author.isNotEmpty ? book.author : 'Khuyết danh',
@@ -110,6 +113,27 @@ class EpubExporter {
       bytes: bytes,
       chapterCount: epubChapters.length,
       suggestedFileName: '$safeName.epub',
+    );
+  }
+
+  /// Dựng và nén tệp EPUB 3.0 trong background Isolate (`Isolate.run`) để không khóa UI thread (PERF-14).
+  static Future<Uint8List> buildEpubBytesInIsolate({
+    required String bookId,
+    required String title,
+    required String author,
+    required List<EpubChapterInput> chapters,
+    String description = '',
+    String language = 'vi',
+  }) {
+    return Isolate.run(
+      () => buildEpubBytes(
+        bookId: bookId,
+        title: title,
+        author: author,
+        chapters: chapters,
+        description: description,
+        language: language,
+      ),
     );
   }
 

@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:dio/dio.dart';
+
 import '../core/ai/openai_compatible_engine.dart';
 import '../core/ai/secret_redactor.dart';
 import '../core/ai/translation_engine.dart';
@@ -28,9 +30,11 @@ class RealQueueExecutor {
     required this.sourceRepoManager,
     required this.sourceService,
     required this.aiKeyStore,
+    Dio? aiDio,
     QueueEngineFactory? engineFactory,
     ChapterTranslationCoordinator? translationCoordinator,
-  }) : _engineFactory = engineFactory,
+  })  : _aiDio = aiDio,
+        _engineFactory = engineFactory,
         translationCoordinator =
             translationCoordinator ?? ChapterTranslationCoordinator();
 
@@ -38,6 +42,7 @@ class RealQueueExecutor {
   final SourceRepoManager sourceRepoManager;
   final SourceService sourceService;
   final SecureAiKeyStore aiKeyStore;
+  final Dio? _aiDio;
   final QueueEngineFactory? _engineFactory;
   final ChapterTranslationCoordinator translationCoordinator;
 
@@ -135,7 +140,7 @@ class RealQueueExecutor {
           );
           final engine = _engineFactory != null
               ? _engineFactory(aiConfig)
-              : await TranslationEngineFactory.create(aiConfig);
+              : await TranslationEngineFactory.create(aiConfig, dio: _aiDio);
           final pipeline = TranslationPipeline(engine: engine);
           final paragraphs = latest.rawText
               .split(RegExp(r'\r?\n+'))

@@ -141,7 +141,10 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
 
       final repo = ref.read(bookRepositoryProvider);
       final styleLevel = await repo.getTranslationStyleLevel();
-      final engine = await TranslationEngineFactory.create(aiConfig);
+      final engine = await TranslationEngineFactory.create(
+        aiConfig,
+        dio: ref.read(aiDioProvider),
+      );
       final pipeline = TranslationPipeline(engine: engine);
       final introParas = book.intro
           .split(RegExp(r'\r?\n+'))
@@ -222,6 +225,7 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
           if (mounted) unawaited(_scheduleReload());
         },
       );
+      ref.read(bookTocVersionProvider(book.id).notifier).state++;
       ref.invalidate(historyBooksProvider);
       ref.invalidate(bookmarkedBooksProvider);
       await _scheduleReload();
@@ -271,6 +275,13 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
     }
   }
 
+  Future<void> _reloadBookOnly() async {
+    final updated =
+        await ref.read(bookRepositoryProvider).getBook(widget.bookId);
+    if (!mounted) return;
+    setState(() => _book = updated);
+  }
+
   Future<void> _toggleBookmark() async {
     final book = _book;
     if (book == null) return;
@@ -278,7 +289,7 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
         .read(bookRepositoryProvider)
         .toggleBookmark(book.id, !book.inBookmark);
     ref.invalidate(bookmarkedBooksProvider);
-    await _scheduleReload();
+    await _reloadBookOnly();
   }
 
   Future<void> _toggleNotify() async {
@@ -286,7 +297,7 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
     if (book == null) return;
     final next = !book.notifyEnabled;
     await ref.read(bookRepositoryProvider).toggleNotify(book.id, next);
-    await _scheduleReload();
+    await _reloadBookOnly();
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -504,9 +515,6 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
         body: const Center(child: Text('Không tìm thấy truyện.')),
       );
     }
-
-    final displayedChapters =
-        _reverseToc ? _chapters.reversed.toList() : _chapters;
 
     return DefaultTabController(
       length: 3,
@@ -754,7 +762,7 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
                     ),
                   const Divider(height: 1),
                   Expanded(
-                    child: displayedChapters.isEmpty
+                    child: _chapters.isEmpty
                         ? Center(
                             child: Column(
                               mainAxisSize: MainAxisSize.min,
@@ -776,10 +784,11 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
                             ),
                           )
                         : ListView.separated(
-                            itemCount: displayedChapters.length,
+                            itemCount: _chapters.length,
                             separatorBuilder: (_, __) => const Divider(height: 1),
                             itemBuilder: (context, i) {
-                              final ch = displayedChapters[i];
+                              final ch = _chapters[
+                                  _reverseToc ? _chapters.length - 1 - i : i];
                               final isCurrent =
                                   ch.idx == book.lastReadChapterIdx;
                               final displayTitle =
