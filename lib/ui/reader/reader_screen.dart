@@ -112,6 +112,7 @@ class StreamPreviewThrottler {
 }
 
 class _ReaderScreenState extends ConsumerState<ReaderScreen> {
+  late final ReaderSettingsNotifier _readerSettingsNotifier;
   final _scrollController = ScrollController();
   PageController? _pageController;
   List<ReaderPageSlice> _cachedPages = const [];
@@ -162,6 +163,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   @override
   void initState() {
     super.initState();
+    _readerSettingsNotifier = ref.read(readerSettingsProvider.notifier);
     _activeChapterId = widget.chapterId;
     _scrollController.addListener(_onScroll);
     unawaited(_loadChapter(_activeChapterId));
@@ -169,6 +171,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
 
   @override
   void dispose() {
+    _readerSettingsNotifier.flushPendingPersistence();
     _stopAutoScroll(updateState: false);
     _streamThrottler.dispose();
     _persistCurrentScroll(force: true, markInHistory: false);
@@ -787,49 +790,55 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     final canRetranslatePara = !_translating &&
         _content?.hasTranslation == true &&
         (_content?.translatedParagraphs?.isNotEmpty ?? false);
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      builder: (sheetCtx) => _ReaderOverlaySheet(
-        initialTab: initialTab,
-        chapterTitle: _content?.displayTitle ?? '',
-        canPrev: _currentIndex > 0,
-        canNext: _currentIndex >= 0 && _currentIndex < _chapters.length - 1,
-        canRetranslateParagraph: canRetranslatePara,
-        autoScrolling: _autoScrolling,
-        autoScrollSpeed: _autoScrollSpeed,
-        onToggleAutoScroll: () {
-          Navigator.pop(sheetCtx);
-          if (_autoScrolling) {
-            _stopAutoScroll();
-          } else {
-            _startAutoScroll();
-          }
-        },
-        onChangeAutoScrollSpeed: (speed) {
-          setState(() => _autoScrollSpeed = speed);
-        },
-        onPrev: () {
-          Navigator.pop(sheetCtx);
-          _goRelativeChapter(-1);
-        },
-        onNext: () {
-          Navigator.pop(sheetCtx);
-          _goRelativeChapter(1);
-        },
-        onPickParagraphToRetranslate: () {
-          Navigator.pop(sheetCtx);
-          _openParagraphPickerSheet();
-        },
-        onQuickAddReplaceRule: () {
-          Navigator.pop(sheetCtx);
-          _showQuickAddReplaceRuleDialog();
-        },
-        onQuickAddGlossary: () {
-          Navigator.pop(sheetCtx);
-          _showQuickAddGlossaryDialog();
-        },
-      ),
+    unawaited(
+      showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        builder: (sheetCtx) => _ReaderOverlaySheet(
+          initialTab: initialTab,
+          chapterTitle: _content?.displayTitle ?? '',
+          canPrev: _currentIndex > 0,
+          canNext: _currentIndex >= 0 && _currentIndex < _chapters.length - 1,
+          canRetranslateParagraph: canRetranslatePara,
+          autoScrolling: _autoScrolling,
+          autoScrollSpeed: _autoScrollSpeed,
+          onToggleAutoScroll: () {
+            Navigator.pop(sheetCtx);
+            if (_autoScrolling) {
+              _stopAutoScroll();
+            } else {
+              _startAutoScroll();
+            }
+          },
+          onChangeAutoScrollSpeed: (speed) {
+            setState(() => _autoScrollSpeed = speed);
+          },
+          onPrev: () {
+            Navigator.pop(sheetCtx);
+            _goRelativeChapter(-1);
+          },
+          onNext: () {
+            Navigator.pop(sheetCtx);
+            _goRelativeChapter(1);
+          },
+          onPickParagraphToRetranslate: () {
+            Navigator.pop(sheetCtx);
+            _openParagraphPickerSheet();
+          },
+          onQuickAddReplaceRule: () {
+            Navigator.pop(sheetCtx);
+            _showQuickAddReplaceRuleDialog();
+          },
+          onQuickAddGlossary: () {
+            Navigator.pop(sheetCtx);
+            _showQuickAddGlossaryDialog();
+          },
+        ),
+      ).whenComplete(() {
+        if (mounted) {
+          ref.read(readerSettingsProvider.notifier).flushPendingPersistence();
+        }
+      }),
     );
   }
 
@@ -1797,7 +1806,10 @@ class _ReaderOverlaySheet extends ConsumerWidget {
                                 divisions: 20,
                                 value: settings.fontSize,
                                 label: settings.fontSize.round().toString(),
-                                onChanged: notifier.setFontSize,
+                                onChanged: (v) =>
+                                    notifier.setFontSize(v, persist: false),
+                                onChangeEnd: (v) =>
+                                    notifier.setFontSize(v, persist: true),
                               ),
                             ),
                             Text('${settings.fontSize.round()}'),
@@ -1813,7 +1825,10 @@ class _ReaderOverlaySheet extends ConsumerWidget {
                                 divisions: 10,
                                 value: settings.lineHeight.clamp(1.2, 2.2),
                                 label: settings.lineHeight.toStringAsFixed(1),
-                                onChanged: notifier.setLineHeight,
+                                onChanged: (v) =>
+                                    notifier.setLineHeight(v, persist: false),
+                                onChangeEnd: (v) =>
+                                    notifier.setLineHeight(v, persist: true),
                               ),
                             ),
                             Text(settings.lineHeight.toStringAsFixed(1)),

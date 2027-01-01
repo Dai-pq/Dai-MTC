@@ -25,6 +25,7 @@ class ReaderPaginator {
     TextScaler textScaler = TextScaler.noScaling,
     double titleGap = 16.0,
     double paragraphSpacing = 12.0,
+    void Function()? onTextPainterLayout,
   }) {
     final safeWidth = maxWidth > 40 ? maxWidth : 300.0;
     final safeHeight = maxHeight > 80 ? maxHeight : 500.0;
@@ -40,8 +41,14 @@ class ReaderPaginator {
       ];
     }
 
-    final titleHeight =
-        _measureHeight(title, titleStyle, safeWidth, textScaler) + titleGap;
+    final titleHeight = _measureHeight(
+          title,
+          titleStyle,
+          safeWidth,
+          textScaler,
+          onTextPainterLayout,
+        ) +
+        titleGap;
     final rawParagraphs = cleanText
         .split(RegExp(r'\r?\n+'))
         .map((p) => p.trim())
@@ -70,53 +77,55 @@ class ReaderPaginator {
       var remaining = para;
       while (remaining.isNotEmpty) {
         final extraGap = currentParas.isEmpty ? 0.0 : paragraphSpacing;
-        final available = safeHeight - usedHeight - extraGap;
-        final fullHeight =
-            _measureHeight(remaining, bodyStyle, safeWidth, textScaler);
-
-        if (fullHeight <= available) {
-          currentParas.add(remaining);
-          usedHeight += extraGap + fullHeight;
-          remaining = '';
-          break;
-        }
-
-        // Nếu trang hiện tại đã có ít nhất 1 đoạn và khoảng trống quá nhỏ, sang trang mới trước.
-        final singleLineHeight =
-            (bodyStyle.fontSize ?? 18.0) * (bodyStyle.height ?? 1.6);
-        if (currentParas.isNotEmpty && available < singleLineHeight * 2) {
-          flushPage();
-          continue;
-        }
-
-        // Cắt đoạn dài đúng tại ranh giới từ vừa khít chiều cao `available`.
-        final splitIdx = _findSplitOffset(
-          text: remaining,
-          style: bodyStyle,
-          maxWidth: safeWidth,
-          maxHeight: available > singleLineHeight ? available : singleLineHeight,
+        var available = safeHeight - usedHeight - extraGap;
+        final painter = TextPainter(
+          text: TextSpan(text: remaining, style: bodyStyle),
+          textDirection: TextDirection.ltr,
           textScaler: textScaler,
         );
+        try {
+          painter.layout(maxWidth: safeWidth);
+          onTextPainterLayout?.call();
 
-        if (splitIdx <= 0) {
-          if (currentParas.isNotEmpty) {
-            flushPage();
-            continue;
+          if (painter.height <= available) {
+            currentParas.add(remaining);
+            usedHeight += extraGap + painter.height;
+            remaining = '';
+            break;
           }
-          // Trường hợp cực hẹp: vẫn đảm bảo tiến lên ít nhất 1 đoạn tránh vòng lặp vô hạn.
-          currentParas.add(remaining);
-          remaining = '';
-          flushPage();
-          break;
-        }
 
-        final head = remaining.substring(0, splitIdx).trimRight();
-        final tail = remaining.substring(splitIdx).trimLeft();
-        if (head.isNotEmpty) {
-          currentParas.add(head);
+          final singleLineHeight = textScaler.scale(bodyStyle.fontSize ?? 18.0) *
+              (bodyStyle.height ?? 1.6);
+          // Giữ painter đã layout khi chuyển sang trang mới, kể cả khi
+          // tiêu đề chiếm hết chỗ của dòng nội dung đầu tiên.
+          if ((currentParas.isNotEmpty && available < singleLineHeight * 2) ||
+              (isFirst && available < singleLineHeight)) {
+            flushPage();
+            available = safeHeight;
+            if (painter.height <= available) {
+              currentParas.add(remaining);
+              usedHeight = painter.height;
+              remaining = '';
+              break;
+            }
+          }
+
+          final splitIdx = _findSplitOffsetFromPainter(
+            painter: painter,
+            text: remaining,
+            maxWidth: safeWidth,
+            maxHeight: available,
+          );
+          final head = remaining.substring(0, splitIdx).trimRight();
+          final tail = remaining.substring(splitIdx).trimLeft();
+          if (head.isNotEmpty) {
+            currentParas.add(head);
+          }
+          flushPage();
+          remaining = tail;
+        } finally {
+          painter.dispose();
         }
-        flushPage();
-        remaining = tail;
       }
     }
 
@@ -138,69 +147,83 @@ class ReaderPaginator {
     TextStyle style,
     double maxWidth,
     TextScaler textScaler,
+    void Function()? onTextPainterLayout,
   ) {
     final painter = TextPainter(
       text: TextSpan(text: text, style: style),
       textDirection: TextDirection.ltr,
       textScaler: textScaler,
-    )..layout(maxWidth: maxWidth);
-    final h = painter.height;
-    painter.dispose();
-    return h;
+    );
+    try {
+      painter.layout(maxWidth: maxWidth);
+      onTextPainterLayout?.call();
+      return painter.height;
+    } finally {
+      painter.dispose();
+    }
   }
 
-  static int _findSplitOffset({
+  static int _findSplitOffsetFromPainter({
+    required TextPainter painter,
     required String text,
-    required TextStyle style,
     required double maxWidth,
     required double maxHeight,
-    required TextScaler textScaler,
   }) {
-    final painter = TextPainter(
-      text: TextSpan(text: text, style: style),
-      textDirection: TextDirection.ltr,
-      textScaler: textScaler,
-    )..layout(maxWidth: maxWidth);
-
     final lines = painter.computeLineMetrics();
     if (lines.isEmpty) {
-      painter.dispose();
       return text.length;
     }
 
     var accHeight = 0.0;
-    var lastFittingBottom = 0.0;
     var fittingLineCount = 0;
     for (final line in lines) {
       if (accHeight + line.height > maxHeight && fittingLineCount > 0) {
         break;
       }
       accHeight += line.height;
-      lastFittingBottom = accHeight;
       fittingLineCount++;
     }
 
     if (fittingLineCount >= lines.length) {
-      painter.dispose();
       return text.length;
     }
 
     final pos = painter.getPositionForOffset(
-      Offset(maxWidth, (lastFittingBottom - 1).clamp(0.0, double.infinity)),
+      Offset(maxWidth, lines[fittingLineCount - 1].baseline),
     );
-    painter.dispose();
 
     var idx = pos.offset.clamp(0, text.length);
-    if (idx <= 0 || idx >= text.length) return idx;
+    if (idx >= text.length) return idx;
 
     // Lùi về khoảng trắng gần nhất để không cắt đứt giữa một từ tiếng Việt.
-    if (!RegExp(r'\s').hasMatch(text[idx - 1]) &&
+    if (idx > 0 &&
+        !RegExp(r'\s').hasMatch(text[idx - 1]) &&
         !RegExp(r'\s').hasMatch(text[idx])) {
       final lastSpace = text.lastIndexOf(RegExp(r'\s'), idx - 1);
       if (lastSpace > idx ~/ 2) {
         idx = lastSpace + 1;
       }
     }
+
+    // TextPosition dùng UTF-16: không cắt giữa high/low surrogate.
+    if (idx > 0 &&
+        _isHighSurrogate(text.codeUnitAt(idx - 1)) &&
+        _isLowSurrogate(text.codeUnitAt(idx))) {
+      idx--;
+    }
+    // Luôn tiêu thụ ít nhất một code point, kể cả khi một ký tự đã lớn
+    // hơn khung trang. Không đẩy nguyên từ dài sang một trang tràn chiều cao.
+    if (idx == 0) {
+      return text.length > 1 &&
+              _isHighSurrogate(text.codeUnitAt(0)) &&
+              _isLowSurrogate(text.codeUnitAt(1))
+          ? 2
+          : 1;
+    }
     return idx;
   }
+
+  static bool _isHighSurrogate(int unit) => unit >= 0xD800 && unit <= 0xDBFF;
+
+  static bool _isLowSurrogate(int unit) => unit >= 0xDC00 && unit <= 0xDFFF;
 }
