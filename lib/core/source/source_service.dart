@@ -1,6 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:isolate';
 
 import 'package:charset/charset.dart';
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart' show CancelToken;
 import 'package:html/dom.dart';
 import 'package:html/parser.dart' as html_parser;
@@ -73,14 +76,22 @@ class MultiSourceSearchResult {
 /// Search, Explore/Ranking, BookDetail + TOC pagination, Chapter multi-page fetching.
 /// Không hardcode tên miền nguồn; tôn trọng rate-limit và không tự vượt Cloudflare.
 class SourceService {
+  static const int kLargeHtmlIsolateThreshold = 128 * 1024;
+
   SourceService({
     SourceHttpClient? httpClient,
     SecureSourceCookieStore? cookieStore,
+    int largeHtmlIsolateThreshold = kLargeHtmlIsolateThreshold,
+    void Function()? onIsolateParseRun,
   })  : _httpClient = httpClient ?? SourceHttpClient(),
-        _cookieStore = cookieStore;
+        _cookieStore = cookieStore,
+        _largeHtmlIsolateThreshold = largeHtmlIsolateThreshold,
+        _onIsolateParseRun = onIsolateParseRun;
 
   final SourceHttpClient _httpClient;
   final SecureSourceCookieStore? _cookieStore;
+  final int _largeHtmlIsolateThreshold;
+  final void Function()? _onIsolateParseRun;
 
   Future<SourceEndpointConfig> _endpointOf(SourcePluginRecord source) async {
     final mergedHeaders = <String, String>{...source.headers};
@@ -178,7 +189,7 @@ class SourceService {
     final targetPath = searchRule.urlTemplate.replaceAll('{query}', encodedQuery);
 
     final res = await _fetchOrThrow(source, targetPath, cancelToken: cancelToken);
-    return parseBookList(
+    return parseBookListAsync(
       res.html,
       searchRule.listRule,
       sourceId: source.id,
@@ -240,7 +251,7 @@ class SourceService {
     if (sectionRule == null) return const [];
 
     final res = await _fetchOrThrow(source, sectionRule.url);
-    return parseBookList(
+    return parseBookListAsync(
       res.html,
       sectionRule,
       sourceId: source.id,
@@ -286,31 +297,25 @@ class SourceService {
       bookUrl,
       cancelToken: cancelToken,
     );
-    final detailDoc = html_parser.parse(detailRes.html);
-
-    final title = _queryText(detailDoc, rule.detail.titleSelector);
-    final author = _queryText(detailDoc, rule.detail.authorSelector);
-    final rawStatus = _queryText(detailDoc, rule.detail.statusSelector);
-    final intro = extractIntroFromDocument(detailDoc, rule.detail.introSelector);
-    final genre = _queryText(detailDoc, rule.detail.genreSelector);
-    final coverUrl = _extractCoverUrl(
-      rule.detail.coverSelector.isNotEmpty
-          ? detailDoc.querySelector(rule.detail.coverSelector)
-          : null,
-      rule.detail.coverAttr,
-      detailRes.url,
+    final detailPage = await _parsePage<Map<String, Object?>>(
+      'detail',
+      detailRes.html,
+      detailRes.url.toString(),
+      rule.detail.toJson(),
+      tocRuleJson: rule.toc.toJson(),
     );
-    final normalizedStatus = _normalizeStatus(
-      rawStatus,
-      rule.detail.completedKeywords,
-    );
+    final title = detailPage['title'] as String;
+    final author = detailPage['author'] as String;
+    final intro = detailPage['intro'] as String;
+    final genre = detailPage['genre'] as String;
+    final coverUrl = detailPage['coverUrl'] as String?;
+    final normalizedStatus = detailPage['status'] as String;
 
     // Nếu trang chi tiết có đường dẫn sang trang mục lục riêng.
-    var currentDoc = detailDoc;
+    var currentPage = detailPage;
     var currentUri = detailRes.url;
     if (rule.detail.tocUrlSelector.isNotEmpty) {
-      final tocLinkEl = detailDoc.querySelector(rule.detail.tocUrlSelector);
-      final tocHref = tocLinkEl?.attributes['href']?.trim();
+      final tocHref = detailPage['tocHref'] as String?;
       if (tocHref != null && tocHref.isNotEmpty) {
         final tocUri = detailRes.url.resolve(tocHref);
         if (tocUri.toString() != detailRes.url.toString()) {
@@ -319,7 +324,12 @@ class SourceService {
             tocUri.toString(),
             cancelToken: cancelToken,
           );
-          currentDoc = html_parser.parse(tocRes.html);
+          currentPage = await _parsePage<Map<String, Object?>>(
+            'toc',
+            tocRes.html,
+            tocRes.url.toString(),
+            rule.toc.toJson(),
+          );
           currentUri = tocRes.url;
         }
       }
@@ -335,15 +345,13 @@ class SourceService {
         throw const SourceFetchCancelledException();
       }
       final pageChapters = <ParsedTocItem>[];
-      for (final el in currentDoc.querySelectorAll(rule.toc.itemSelector)) {
-        final href = el.attributes['href']?.trim();
-        final chTitle = el.text.trim();
-        if (href == null || href.isEmpty || chTitle.isEmpty) continue;
-        final resolved = currentUri.resolve(href).toString();
+      for (final row in (currentPage['tocItems'] as List)
+          .cast<Map<String, String>>()) {
+        final resolved = row['url']!;
         if (seenChapterUrls.add(resolved)) {
           final item = ParsedTocItem(
             idx: chapters.length + 1,
-            title: chTitle,
+            title: row['title']!,
             url: resolved,
           );
           chapters.add(item);
@@ -373,8 +381,7 @@ class SourceService {
         throw const SourceFetchCancelledException();
       }
       if (rule.toc.nextPageSelector.isEmpty) break;
-      final nextEl = currentDoc.querySelector(rule.toc.nextPageSelector);
-      final nextHref = nextEl?.attributes['href']?.trim();
+      final nextHref = currentPage['nextPageHref'] as String?;
       if (nextHref == null || nextHref.isEmpty || nextHref.startsWith('#') ||
           nextHref.toLowerCase().startsWith('javascript:')) {
         break;
@@ -387,7 +394,12 @@ class SourceService {
         nextUri.toString(),
         cancelToken: cancelToken,
       );
-      currentDoc = html_parser.parse(nextRes.html);
+      currentPage = await _parsePage<Map<String, Object?>>(
+        'toc',
+        nextRes.html,
+        nextRes.url.toString(),
+        rule.toc.toJson(),
+      );
       currentUri = nextRes.url;
     }
 
@@ -573,7 +585,6 @@ class SourceService {
     int? maxPages,
   }) async {
     final rule = _parseAndValidateRule(source);
-    final htmlRule = rule.toHtmlRuleConfig(charset: source.charset);
     final limit = maxPages ?? rule.chapter.maxPages;
 
     final visited = <String>{};
@@ -584,24 +595,22 @@ class SourceService {
       final res = await _fetchOrThrow(source, nextUrl);
       visited.add(res.url.toString());
 
-      final parsed = HtmlRuleParser.parseChapterPage(
+      final page = await _parsePage<Map<String, Object?>>(
+        'chapter',
         res.html,
-        htmlRule,
-        baseUri: res.url,
+        res.url.toString(),
+        rule.chapter.toJson(),
+        charset: source.charset,
+      );
+      final parsed = ParsedChapterContent(
+        paragraphs: (page['paragraphs'] as List).cast<String>(),
+        rawText: page['rawText'] as String,
+        rawHash: page['rawHash'] as String,
+        nextPageUrl: page['nextPageUrl'] as String?,
       );
       pages.add(parsed);
 
-      String? candidateNext = parsed.nextPageUrl;
-      if (candidateNext != null &&
-          rule.chapter.nextPageSelector.isNotEmpty &&
-          rule.chapter.nextPageTextContains.isNotEmpty) {
-        final doc = html_parser.parse(res.html);
-        final nextEl = doc.querySelector(rule.chapter.nextPageSelector);
-        final nextText = nextEl?.text.trim() ?? '';
-        if (!nextText.contains(rule.chapter.nextPageTextContains)) {
-          candidateNext = null;
-        }
-      }
+      final candidateNext = parsed.nextPageUrl;
 
       if (candidateNext == null ||
           candidateNext.isEmpty ||
@@ -635,16 +644,273 @@ class SourceService {
     return content;
   }
 
+  Future<T> _parsePage<T>(
+    String pageType,
+    String html,
+    String baseUriStr,
+    Map<String, Object?> ruleJson, {
+    Map<String, Object?> tocRuleJson = const {},
+    String sourceId = '',
+    String charset = 'auto',
+  }) async {
+    if (html.length > _largeHtmlIsolateThreshold) {
+      _onIsolateParseRun?.call();
+      return _runInIsolate<T>(
+        pageType,
+        html,
+        baseUriStr,
+        ruleJson,
+        tocRuleJson: tocRuleJson,
+        sourceId: sourceId,
+        charset: charset,
+      );
+    }
+    return _parsePageWorker<T>(
+      pageType,
+      html,
+      baseUriStr,
+      ruleJson,
+      tocRuleJson: tocRuleJson,
+      sourceId: sourceId,
+      charset: charset,
+    );
+  }
+
+  // This static boundary only receives serializable data. Its closure cannot
+  // capture SourceService, the HTTP client, the observer, a rule or a DOM node.
+  static Future<T> _runInIsolate<T>(
+    String pageType,
+    String html,
+    String baseUriStr,
+    Map<String, Object?> ruleJson, {
+    Map<String, Object?> tocRuleJson = const {},
+    String sourceId = '',
+    String charset = 'auto',
+  }) =>
+      Isolate.run<T>(() => _parsePageWorker<T>(
+            pageType,
+            html,
+            baseUriStr,
+            ruleJson,
+            tocRuleJson: tocRuleJson,
+            sourceId: sourceId,
+            charset: charset,
+          ));
+
+  static T _parsePageWorker<T>(
+    String pageType,
+    String html,
+    String baseUriStr,
+    Map<String, Object?> ruleJson, {
+    Map<String, Object?> tocRuleJson = const {},
+    String sourceId = '',
+    String charset = 'auto',
+  }) {
+    switch (pageType) {
+      case 'detail':
+        return _parseDetailPageWorker(
+          html,
+          baseUriStr,
+          ruleJson,
+          tocRuleJson,
+        ) as T;
+      case 'toc':
+        return _parseTocPageWorker(html, baseUriStr, ruleJson) as T;
+      case 'chapter':
+        return _parseChapterPageWorker(
+          html,
+          baseUriStr,
+          ruleJson,
+          charset,
+        ) as T;
+      case 'bookList':
+        return _parseBookListWorker(
+          html,
+          sourceId,
+          baseUriStr,
+          ruleJson,
+        ) as T;
+      default:
+        throw ArgumentError.value(pageType, 'pageType');
+    }
+  }
+
+  static Map<String, Object?> _parseDetailPageWorker(
+    String html,
+    String baseUriStr,
+    Map<String, Object?> detailRuleJson,
+    Map<String, Object?> tocRuleJson,
+  ) {
+    final detail = DetailRule.fromJson(Map<String, dynamic>.from(detailRuleJson));
+    final toc = TocRule.fromJson(Map<String, dynamic>.from(tocRuleJson));
+    final baseUri = Uri.parse(baseUriStr);
+    final doc = html_parser.parse(html);
+    return {
+      'title': _queryText(doc, detail.titleSelector),
+      'author': _queryText(doc, detail.authorSelector),
+      'status': _normalizeStatus(
+        _queryText(doc, detail.statusSelector),
+        detail.completedKeywords,
+      ),
+      'intro': extractIntroFromDocument(doc, detail.introSelector),
+      'genre': _queryText(doc, detail.genreSelector),
+      'coverUrl': _extractCoverUrl(
+        detail.coverSelector.isNotEmpty
+            ? doc.querySelector(detail.coverSelector)
+            : null,
+        detail.coverAttr,
+        baseUri,
+      ),
+      'tocHref': detail.tocUrlSelector.isNotEmpty
+          ? doc.querySelector(detail.tocUrlSelector)?.attributes['href']?.trim()
+          : null,
+      ..._parseTocDocument(doc, baseUri, toc),
+    };
+  }
+
+  static Map<String, Object?> _parseTocPageWorker(
+    String html,
+    String baseUriStr,
+    Map<String, Object?> tocRuleJson,
+  ) {
+    final toc = TocRule.fromJson(Map<String, dynamic>.from(tocRuleJson));
+    return _parseTocDocument(html_parser.parse(html), Uri.parse(baseUriStr), toc);
+  }
+
+  static Map<String, Object?> _parseTocDocument(
+    Document doc,
+    Uri baseUri,
+    TocRule toc,
+  ) =>
+      {
+        'tocItems': [
+          for (final el in doc.querySelectorAll(toc.itemSelector))
+            if ((el.attributes['href']?.trim().isNotEmpty ?? false) &&
+                el.text.trim().isNotEmpty)
+              <String, String>{
+                'title': el.text.trim(),
+                'url': baseUri.resolve(el.attributes['href']!.trim()).toString(),
+              },
+        ],
+        'nextPageHref': toc.nextPageSelector.isNotEmpty
+            ? doc.querySelector(toc.nextPageSelector)?.attributes['href']?.trim()
+            : null,
+      };
+
+  static Map<String, Object?> _parseChapterPageWorker(
+    String html,
+    String baseUriStr,
+    Map<String, Object?> chapterRuleJson,
+    String charset,
+  ) {
+    // SourceHttpClient already decoded HTML using the configured charset.
+    final chapter = ChapterRule.fromJson(
+      Map<String, dynamic>.from(chapterRuleJson),
+    );
+    final doc = html_parser.parse(html);
+    final container = doc.querySelector(chapter.contentSelector);
+    if (container == null) {
+      return {
+        'paragraphs': <String>[],
+        'rawText': '',
+        'rawHash': '',
+        'nextPageUrl': null,
+      };
+    }
+    for (final selector in chapter.removeSelectors) {
+      for (final node in container.querySelectorAll(selector)) {
+        node.remove();
+      }
+    }
+    // Keep HtmlRuleParser's paragraph/ad filtering and hashing semantics.
+    final rawHtml = container.innerHtml
+        .replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), '\n')
+        .replaceAll(RegExp(r'</p>', caseSensitive: false), '\n');
+    final stripped = html_parser.parseFragment(rawHtml).text ?? '';
+    final paragraphs = <String>[];
+    for (final line in stripped.split(RegExp(r'\r?\n'))) {
+      final cleaned = line.replaceAll('\u00A0', ' ').trim();
+      if (cleaned.isEmpty ||
+          chapter.adLinePatterns.any((pattern) => cleaned.contains(pattern))) {
+        continue;
+      }
+      paragraphs.add(cleaned);
+    }
+
+    String? nextPageUrl;
+    if (chapter.nextPageSelector.isNotEmpty) {
+      final nextEl = doc.querySelector(chapter.nextPageSelector);
+      final href = nextEl?.attributes['href']?.trim();
+      final nextText = nextEl?.text.trim() ?? '';
+      if (href != null &&
+          href.isNotEmpty &&
+          (chapter.nextPageTextContains.isEmpty ||
+              nextText.contains(chapter.nextPageTextContains))) {
+        nextPageUrl = Uri.parse(baseUriStr).resolve(href).toString();
+      }
+    }
+    final rawText = paragraphs.join('\n');
+    return {
+      'paragraphs': paragraphs,
+      'rawText': rawText,
+      'rawHash': sha256.convert(utf8.encode(rawText)).toString(),
+      'nextPageUrl': nextPageUrl,
+    };
+  }
+
+  /// Metadata parsing with an isolate only when HTML exceeds the threshold.
+  Future<List<ExploreBookItem>> parseBookListAsync(
+    String html,
+    BookListSectionRule listRule, {
+    required String sourceId,
+    required Uri baseUri,
+  }) async {
+    final rows = await _parsePage<List<Map<String, Object?>>>(
+      'bookList',
+      html,
+      baseUri.toString(),
+      listRule.toJson(),
+      sourceId: sourceId,
+    );
+    return _bookItemsFromJson(rows);
+  }
+
   /// Phân tích HTML thành danh sách [ExploreBookItem] theo [BookListSectionRule].
   static List<ExploreBookItem> parseBookList(
     String html,
     BookListSectionRule listRule, {
     required String sourceId,
     required Uri baseUri,
-  }) {
+  }) =>
+      _bookItemsFromJson(_parseBookListWorker(
+        html,
+        sourceId,
+        baseUri.toString(),
+        listRule.toJson(),
+      ));
+
+  static List<ExploreBookItem> _bookItemsFromJson(
+    List<Map<String, Object?>> rows,
+  ) =>
+      rows
+          .map((row) => ExploreBookItem.fromJson(
+                Map<String, dynamic>.from(row),
+              ))
+          .toList();
+
+  static List<Map<String, Object?>> _parseBookListWorker(
+    String html,
+    String sourceId,
+    String baseUriStr,
+    Map<String, Object?> listRuleJson,
+  ) {
+    final listRule = BookListSectionRule.fromJson(
+      Map<String, dynamic>.from(listRuleJson),
+    );
+    final baseUri = Uri.parse(baseUriStr);
     final doc = html_parser.parse(html);
     final seenUrls = <String>{};
-    final items = <ExploreBookItem>[];
+    final items = <Map<String, Object?>>[];
 
     for (final itemEl in doc.querySelectorAll(listRule.itemSelector)) {
       final titleEl = _selectWithin(itemEl, listRule.titleSelector);
@@ -702,7 +968,7 @@ class SourceService {
           status: status,
           rating: rating,
           intro: intro,
-        ),
+        ).toJson(),
       );
     }
     return items;

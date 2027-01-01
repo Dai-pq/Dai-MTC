@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import 'core/diagnostics/app_error_buffer.dart';
 import 'core/storage/app_database.dart';
 import 'core/storage/providers.dart';
 import 'ui/router/app_router.dart';
@@ -12,6 +13,7 @@ import 'workers/notification_service.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  installGlobalErrorHandlers();
   final database = await AppDatabase.openDefault();
   // Khởi tạo thông báo cục bộ & lịch kiểm tra chương mới không chặn UI.
   unawaited(
