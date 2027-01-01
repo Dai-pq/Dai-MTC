@@ -56,6 +56,17 @@ class SourceFetchException implements Exception {
   String toString() => 'SourceFetchException: $message';
 }
 
+class SourceFetchCancelledException implements Exception {
+  const SourceFetchCancelledException([
+    this.message = 'Yêu cầu tải đã bị hủy.',
+  ]);
+
+  final String message;
+
+  @override
+  String toString() => 'SourceFetchCancelledException: $message';
+}
+
 typedef MonotonicElapsedFn = Duration Function();
 typedef DelayFn = Future<void> Function(Duration duration);
 
@@ -89,8 +100,12 @@ class SourceHttpClient {
   /// khi gặp lỗi kết nối/timeout hoặc HTTP 500/502/503/504 không phải Cloudflare.
   Future<SourceFetchResult> fetch(
     SourceEndpointConfig config,
-    String pathOrUrl,
-  ) async {
+    String pathOrUrl, {
+    CancelToken? cancelToken,
+  }) async {
+    if (cancelToken?.isCancelled == true) {
+      throw const SourceFetchCancelledException();
+    }
     final bases = <String>[
       config.baseUrl,
       ...config.mirrorUrls.where((m) => m.trim().isNotEmpty),
@@ -106,7 +121,13 @@ class SourceHttpClient {
         candidateBase: baseUris[i],
       );
 
+      if (cancelToken?.isCancelled == true) {
+        throw const SourceFetchCancelledException();
+      }
       await _respectRateLimit(targetUri.host);
+      if (cancelToken?.isCancelled == true) {
+        throw const SourceFetchCancelledException();
+      }
 
       try {
         final mergedHeaders = <String, dynamic>{
@@ -115,10 +136,17 @@ class SourceHttpClient {
         };
         final timeout = Duration(milliseconds: config.timeoutMs);
 
-        final cancelToken = CancelToken();
+        final requestCancelToken = CancelToken();
+        if (cancelToken != null) {
+          unawaited(cancelToken.whenCancel.then((err) {
+            if (!requestCancelToken.isCancelled) {
+              requestCancelToken.cancel(err.error ?? 'Cancelled');
+            }
+          }));
+        }
         final response = await _dio.getUri<ResponseBody>(
           targetUri,
-          cancelToken: cancelToken,
+          cancelToken: requestCancelToken,
           options: Options(
             responseType: ResponseType.stream,
             headers: mergedHeaders,
@@ -128,13 +156,17 @@ class SourceHttpClient {
           ),
         );
 
+        if (cancelToken?.isCancelled == true) {
+          requestCancelToken.cancel('Cancelled');
+          throw const SourceFetchCancelledException();
+        }
         final statusCode = response.statusCode ?? 0;
         final body = response.data;
         final contentLength = int.tryParse(
           response.headers.value(Headers.contentLengthHeader) ?? '',
         );
         if (contentLength != null && contentLength > maxResponseBytes) {
-          cancelToken.cancel('Response exceeded $maxResponseBytes bytes');
+          requestCancelToken.cancel('Response exceeded $maxResponseBytes bytes');
           throw const SourceFetchException(
             'Phản hồi từ nguồn vượt quá giới hạn 10 MB.',
           );
@@ -142,14 +174,23 @@ class SourceHttpClient {
         final bytes = BytesBuilder(copy: false);
         if (body != null) {
           await for (final chunk in body.stream) {
+            if (cancelToken?.isCancelled == true) {
+              requestCancelToken.cancel('Cancelled');
+              throw const SourceFetchCancelledException();
+            }
             if (bytes.length + chunk.length > maxResponseBytes) {
-              cancelToken.cancel('Response exceeded $maxResponseBytes bytes');
+              requestCancelToken.cancel(
+                'Response exceeded $maxResponseBytes bytes',
+              );
               throw const SourceFetchException(
                 'Phản hồi từ nguồn vượt quá giới hạn 10 MB.',
               );
             }
             bytes.add(chunk);
           }
+        }
+        if (cancelToken?.isCancelled == true) {
+          throw const SourceFetchCancelledException();
         }
         final rawBytes = bytes.takeBytes();
         final flatHeaders = <String, String>{};
@@ -202,6 +243,10 @@ class SourceHttpClient {
           usedMirrorIndex: i,
         );
       } on DioException catch (e) {
+        if (e.type == DioExceptionType.cancel &&
+            cancelToken?.isCancelled == true) {
+          throw const SourceFetchCancelledException();
+        }
         lastError = e;
         if (i == bases.length - 1) {
           throw SourceFetchException(

@@ -1,7 +1,9 @@
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/parser/source_http_client.dart';
 import '../../core/parser/source_repo_manager.dart';
 import '../../core/source/source_service.dart';
 import '../../core/storage/book_repository.dart';
@@ -27,6 +29,7 @@ class SearchScreen extends ConsumerStatefulWidget {
 
 class _SearchScreenState extends ConsumerState<SearchScreen> {
   late final TextEditingController _queryController;
+  CancelToken? _searchCancelToken;
   String? _selectedSourceId;
   BookFilterCriteria _filter = const BookFilterCriteria();
   bool _searching = false;
@@ -51,38 +54,47 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
 
   @override
   void dispose() {
+    _searchCancelToken?.cancel('SearchScreen disposed');
+    _searchCancelToken = null;
     _queryController.dispose();
     super.dispose();
   }
 
   Future<void> _runSearch() async {
     final query = _queryController.text.trim();
-    if (query.isEmpty || _searching) return;
+    if (query.isEmpty || !mounted) return;
 
-    final sources = await ref.read(sourceRepoManagerProvider).listSources(
-          enabledOnly: true,
-        );
-    final targets = _selectedSourceId == null
-        ? sources
-        : sources.where((s) => s.id == _selectedSourceId).toList();
-
-    if (!mounted) return;
-    setState(() {
-      _searching = true;
-      _hasSearched = true;
-      _sourceNames = {for (final s in sources) s.id: s.name};
-      _sourceLangs = {for (final s in sources) s.id: s.lang};
-    });
+    _searchCancelToken?.cancel('Search replaced');
+    final token = CancelToken();
+    _searchCancelToken = token;
 
     try {
+      final sources = await ref.read(sourceRepoManagerProvider).listSources(
+            enabledOnly: true,
+          );
+      if (token.isCancelled || !mounted) return;
+      final targets = _selectedSourceId == null
+          ? sources
+          : sources.where((s) => s.id == _selectedSourceId).toList();
+
+      setState(() {
+        _searching = true;
+        _hasSearched = true;
+        _sourceNames = {for (final s in sources) s.id: s.name};
+        _sourceLangs = {for (final s in sources) s.id: s.lang};
+      });
+
       final res = await ref.read(sourceServiceProvider).searchAcrossSources(
             targets,
             query,
+            cancelToken: token,
           );
-      if (!mounted) return;
+      if (token.isCancelled || !mounted) return;
       setState(() => _result = res);
+    } on SourceFetchCancelledException {
+      // Rời màn hình hoặc tìm kiếm mới không cần thông báo lỗi.
     } finally {
-      if (mounted) {
+      if (mounted && identical(_searchCancelToken, token)) {
         setState(() => _searching = false);
       }
     }

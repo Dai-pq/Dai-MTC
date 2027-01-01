@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:charset/charset.dart';
+import 'package:dio/dio.dart' show CancelToken;
 import 'package:html/dom.dart';
 import 'package:html/parser.dart' as html_parser;
 
@@ -123,10 +124,21 @@ class SourceService {
 
   Future<SourceFetchResult> _fetchOrThrow(
     SourcePluginRecord source,
-    String pathOrUrl,
-  ) async {
+    String pathOrUrl, {
+    CancelToken? cancelToken,
+  }) async {
+    if (cancelToken?.isCancelled == true) {
+      throw const SourceFetchCancelledException();
+    }
     final endpoint = await _endpointOf(source);
-    final res = await _httpClient.fetch(endpoint, pathOrUrl);
+    final res = await _httpClient.fetch(
+      endpoint,
+      pathOrUrl,
+      cancelToken: cancelToken,
+    );
+    if (cancelToken?.isCancelled == true) {
+      throw const SourceFetchCancelledException();
+    }
     if (res.isCloudflareBlocked) {
       throw CloudflareBlockedException(
         sourceId: source.id,
@@ -152,8 +164,9 @@ class SourceService {
   /// Tìm kiếm truyện trên 1 nguồn.
   Future<List<ExploreBookItem>> search(
     SourcePluginRecord source,
-    String query,
-  ) async {
+    String query, {
+    CancelToken? cancelToken,
+  }) async {
     final trimmed = query.trim();
     if (trimmed.isEmpty) return const [];
 
@@ -164,7 +177,7 @@ class SourceService {
     final encodedQuery = _encodeQuery(trimmed, searchRule.queryEncoding);
     final targetPath = searchRule.urlTemplate.replaceAll('{query}', encodedQuery);
 
-    final res = await _fetchOrThrow(source, targetPath);
+    final res = await _fetchOrThrow(source, targetPath, cancelToken: cancelToken);
     return parseBookList(
       res.html,
       searchRule.listRule,
@@ -178,6 +191,7 @@ class SourceService {
     List<SourcePluginRecord> sources,
     String query, {
     Duration perSourceTimeout = const Duration(seconds: 15),
+    CancelToken? cancelToken,
   }) async {
     final trimmed = query.trim();
     if (trimmed.isEmpty || sources.isEmpty) {
@@ -191,12 +205,17 @@ class SourceService {
     await Future.wait(
       sources.map((src) async {
         try {
-          final found = await search(src, trimmed).timeout(perSourceTimeout);
+          final found = await search(src, trimmed, cancelToken: cancelToken)
+              .timeout(perSourceTimeout);
+          if (cancelToken?.isCancelled == true) return;
           items.addAll(found);
+        } on SourceFetchCancelledException {
+          // Hủy từ caller không phải lỗi nguồn.
         } on CloudflareBlockedException catch (e) {
           cfIds.add(src.id);
           errors[src.id] = e.message;
         } on TimeoutException {
+          if (cancelToken?.isCancelled == true) return;
           errors[src.id] = 'Hết thời gian chờ nguồn "${src.name}".';
         } catch (e) {
           errors[src.id] = e.toString();
@@ -259,9 +278,14 @@ class SourceService {
       List<ParsedTocItem> pageChapters,
       int pageIndex,
     )? onTocPageLoaded,
+    CancelToken? cancelToken,
   }) async {
     final rule = _parseAndValidateRule(source);
-    final detailRes = await _fetchOrThrow(source, bookUrl);
+    final detailRes = await _fetchOrThrow(
+      source,
+      bookUrl,
+      cancelToken: cancelToken,
+    );
     final detailDoc = html_parser.parse(detailRes.html);
 
     final title = _queryText(detailDoc, rule.detail.titleSelector);
@@ -290,7 +314,11 @@ class SourceService {
       if (tocHref != null && tocHref.isNotEmpty) {
         final tocUri = detailRes.url.resolve(tocHref);
         if (tocUri.toString() != detailRes.url.toString()) {
-          final tocRes = await _fetchOrThrow(source, tocUri.toString());
+          final tocRes = await _fetchOrThrow(
+            source,
+            tocUri.toString(),
+            cancelToken: cancelToken,
+          );
           currentDoc = html_parser.parse(tocRes.html);
           currentUri = tocRes.url;
         }
@@ -303,6 +331,9 @@ class SourceService {
     final chapters = <ParsedTocItem>[];
 
     for (var page = 0; page < maxPages; page++) {
+      if (cancelToken?.isCancelled == true) {
+        throw const SourceFetchCancelledException();
+      }
       final pageChapters = <ParsedTocItem>[];
       for (final el in currentDoc.querySelectorAll(rule.toc.itemSelector)) {
         final href = el.attributes['href']?.trim();
@@ -338,6 +369,9 @@ class SourceService {
         );
       }
 
+      if (cancelToken?.isCancelled == true) {
+        throw const SourceFetchCancelledException();
+      }
       if (rule.toc.nextPageSelector.isEmpty) break;
       final nextEl = currentDoc.querySelector(rule.toc.nextPageSelector);
       final nextHref = nextEl?.attributes['href']?.trim();
@@ -348,7 +382,11 @@ class SourceService {
       final nextUri = currentUri.resolve(nextHref);
       if (!visitedPages.add(nextUri.toString())) break;
 
-      final nextRes = await _fetchOrThrow(source, nextUri.toString());
+      final nextRes = await _fetchOrThrow(
+        source,
+        nextUri.toString(),
+        cancelToken: cancelToken,
+      );
       currentDoc = html_parser.parse(nextRes.html);
       currentUri = nextRes.url;
     }
@@ -382,6 +420,7 @@ class SourceService {
     required BookRecord book,
     int? maxTocPages,
     void Function(int totalSyncedChapters)? onProgress,
+    CancelToken? cancelToken,
   }) async {
     final url = book.url;
     if (url == null || url.trim().isEmpty) {
@@ -393,6 +432,9 @@ class SourceService {
       FetchedBookDetail detail,
       List<ParsedTocItem> chaptersToUpsert,
     ) async {
+      if (cancelToken?.isCancelled == true) {
+        throw const SourceFetchCancelledException();
+      }
       final saved = await bookRepo.db.transaction<bool>((txn) async {
         final rows = await txn.query(
           'books',
@@ -400,6 +442,9 @@ class SourceService {
           whereArgs: [book.id],
           limit: 1,
         );
+        if (cancelToken?.isCancelled == true) {
+          throw const SourceFetchCancelledException();
+        }
         // Keep legacy callers that pass a new book, but never restore a deleted one.
         if (rows.isEmpty && bookWasPersisted) return false;
         final now = DateTime.now().millisecondsSinceEpoch;
@@ -434,6 +479,9 @@ class SourceService {
               lastCheckAt: now,
             ).toMap(),
           );
+          if (cancelToken?.isCancelled == true) {
+            throw const SourceFetchCancelledException();
+          }
           return true;
         }
         final latestBook = BookRecord.fromMap(rows.first);
@@ -462,9 +510,15 @@ class SourceService {
           where: 'id = ?',
           whereArgs: [book.id],
         );
+        if (cancelToken?.isCancelled == true) {
+          throw const SourceFetchCancelledException();
+        }
         return true;
       });
       if (!saved) return;
+      if (cancelToken?.isCancelled == true) {
+        throw const SourceFetchCancelledException();
+      }
       bookWasPersisted = true;
 
       if (chaptersToUpsert.isNotEmpty) {
@@ -481,6 +535,9 @@ class SourceService {
             .toList();
         await bookRepo.upsertChapters(book.id, chapterRecords);
       }
+      if (cancelToken?.isCancelled == true) {
+        throw const SourceFetchCancelledException();
+      }
     }
 
     var savedIncrementally = false;
@@ -488,13 +545,20 @@ class SourceService {
       source,
       url,
       maxTocPages: maxTocPages,
+      cancelToken: cancelToken,
       onTocPageLoaded: (partial, pageChapters, _) async {
         savedIncrementally = true;
         await persistSnapshot(partial, pageChapters);
+        if (cancelToken?.isCancelled == true) {
+          throw const SourceFetchCancelledException();
+        }
         onProgress?.call(partial.chapters.length);
       },
     );
 
+    if (cancelToken?.isCancelled == true) {
+      throw const SourceFetchCancelledException();
+    }
     if (!savedIncrementally) {
       await persistSnapshot(fetched, fetched.chapters);
       onProgress?.call(fetched.chapters.length);

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -8,6 +9,7 @@ import '../../core/ai/ai_error_formatter.dart';
 import '../../core/ai/translation_engine.dart';
 import '../../core/ai/translation_engine_factory.dart';
 import '../../core/exporter/epub_exporter.dart';
+import '../../core/parser/source_http_client.dart';
 import '../../core/source/source_service.dart';
 import '../../core/storage/book_repository.dart';
 import '../../core/storage/providers.dart';
@@ -34,6 +36,7 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
   String _sourceLang = 'vi';
   bool _loading = true;
   bool _syncingToc = false;
+  CancelToken? _tocSyncCancelToken;
   bool _translatingIntro = false;
   bool _exportingEpub = false;
   bool _showTranslatedIntro = true;
@@ -47,6 +50,13 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
   void initState() {
     super.initState();
     unawaited(_scheduleReload());
+  }
+
+  @override
+  void dispose() {
+    _tocSyncCancelToken?.cancel('BookDetailScreen disposed');
+    _tocSyncCancelToken = null;
+    super.dispose();
   }
 
   Future<void> _scheduleReload() async {
@@ -180,7 +190,7 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
 
   Future<void> _syncTocFromSource({bool showFeedback = true}) async {
     final book = _book;
-    if (book == null || _syncingToc) return;
+    if (book == null || !mounted) return;
     if (book.isPendingMatch ||
         book.sourceId == null ||
         book.url == null ||
@@ -195,6 +205,10 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
       return;
     }
 
+    _tocSyncCancelToken?.cancel('TOC sync replaced');
+    final token = CancelToken();
+    _tocSyncCancelToken = token;
+
     try {
       setState(() {
         _syncingToc = true;
@@ -203,7 +217,7 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
       final source = await ref
           .read(sourceRepoManagerProvider)
           .getSourceById(book.sourceId!);
-      if (!mounted) return;
+      if (token.isCancelled || !mounted) return;
       if (source == null) {
         if (showFeedback) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -221,23 +235,27 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
         bookRepo: repo,
         source: source,
         book: book,
+        cancelToken: token,
         onProgress: (_) {
-          if (mounted) unawaited(_scheduleReload());
+          if (!token.isCancelled && mounted) unawaited(_scheduleReload());
         },
       );
+      if (token.isCancelled || !mounted) return;
       ref.read(bookTocVersionProvider(book.id).notifier).state++;
       ref.invalidate(historyBooksProvider);
       ref.invalidate(bookmarkedBooksProvider);
       await _scheduleReload();
-      if (showFeedback && mounted) {
+      if (showFeedback && !token.isCancelled && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Đã cập nhật ${fetched.chapters.length} chương.'),
           ),
         );
       }
+    } on SourceFetchCancelledException {
+      // Hủy đồng bộ không phải lỗi nguồn và không hiển thị SnackBar.
     } on CloudflareBlockedException catch (e) {
-      if (mounted) {
+      if (!token.isCancelled && mounted) {
         setState(() => _syncError = e.message);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -259,7 +277,7 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
         );
       }
     } catch (e) {
-      if (mounted) {
+      if (!token.isCancelled && mounted) {
         final friendly = AiErrorFormatter.formatSourceError(e);
         setState(() => _syncError = friendly);
         if (showFeedback) {
@@ -269,7 +287,7 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
         }
       }
     } finally {
-      if (mounted) {
+      if (mounted && identical(_tocSyncCancelToken, token)) {
         setState(() => _syncingToc = false);
       }
     }
