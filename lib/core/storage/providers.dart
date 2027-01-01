@@ -115,6 +115,15 @@ final allSourcesProvider = FutureProvider<List<SourcePluginRecord>>((ref) async 
   return ref.watch(sourceRepoManagerProvider).listSources();
 });
 
+final sourceByIdMapProvider =
+    Provider<Map<String, SourcePluginRecord>>((ref) {
+  final sources = ref.watch(allSourcesProvider).valueOrNull;
+  if (sources == null || sources.isEmpty) {
+    return const <String, SourcePluginRecord>{};
+  }
+  return {for (final s in sources) s.id: s};
+});
+
 final enabledSourcesProvider =
     FutureProvider<List<SourcePluginRecord>>((ref) async {
   return ref.watch(sourceRepoManagerProvider).listSources(enabledOnly: true);
