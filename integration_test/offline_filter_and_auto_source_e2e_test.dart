@@ -95,6 +95,41 @@ void main() {
   </div>
 </body></html>
 ''';
+      } else if (path == '/search') {
+        body = '''
+<html><body>
+  <div class="list-truyen">
+    <div class="row">
+      <h3 class="truyen-title"><a href="/book/1/">沧澜秘境</a></h3>
+      <span class="author">林风</span>
+    </div>
+    <div class="row">
+      <h3 class="truyen-title"><a href="/book/2/">青元剑典</a></h3>
+      <span class="author">墨羽</span>
+    </div>
+  </div>
+</body></html>
+''';
+      } else if (path == '/hot/') {
+        body = '''
+<html><body>
+  <div class="header"><h1>Danh sách truyện đề cử nổi bật hôm nay</h1></div>
+  <div class="list-truyen">
+    <div class="row">
+      <h3 class="truyen-title"><a href="/book/1/">沧澜秘境 — Thương Lan Bí Cảnh</a></h3>
+      <span class="author">林风</span>
+    </div>
+    <div class="row">
+      <h3 class="truyen-title"><a href="/book/2/">青元剑典 — Thanh Nguyên Kiếm Điển</a></h3>
+      <span class="author">墨羽</span>
+    </div>
+    <div class="row">
+      <h3 class="truyen-title"><a href="/book/3/">太古神王 — Thái Cổ Thần Vương</a></h3>
+      <span class="author">净无痕</span>
+    </div>
+  </div>
+</body></html>
+''';
       } else {
         req.response.statusCode = 404;
         await req.response.close();
@@ -317,10 +352,68 @@ void main() {
     expect(transRows.first['tokens_out'], 0);
     expect(transRows.first['model'], 'vietphrase-offline');
 
-    // Xác nhận bộ lọc không làm mất bản gốc (non-destructive)
+    // Xác nhận bộ lọc không làm mất bản gốc (non-destructive) và ReaderScreen dùng SliverList (#6)
+    expect(find.byType(CustomScrollView), findsOneWidget);
+    expect(find.byType(SliverList), findsOneWidget);
     expect(
       TranslationEngineFactory.sharedVietPhraseStore,
       isNotNull,
+    );
+
+    // === PHẦN 4 (#7): Kiểm chứng màn Nhật ký lỗi chẩn đoán & Tự dò danh mục Khám Phá + Thử tìm kiếm trực tiếp ===
+    router.go('/settings/diagnostics');
+    await tester.pumpAndSettle();
+    await _pumpUntilFound(tester, find.text('Nhật ký lỗi chẩn đoán'));
+    expect(find.text('Nhật ký lỗi chẩn đoán'), findsOneWidget);
+
+    router.go('/settings/sources');
+    await tester.pumpAndSettle();
+    await _pumpUntilFound(tester, find.byTooltip('Sửa nguồn'));
+    await tester.tap(find.byTooltip('Sửa nguồn'));
+    await tester.pumpAndSettle();
+    expect(find.text('Chỉnh sửa nguồn: Nguồn Trung Tự Dò E2E'), findsOneWidget);
+
+    // Cuộn xuống cuối dialog để thử "Thử tìm kiếm ngay" + "Tự dò danh mục" thật qua HTTP loopback.
+    final dialogScroll = find.descendant(
+      of: find.byType(AlertDialog),
+      matching: find.byType(SingleChildScrollView),
+    );
+    for (var i = 0; i < 6; i++) {
+      await tester.drag(dialogScroll, const Offset(0, -320));
+      await tester.pumpAndSettle();
+    }
+    await tester.tap(find.text('Thử tìm kiếm ngay'));
+    await _pumpUntilFound(
+      tester,
+      find.text('Khớp 2 truyện (hiển thị tối đa 5):'),
+    );
+    expect(find.text('Khớp 2 truyện (hiển thị tối đa 5):'), findsOneWidget);
+
+    await tester.drag(dialogScroll, const Offset(0, -320));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Link trang danh mục / bảng xếp hạng'),
+      '$baseUrl/hot/',
+    );
+    await tester.tap(find.text('Tự dò danh mục'));
+    await _pumpUntilFound(
+      tester,
+      find.textContaining('Đã tự dò mục "hot" (3 truyện'),
+    );
+    expect(
+      find.textContaining('Đã tự dò mục "hot" (3 truyện'),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.text('Lưu thay đổi'));
+    await tester.pumpAndSettle();
+    await _pumpUntilFound(
+      tester,
+      find.text('Đã cập nhật cấu hình nguồn "Nguồn Trung Tự Dò E2E".'),
+    );
+    expect(
+      find.text('Đã cập nhật cấu hình nguồn "Nguồn Trung Tự Dò E2E".'),
+      findsOneWidget,
     );
   });
 }
