@@ -1,10 +1,16 @@
+import 'dart:convert';
+
+import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/ai/ai_error_formatter.dart';
 import '../../core/ai/translation_engine_factory.dart';
 import '../../core/parser/source_http_client.dart';
+import '../../core/parser/source_repo_manager.dart';
 import '../../core/source/ai_auto_parser.dart';
+import '../../core/source/source_rule.dart';
+import '../../core/source/source_service.dart';
 import '../../core/storage/providers.dart';
 import 'webview_capture_screen.dart';
 
@@ -321,6 +327,53 @@ class _SourceManagerScreenState extends ConsumerState<SourceManagerScreen> {
     }
   }
 
+  Future<void> _showEditSourceDialog(SourcePluginRecord source) async {
+    final edited = await showDialog<
+        ({
+          String name,
+          String baseUrl,
+          String lang,
+          String charset,
+          String ruleJson,
+        })>(
+      context: context,
+      builder: (_) => _EditSourceDialog(
+        source: source,
+        sourceService: ref.read(sourceServiceProvider),
+      ),
+    );
+    if (edited == null || !mounted) return;
+    setState(() {
+      _busy = true;
+      _statusMessage = null;
+    });
+    try {
+      await ref.read(sourceRepoManagerProvider).updateSourceConfig(
+            sourceId: source.id,
+            name: edited.name,
+            baseUrl: edited.baseUrl,
+            lang: edited.lang,
+            charset: edited.charset,
+            ruleJson: edited.ruleJson,
+          );
+      ref.invalidate(allSourcesProvider);
+      ref.invalidate(enabledSourcesProvider);
+      if (mounted) {
+        setState(() {
+          _statusMessage = 'Đã cập nhật cấu hình nguồn "${edited.name}".';
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(
+          () => _statusMessage = AiErrorFormatter.formatSourceImportError(e),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<bool> _confirmWebViewFallback(String message) async {
     final ok = await showDialog<bool>(
       context: context,
@@ -451,6 +504,12 @@ class _SourceManagerScreenState extends ConsumerState<SourceManagerScreen> {
                               ref.invalidate(allSourcesProvider);
                               ref.invalidate(enabledSourcesProvider);
                             },
+                          ),
+                          IconButton(
+                            tooltip: 'Sửa nguồn',
+                            icon: const Icon(Icons.edit_outlined),
+                            onPressed:
+                                _busy ? null : () => _showEditSourceDialog(src),
                           ),
                           IconButton(
                             tooltip: 'Xóa nguồn',
@@ -1043,6 +1102,549 @@ class _AutoParserPreviewEditorDialogState
               ? () => Navigator.of(context).pop(_current)
               : null,
           child: const Text('Lưu vào Kho nguồn'),
+        ),
+      ],
+    );
+  }
+}
+
+/// Dialog chỉnh sửa nguồn truyện đã lưu + nút "Thử tìm kiếm ngay" kiểm chứng live trước khi lưu.
+class _EditSourceDialog extends StatefulWidget {
+  const _EditSourceDialog({
+    required this.source,
+    required this.sourceService,
+  });
+
+  final SourcePluginRecord source;
+  final SourceService sourceService;
+
+  @override
+  State<_EditSourceDialog> createState() => _EditSourceDialogState();
+}
+
+class _EditSourceDialogState extends State<_EditSourceDialog> {
+  late final TextEditingController _nameCtrl;
+  late final TextEditingController _baseUrlCtrl;
+  late final TextEditingController _titleSelCtrl;
+  late final TextEditingController _authorSelCtrl;
+  late final TextEditingController _introSelCtrl;
+  late final TextEditingController _coverSelCtrl;
+  late final TextEditingController _tocItemCtrl;
+  late final TextEditingController _tocNextCtrl;
+  late final TextEditingController _contentSelCtrl;
+  late final TextEditingController _chapterNextCtrl;
+  late final TextEditingController _removeSelCtrl;
+  late final TextEditingController _searchUrlCtrl;
+  late final TextEditingController _searchItemCtrl;
+  late final TextEditingController _searchTitleCtrl;
+  late final TextEditingController _searchAuthorCtrl;
+  late final TextEditingController _testQueryCtrl;
+
+  late String _lang;
+  late String _charset;
+  late String _searchEncoding;
+  Map<String, dynamic> _originalRuleMap = <String, dynamic>{};
+
+  bool _testingSearch = false;
+  String? _searchError;
+  List<ExploreBookItem>? _searchResults;
+  String? _validationError;
+  CancelToken? _searchCancelToken;
+
+  @override
+  void initState() {
+    super.initState();
+    final s = widget.source;
+    _lang = const ['zh', 'vi', 'ko', 'en'].contains(s.lang) ? s.lang : 'zh';
+    _charset = const ['auto', 'utf-8', 'gbk', 'gb18030'].contains(s.charset)
+        ? s.charset
+        : 'auto';
+
+    SourceRule? rule;
+    try {
+      final decoded = jsonDecode(s.ruleJson);
+      if (decoded is Map<String, dynamic>) {
+        _originalRuleMap = Map<String, dynamic>.from(decoded);
+      }
+      rule = SourceRule.fromJsonString(s.ruleJson);
+    } catch (_) {}
+
+    _nameCtrl = TextEditingController(text: s.name);
+    _baseUrlCtrl = TextEditingController(text: s.baseUrl);
+    _titleSelCtrl = TextEditingController(text: rule?.detail.titleSelector ?? '');
+    _authorSelCtrl =
+        TextEditingController(text: rule?.detail.authorSelector ?? '');
+    _introSelCtrl = TextEditingController(text: rule?.detail.introSelector ?? '');
+    _coverSelCtrl = TextEditingController(text: rule?.detail.coverSelector ?? '');
+    _tocItemCtrl = TextEditingController(text: rule?.toc.itemSelector ?? '');
+    _tocNextCtrl = TextEditingController(text: rule?.toc.nextPageSelector ?? '');
+    _contentSelCtrl =
+        TextEditingController(text: rule?.chapter.contentSelector ?? '');
+    _chapterNextCtrl =
+        TextEditingController(text: rule?.chapter.nextPageSelector ?? '');
+    _removeSelCtrl = TextEditingController(
+      text: (rule?.chapter.removeSelectors ?? const []).join(', '),
+    );
+    _searchUrlCtrl =
+        TextEditingController(text: rule?.search?.urlTemplate ?? '');
+    _searchEncoding =
+        const ['utf-8', 'gbk'].contains(rule?.search?.queryEncoding)
+            ? rule!.search!.queryEncoding
+            : 'utf-8';
+    _searchItemCtrl =
+        TextEditingController(text: rule?.search?.listRule.itemSelector ?? '');
+    _searchTitleCtrl =
+        TextEditingController(text: rule?.search?.listRule.titleSelector ?? '');
+    _searchAuthorCtrl =
+        TextEditingController(text: rule?.search?.listRule.authorSelector ?? '');
+    _testQueryCtrl = TextEditingController(
+      text: _lang == 'zh' ? '仙' : 'tiên',
+    );
+  }
+
+  @override
+  void dispose() {
+    _searchCancelToken?.cancel('edit_source_dialog_closed');
+    _nameCtrl.dispose();
+    _baseUrlCtrl.dispose();
+    _titleSelCtrl.dispose();
+    _authorSelCtrl.dispose();
+    _introSelCtrl.dispose();
+    _coverSelCtrl.dispose();
+    _tocItemCtrl.dispose();
+    _tocNextCtrl.dispose();
+    _contentSelCtrl.dispose();
+    _chapterNextCtrl.dispose();
+    _removeSelCtrl.dispose();
+    _searchUrlCtrl.dispose();
+    _searchItemCtrl.dispose();
+    _searchTitleCtrl.dispose();
+    _searchAuthorCtrl.dispose();
+    _testQueryCtrl.dispose();
+    super.dispose();
+  }
+
+  String _buildMergedRuleJson() {
+    final merged = Map<String, dynamic>.from(_originalRuleMap);
+    merged['schema_version'] = 1;
+
+    final origDetail = merged['detail'] is Map<String, dynamic>
+        ? Map<String, dynamic>.from(merged['detail'] as Map<String, dynamic>)
+        : <String, dynamic>{};
+    origDetail['title_selector'] = _titleSelCtrl.text.trim();
+    origDetail['author_selector'] = _authorSelCtrl.text.trim();
+    origDetail['intro_selector'] = _introSelCtrl.text.trim();
+    final cover = _coverSelCtrl.text.trim();
+    if (cover.isNotEmpty) {
+      origDetail['cover_selector'] = cover;
+    } else {
+      origDetail.remove('cover_selector');
+    }
+    merged['detail'] = origDetail;
+
+    final origToc = merged['toc'] is Map<String, dynamic>
+        ? Map<String, dynamic>.from(merged['toc'] as Map<String, dynamic>)
+        : <String, dynamic>{};
+    origToc['item_selector'] = _tocItemCtrl.text.trim();
+    origToc['max_pages'] = origToc['max_pages'] ?? 5;
+    final tocNext = _tocNextCtrl.text.trim();
+    if (tocNext.isNotEmpty) {
+      origToc['next_page_selector'] = tocNext;
+    } else {
+      origToc.remove('next_page_selector');
+    }
+    merged['toc'] = origToc;
+
+    final origChapter = merged['chapter'] is Map<String, dynamic>
+        ? Map<String, dynamic>.from(merged['chapter'] as Map<String, dynamic>)
+        : <String, dynamic>{};
+    origChapter['content_selector'] = _contentSelCtrl.text.trim();
+    origChapter['max_pages'] = origChapter['max_pages'] ?? 3;
+    final chapNext = _chapterNextCtrl.text.trim();
+    if (chapNext.isNotEmpty) {
+      origChapter['next_page_selector'] = chapNext;
+    } else {
+      origChapter.remove('next_page_selector');
+    }
+    final removes = _removeSelCtrl.text
+        .split(',')
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    if (removes.isNotEmpty) {
+      origChapter['remove_selectors'] = removes;
+    } else {
+      origChapter.remove('remove_selectors');
+    }
+    merged['chapter'] = origChapter;
+
+    final searchUrl = _searchUrlCtrl.text.trim();
+    final searchItem = _searchItemCtrl.text.trim();
+    final searchTitle = _searchTitleCtrl.text.trim();
+    final searchAuthor = _searchAuthorCtrl.text.trim();
+    if (searchUrl.isNotEmpty || searchItem.isNotEmpty || searchTitle.isNotEmpty) {
+      final origSearch = merged['search'] is Map<String, dynamic>
+          ? Map<String, dynamic>.from(merged['search'] as Map<String, dynamic>)
+          : <String, dynamic>{};
+      origSearch['url_template'] = searchUrl;
+      origSearch['method'] = origSearch['method'] ?? 'GET';
+      origSearch['query_encoding'] = _searchEncoding;
+      origSearch['item_selector'] = searchItem;
+      origSearch['title_selector'] = searchTitle;
+      if (searchAuthor.isNotEmpty) {
+        origSearch['author_selector'] = searchAuthor;
+      } else {
+        origSearch.remove('author_selector');
+      }
+      merged['search'] = origSearch;
+    } else {
+      merged.remove('search');
+    }
+
+    return const JsonEncoder.withIndent('  ').convert(merged);
+  }
+
+  Future<void> _runLiveSearchTest() async {
+    final query = _testQueryCtrl.text.trim();
+    if (query.isEmpty) {
+      setState(() => _searchError = 'Hãy nhập từ khóa thử tìm kiếm.');
+      return;
+    }
+    final ruleJson = _buildMergedRuleJson();
+    final check = SourceRuleValidator.validateJsonString(ruleJson);
+    if (!check.isValid) {
+      setState(() {
+        _searchError = 'Rule chưa hợp lệ: ${check.errors.join('; ')}';
+        _searchResults = null;
+      });
+      return;
+    }
+    final baseUrl = _baseUrlCtrl.text.trim();
+    final parsedUri = Uri.tryParse(baseUrl);
+    if (parsedUri == null ||
+        parsedUri.host.isEmpty ||
+        (parsedUri.scheme.toLowerCase() != 'http' &&
+            parsedUri.scheme.toLowerCase() != 'https')) {
+      setState(() {
+        _searchError = 'Base URL phải là http:// hoặc https:// hợp lệ.';
+        _searchResults = null;
+      });
+      return;
+    }
+
+    _searchCancelToken?.cancel('restart_search_test');
+    final token = CancelToken();
+    _searchCancelToken = token;
+
+    setState(() {
+      _testingSearch = true;
+      _searchError = null;
+      _searchResults = null;
+    });
+
+    try {
+      final draftRecord = SourcePluginRecord(
+        id: widget.source.id,
+        repoId: widget.source.repoId,
+        name: _nameCtrl.text.trim().isNotEmpty
+            ? _nameCtrl.text.trim()
+            : widget.source.name,
+        baseUrl: baseUrl,
+        mirrorUrls: widget.source.mirrorUrls,
+        lang: _lang,
+        type: widget.source.type,
+        charset: _charset,
+        headers: widget.source.headers,
+        requiresWebviewCookie: widget.source.requiresWebviewCookie,
+        timeoutMs: widget.source.timeoutMs,
+        ruleJson: ruleJson,
+        version: widget.source.version,
+        enabled: widget.source.enabled,
+        healthStatus: widget.source.healthStatus,
+      );
+      final items = await widget.sourceService.search(
+        draftRecord,
+        query,
+        cancelToken: token,
+      );
+      if (!mounted || token.isCancelled) return;
+      setState(() {
+        _searchResults = items;
+        if (items.isEmpty) {
+          _searchError =
+              'Tải thành công nhưng khớp 0 truyện. Hãy kiểm tra lại item_selector / title_selector / query_encoding.';
+        }
+      });
+    } on SourceFetchCancelledException {
+      // Bỏ qua nếu người dùng đóng dialog hoặc bấm thử lại.
+    } catch (e) {
+      if (!mounted || token.isCancelled) return;
+      setState(() {
+        _searchError = AiErrorFormatter.formatSourceError(e);
+      });
+    } finally {
+      if (mounted && identical(_searchCancelToken, token)) {
+        setState(() => _testingSearch = false);
+      }
+    }
+  }
+
+  void _submitSave() {
+    final name = _nameCtrl.text.trim();
+    final baseUrl = _baseUrlCtrl.text.trim();
+    if (name.isEmpty) {
+      setState(() => _validationError = 'Tên nguồn không được để trống.');
+      return;
+    }
+    final parsedUri = Uri.tryParse(baseUrl);
+    if (parsedUri == null ||
+        parsedUri.host.isEmpty ||
+        (parsedUri.scheme.toLowerCase() != 'http' &&
+            parsedUri.scheme.toLowerCase() != 'https')) {
+      setState(() =>
+          _validationError = 'Base URL phải bắt đầu bằng http:// hoặc https://.');
+      return;
+    }
+    final ruleJson = _buildMergedRuleJson();
+    final check = SourceRuleValidator.validateJsonString(ruleJson);
+    if (!check.isValid) {
+      setState(() =>
+          _validationError = 'Rule chưa hợp lệ: ${check.errors.join('; ')}');
+      return;
+    }
+    Navigator.of(context).pop((
+      name: name,
+      baseUrl: baseUrl,
+      lang: _lang,
+      charset: _charset,
+      ruleJson: ruleJson,
+    ));
+  }
+
+  Widget _field(TextEditingController ctrl, String label, {String? hint}) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: TextField(
+        controller: ctrl,
+        autocorrect: false,
+        enableSuggestions: false,
+        decoration: InputDecoration(
+          labelText: label,
+          hintText: hint,
+          isDense: true,
+          border: const OutlineInputBorder(),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final maxDialogHeight =
+        (MediaQuery.sizeOf(context).height * 0.62).clamp(240.0, 560.0);
+    return AlertDialog(
+      title: Text('Chỉnh sửa nguồn: ${widget.source.name}'),
+      content: SizedBox(
+        width: 500,
+        height: maxDialogHeight,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (_validationError != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Text(
+                    _validationError!,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: Colors.redAccent.shade100,
+                    ),
+                  ),
+                ),
+              _field(_nameCtrl, 'Tên hiển thị nguồn'),
+              _field(_baseUrlCtrl, 'Base URL (http:// hoặc https://)'),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: DropdownButtonFormField<String>(
+                      initialValue: _lang,
+                      decoration: const InputDecoration(
+                        labelText: 'Ngôn ngữ',
+                        isDense: true,
+                        border: OutlineInputBorder(),
+                      ),
+                      items: const [
+                        DropdownMenuItem(value: 'zh', child: Text('Trung (zh)')),
+                        DropdownMenuItem(value: 'vi', child: Text('Việt (vi)')),
+                        DropdownMenuItem(value: 'ko', child: Text('Hàn (ko)')),
+                        DropdownMenuItem(value: 'en', child: Text('Anh (en)')),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) setState(() => _lang = v);
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: DropdownButtonFormField<String>(
+                      initialValue: _charset,
+                      decoration: const InputDecoration(
+                        labelText: 'Bảng mã',
+                        isDense: true,
+                        border: OutlineInputBorder(),
+                      ),
+                      items: const [
+                        DropdownMenuItem(value: 'auto', child: Text('auto')),
+                        DropdownMenuItem(value: 'utf-8', child: Text('utf-8')),
+                        DropdownMenuItem(value: 'gbk', child: Text('gbk')),
+                        DropdownMenuItem(
+                            value: 'gb18030', child: Text('gb18030')),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) setState(() => _charset = v);
+                      },
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              const Text(
+                'Chi tiết, Mục lục & Chương',
+                style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+              ),
+              _field(_titleSelCtrl, 'detail.title_selector'),
+              _field(_authorSelCtrl, 'detail.author_selector'),
+              _field(_introSelCtrl, 'detail.intro_selector'),
+              _field(_coverSelCtrl, 'detail.cover_selector'),
+              _field(_tocItemCtrl, 'toc.item_selector (thẻ <a>)'),
+              _field(_tocNextCtrl, 'toc.next_page_selector (tùy chọn)'),
+              _field(_contentSelCtrl, 'chapter.content_selector'),
+              _field(
+                _chapterNextCtrl,
+                'chapter.next_page_selector (tùy chọn)',
+              ),
+              _field(
+                _removeSelCtrl,
+                'chapter.remove_selectors (phân cách bằng dấu phẩy)',
+              ),
+              const SizedBox(height: 12),
+              const Text(
+                'Tìm kiếm & Thử tìm kiếm trực tiếp',
+                style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+              ),
+              _field(
+                _searchUrlCtrl,
+                'search.url_template (chứa {query})',
+                hint: 'https://example.invalid/search?keyword={query}',
+              ),
+              const SizedBox(height: 8),
+              DropdownButtonFormField<String>(
+                initialValue: _searchEncoding,
+                decoration: const InputDecoration(
+                  labelText: 'Mã hóa từ khóa tìm kiếm (query_encoding)',
+                  isDense: true,
+                  border: OutlineInputBorder(),
+                ),
+                items: const [
+                  DropdownMenuItem(value: 'utf-8', child: Text('utf-8')),
+                  DropdownMenuItem(
+                      value: 'gbk', child: Text('gbk (web Trung cổ)')),
+                ],
+                onChanged: (v) {
+                  if (v != null) setState(() => _searchEncoding = v);
+                },
+              ),
+              _field(_searchItemCtrl, 'search.item_selector'),
+              _field(_searchTitleCtrl, 'search.title_selector'),
+              _field(_searchAuthorCtrl, 'search.author_selector (tùy chọn)'),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _testQueryCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Từ khóa thử tìm kiếm',
+                        isDense: true,
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton.tonalIcon(
+                    onPressed: _testingSearch ? null : _runLiveSearchTest,
+                    icon: _testingSearch
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.search, size: 18),
+                    label: const Text('Thử tìm kiếm ngay'),
+                  ),
+                ],
+              ),
+              if (_searchError != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    _searchError!,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: Colors.amber.shade300,
+                    ),
+                  ),
+                ),
+              if (_searchResults != null && _searchResults!.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Card(
+                  margin: EdgeInsets.zero,
+                  child: Padding(
+                    padding: const EdgeInsets.all(10),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Khớp ${_searchResults!.length} truyện (hiển thị tối đa 5):',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.green.shade300,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        for (final item in _searchResults!.take(5))
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 4),
+                            child: Text(
+                              item.author.isNotEmpty
+                                  ? '• ${item.title} — ${item.author}'
+                                  : '• ${item.title}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Hủy'),
+        ),
+        FilledButton(
+          onPressed: _submitSave,
+          child: const Text('Lưu thay đổi'),
         ),
       ],
     );

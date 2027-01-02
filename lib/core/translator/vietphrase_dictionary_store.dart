@@ -110,6 +110,9 @@ class VietPhraseDictionaryStore {
     return dir;
   }
 
+  /// Trả về thư mục lưu bộ từ điển cục bộ của ứng dụng (tạo nếu chưa tồn tại).
+  Future<Directory> resolveDirectory() => _resolveDir();
+
   /// Xóa bộ nhớ đệm Trie trong RAM của thư mục hiện tại (hoặc toàn bộ nếu chưa gắn thư mục).
   Future<void> invalidateCache() async {
     final dir = await _resolveDir();

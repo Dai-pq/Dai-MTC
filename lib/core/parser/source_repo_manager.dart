@@ -5,6 +5,7 @@ import 'package:dio/dio.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../source/legado_source_importer.dart';
+import '../source/source_rule.dart';
 
 class SourceRepoRecord {
   const SourceRepoRecord({
@@ -487,6 +488,54 @@ class SourceRepoManager {
       where: 'id = ?',
       whereArgs: [sourceId],
     );
+  }
+
+  /// Cập nhật cấu hình nguồn đã lưu từ trình chỉnh sửa nguồn (SEC-02: chỉ chấp nhận http/https
+  /// và kiểm tra hợp lệ `SourceRule v1` trước khi ghi SQLite).
+  Future<void> updateSourceConfig({
+    required String sourceId,
+    required String name,
+    required String baseUrl,
+    required String lang,
+    required String charset,
+    required String ruleJson,
+  }) async {
+    final trimmedName = name.trim();
+    if (trimmedName.isEmpty) {
+      throw const FormatException('Tên nguồn không được để trống.');
+    }
+    final trimmedBase = baseUrl.trim();
+    final parsedUri = Uri.tryParse(trimmedBase);
+    if (parsedUri == null ||
+        parsedUri.host.isEmpty ||
+        (parsedUri.scheme.toLowerCase() != 'http' &&
+            parsedUri.scheme.toLowerCase() != 'https')) {
+      throw const FormatException(
+        'Base URL không hợp lệ (chỉ chấp nhận http:// hoặc https://).',
+      );
+    }
+    final validation = SourceRuleValidator.validateJsonString(ruleJson);
+    if (!validation.isValid) {
+      throw FormatException(
+        'Rule JSON không hợp lệ: ${validation.errors.join('; ')}',
+      );
+    }
+
+    final updated = await db.update(
+      'sources',
+      {
+        'name': trimmedName,
+        'base_url': trimmedBase,
+        'lang': lang.trim().isNotEmpty ? lang.trim() : 'vi',
+        'charset': charset.trim().isNotEmpty ? charset.trim() : 'auto',
+        'rule_json': ruleJson,
+      },
+      where: 'id = ?',
+      whereArgs: [sourceId],
+    );
+    if (updated == 0) {
+      throw StateError('Không tìm thấy nguồn $sourceId để cập nhật.');
+    }
   }
 
   /// Hợp nhất header mới (ví dụ `Cookie`, `User-Agent` sau khi người dùng tự xác minh Cloudflare)
