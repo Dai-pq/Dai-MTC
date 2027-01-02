@@ -211,7 +211,7 @@ class _SourceManagerScreenState extends ConsumerState<SourceManagerScreen> {
           final chapResp = await httpClient.fetch(
             SourceEndpointConfig(
               baseUrl: _originOf(chapterUri),
-              extraHeaders: headers,
+              headers: headers,
             ),
             chapterUri.toString(),
           );
@@ -278,8 +278,8 @@ class _SourceManagerScreenState extends ConsumerState<SourceManagerScreen> {
         if (capturedCookie.isNotEmpty &&
             finalResult.detectedSourceId != null &&
             finalResult.detectedSourceId!.isNotEmpty) {
-          await ref.read(secureSourceCookieStoreProvider).saveSession(
-                sourceId: finalResult.detectedSourceId!,
+          await ref.read(secureSourceCookieStoreProvider).saveSessionCookie(
+                finalResult.detectedSourceId!,
                 cookie: capturedCookie,
                 userAgent: capturedUa,
               );
@@ -880,12 +880,12 @@ class _AutoParserPreviewEditorDialogState
                 _field(
                   _removeSelCtrl,
                   'Selector xóa rác (phân cách bằng dấu phẩy)',
-                  hintText: 'script, style, .ads, .chapter-tips',
+                  hint: 'script, style, .ads, .chapter-tips',
                 ),
                 _field(
                   _searchUrlCtrl,
                   'URL tìm kiếm chứa {query} (tùy chọn)',
-                  hintText: 'https://example.invalid/search?keyword={query}',
+                  hint: 'https://example.invalid/search?keyword={query}',
                 ),
                 _field(_searchItemCtrl, 'Selector mục kết quả tìm kiếm'),
                 _field(_searchTitleCtrl, 'Selector tiêu đề kết quả tìm kiếm'),
