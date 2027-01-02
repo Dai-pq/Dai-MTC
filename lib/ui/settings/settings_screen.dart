@@ -342,6 +342,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           ),
           const Divider(height: 1),
           ListTile(
+            leading: const Icon(Icons.bug_report_outlined),
+            title: const Text('Nhật ký lỗi chẩn đoán'),
+            subtitle: const Text(
+              'Xem & sao chép 50 lỗi gần nhất trong phiên (đã ẩn API Key/Cookie)',
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => context.push('/settings/diagnostics'),
+          ),
+          const Divider(height: 1),
+          ListTile(
             leading: const Icon(Icons.system_update_outlined),
             title: const Text('Kiểm tra cập nhật ứng dụng (v$kAppVersion)'),
             subtitle: const Text(
