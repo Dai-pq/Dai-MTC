@@ -347,14 +347,23 @@ class VietPhraseDictionaryStore {
     final lnRaw = await readLayerText(VietPhraseLayer.luatNhan);
     final vpRaw = await readLayerText(VietPhraseLayer.vietPhrase);
     final hvRaw = await readLayerText(VietPhraseLayer.hanViet);
-    final dict = await Isolate.run(
-      () => VietPhraseDictionary(
-        names: VietPhraseDictionary.parseKeyValueText(namesRaw),
-        luatNhan: VietPhraseDictionary.parseLuatNhanText(lnRaw),
-        vietPhrase: VietPhraseDictionary.parseKeyValueText(vpRaw),
-        hanViet: VietPhraseDictionary.parseKeyValueText(hvRaw),
-      ),
-    );
+    final hasUserData = namesRaw.isNotEmpty ||
+        lnRaw.isNotEmpty ||
+        vpRaw.isNotEmpty ||
+        hvRaw.isNotEmpty;
+    final VietPhraseDictionary dict;
+    if (!hasUserData) {
+      dict = VietPhraseDictionary();
+    } else {
+      dict = await Isolate.run(
+        () => VietPhraseDictionary(
+          names: VietPhraseDictionary.parseKeyValueText(namesRaw),
+          luatNhan: VietPhraseDictionary.parseLuatNhanText(lnRaw),
+          vietPhrase: VietPhraseDictionary.parseKeyValueText(vpRaw),
+          hanViet: VietPhraseDictionary.parseKeyValueText(hvRaw),
+        ),
+      );
+    }
     _ramCache[dir.path] = _CachedDictEntry(
       fingerprint: fingerprint,
       dictionary: dict,
@@ -367,6 +376,17 @@ class VietPhraseDictionaryStore {
     final lnRaw = await readLayerText(VietPhraseLayer.luatNhan);
     final vpRaw = await readLayerText(VietPhraseLayer.vietPhrase);
     final hvRaw = await readLayerText(VietPhraseLayer.hanViet);
+    if (namesRaw.isEmpty &&
+        lnRaw.isEmpty &&
+        vpRaw.isEmpty &&
+        hvRaw.isEmpty) {
+      return const VietPhraseDictionaryStats(
+        namesCount: 0,
+        luatNhanCount: 0,
+        vietPhraseCount: 0,
+        hanVietCount: 0,
+      );
+    }
     final counts = await Isolate.run(() {
       return (
         names: VietPhraseDictionary.parseKeyValueText(namesRaw).length,

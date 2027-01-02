@@ -121,7 +121,7 @@ class RealQueueExecutor {
             );
           }
 
-          final aiConfig = await aiKeyStore.loadActiveConfig();
+          final aiConfig = await aiKeyStore.loadEffectiveConfig();
           activeApiKey = aiConfig.apiKey;
           if (!aiConfig.hasApiKey &&
               TranslationEngineFactory.requiresApiKeyFor(

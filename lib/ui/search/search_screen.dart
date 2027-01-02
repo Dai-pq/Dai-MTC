@@ -358,6 +358,10 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                         ),
                       );
                     }
+                    final autoConvert = ref.watch(autoConvertMetadataProvider);
+                    final offlineDict = autoConvert
+                        ? ref.watch(vietPhraseDictionaryProvider).valueOrNull
+                        : null;
                     return ListView.separated(
                       itemCount: filteredItems.length,
                       separatorBuilder: (_, __) => const Divider(height: 1),
@@ -365,6 +369,13 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                         final item = filteredItems[index];
                         final srcName =
                             _sourceNames[item.sourceId] ?? item.sourceId;
+                        final displayTitle = offlineDict != null
+                            ? offlineDict.translateMetadata(item.title)
+                            : item.title;
+                        final displayAuthor =
+                            offlineDict != null && item.author.isNotEmpty
+                                ? offlineDict.translateMetadata(item.author)
+                                : item.author;
                         return ListTile(
                           leading: BookCoverImage(
                             coverUrl: item.coverUrl,
@@ -374,7 +385,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                             iconSize: 20,
                           ),
                           title: Text(
-                            item.title,
+                            displayTitle,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
@@ -384,7 +395,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                           subtitle: Text(
                             [
                               srcName,
-                              if (item.author.isNotEmpty) item.author,
+                              if (displayAuthor.isNotEmpty) displayAuthor,
                               if (item.genre.isNotEmpty) item.genre,
                               item.status == 'completed'
                                   ? 'Hoàn thành'

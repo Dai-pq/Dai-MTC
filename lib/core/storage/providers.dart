@@ -9,10 +9,12 @@ import '../../workers/notification_service.dart';
 import '../../workers/platform_wakelock_guard.dart';
 import '../../workers/queue_executor.dart';
 import '../ai/model_catalog_service.dart';
+import '../ai/translation_engine_factory.dart';
 import '../parser/source_http_client.dart';
 import '../parser/source_repo_manager.dart';
 import '../source/source_service.dart';
 import '../translator/chapter_translation_coordinator.dart';
+import '../translator/vietphrase_engine.dart';
 import 'app_database.dart';
 import 'book_repository.dart';
 import 'secure_ai_key_store.dart';
@@ -33,8 +35,18 @@ final secureSourceCookieStoreProvider =
 });
 
 final savedAiConfigProvider = FutureProvider<SavedAiConfig>((ref) async {
-  return ref.watch(secureAiKeyStoreProvider).loadActiveConfig();
+  return ref.watch(secureAiKeyStoreProvider).loadEffectiveConfig();
 });
+
+/// Bộ lọc từ điển Offline dùng chung (cache RAM theo `mtime`/`size`, 0 API Key)
+/// để tự động convert tức thì tên truyện, tác giả, văn án và mục lục.
+final vietPhraseDictionaryProvider =
+    FutureProvider<VietPhraseDictionary>((ref) async {
+  return TranslationEngineFactory.sharedVietPhraseStore.loadDictionary();
+});
+
+/// Bật/tắt tự động lọc metadata (tên truyện, tác giả, văn án, mục lục) bằng bộ lọc offline 0 đồng.
+final autoConvertMetadataProvider = StateProvider<bool>((ref) => true);
 
 /// Provider cơ sở dữ liệu SQLite (cần override tại `main()` hoặc trong test).
 final appDatabaseProvider = Provider<AppDatabase>((ref) {

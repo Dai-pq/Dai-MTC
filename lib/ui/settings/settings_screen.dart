@@ -174,40 +174,59 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   @override
   Widget build(BuildContext context) {
     final configAsync = ref.watch(savedAiConfigProvider);
+    final autoConvertMetadata = ref.watch(autoConvertMetadataProvider);
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Cài Đặt & AI')),
+      appBar: AppBar(title: const Text('Cài Đặt & Bộ lọc dịch')),
       body: ListView(
         children: [
           configAsync.when(
             loading: () => const ListTile(
-              leading: Icon(Icons.auto_awesome),
-              title: Text('Đang tải cấu hình AI...'),
+              leading: Icon(Icons.translate),
+              title: Text('Đang tải cấu hình bộ lọc dịch...'),
             ),
             error: (e, _) => ListTile(
               leading: const Icon(Icons.error_outline),
-              title: Text('Lỗi tải cấu hình AI: $e'),
+              title: Text('Lỗi tải cấu hình dịch: $e'),
             ),
             data: (cfg) {
               final preset = AiProviderPreset.onboardingPresets.firstWhere(
                 (p) => p.kind == cfg.providerKind,
                 orElse: () => AiProviderPreset.onboardingPresets.first,
               );
-              final status = cfg.providerKind == AiProviderKind.vietphraseOffline
-                  ? 'Offline miễn phí (0 API Key)'
+              final isOffline =
+                  cfg.providerKind == AiProviderKind.vietphraseOffline;
+              final status = isOffline
+                  ? 'Mặc định • Offline miễn phí (0 API Key, Luật Nhân + VietPhrase)'
                   : (cfg.providerKind == AiProviderKind.ollama
-                      ? 'Chạy cục bộ (${cfg.model})'
+                      ? 'AI cục bộ (${cfg.model})'
                       : (cfg.hasApiKey
-                          ? 'Đã gắn API Key • ${cfg.model}'
-                          : 'Chưa gắn API Key (Chạm để thiết lập)'));
+                          ? 'AI nâng cao • Đã gắn API Key (${cfg.model})'
+                          : 'AI nâng cao • Chưa gắn API Key (Chạm để thiết lập)'));
               return ListTile(
-                leading: const Icon(Icons.auto_awesome),
-                title: Text('AI Dịch thuật: ${preset.displayName}'),
+                leading: Icon(
+                  isOffline ? Icons.translate : Icons.auto_awesome,
+                ),
+                title: Text(
+                  isOffline
+                      ? 'Bộ lọc dịch Offline (VietPhrase)'
+                      : 'AI Dịch thuật: ${preset.displayName}',
+                ),
                 subtitle: Text(status),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => context.push('/settings/ai-setup'),
               );
             },
+          ),
+          SwitchListTile(
+            secondary: const Icon(Icons.subtitles_outlined),
+            title: const Text('Tự động lọc tên truyện, văn án & mục lục'),
+            subtitle: const Text(
+              'Dùng bộ lọc offline (0 đồng API) để hiển thị tiếng Việt ngay khi lướt truyện Trung',
+            ),
+            value: autoConvertMetadata,
+            onChanged: (v) =>
+                ref.read(autoConvertMetadataProvider.notifier).state = v,
           ),
           const Divider(height: 1),
           ListTile(
