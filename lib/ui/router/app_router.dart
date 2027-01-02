@@ -16,6 +16,7 @@ import '../settings/backup_restore_screen.dart';
 import '../settings/cloudflare_verify_screen.dart';
 import '../settings/download_queue_screen.dart';
 import '../settings/glossary_screen.dart';
+import '../settings/offline_dict_manager_screen.dart';
 import '../settings/settings_screen.dart';
 import '../settings/source_manager_screen.dart';
 import '../settings/token_stats_screen.dart';
@@ -123,6 +124,11 @@ GoRouter createAppRouter({String initialLocation = '/library'}) {
                   GoRoute(
                     path: 'stats',
                     builder: (context, state) => const TokenStatsScreen(),
+                  ),
+                  GoRoute(
+                    path: 'offline-dict',
+                    builder: (context, state) =>
+                        const OfflineDictManagerScreen(),
                   ),
                 ],
               ),

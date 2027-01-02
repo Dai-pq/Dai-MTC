@@ -248,6 +248,64 @@ class VietPhraseDictionaryStore {
     _ramCache.remove(dir.path);
   }
 
+  /// Đọc danh sách mục `key -> value` của 1 tầng từ điển (dùng `Isolate.run` khi tệp >= 64 KB).
+  Future<List<MapEntry<String, String>>> loadLayerEntries(
+    VietPhraseLayer layer,
+  ) async {
+    final raw = await readLayerText(layer);
+    if (raw.trim().isEmpty) return const [];
+    final isLuatNhan = layer == VietPhraseLayer.luatNhan;
+    Map<String, String> parseSync(String text) => isLuatNhan
+        ? VietPhraseDictionary.parseLuatNhanText(text, firstMeaningOnly: false)
+        : VietPhraseDictionary.parseKeyValueText(text, firstMeaningOnly: false);
+
+    final parsed = raw.length >= 64 * 1024
+        ? await Isolate.run(() => parseSync(raw))
+        : parseSync(raw);
+    return parsed.entries.toList();
+  }
+
+  /// Xóa đúng 1 mục theo `key` trong tầng từ điển mà vẫn bảo toàn các dòng & comment khác.
+  Future<bool> deleteSingleEntry(VietPhraseLayer layer, String rawKey) async {
+    final key = rawKey.trim();
+    if (key.isEmpty) return false;
+    final dir = await _resolveDir();
+    final file = File(p.join(dir.path, layer.fileName));
+    if (!await file.exists()) return false;
+
+    final existing = await file.readAsString();
+    final hadBom = existing.startsWith('\uFEFF');
+    final body = hadBom ? existing.substring(1) : existing;
+    final lines = body.isEmpty ? <String>[] : body.split(RegExp(r'\r?\n'));
+    while (lines.isNotEmpty && lines.last.isEmpty) {
+      lines.removeLast();
+    }
+
+    var removed = false;
+    final kept = <String>[];
+    for (final line in lines) {
+      final trimmed = line.trim();
+      if (trimmed.isNotEmpty &&
+          !trimmed.startsWith('#') &&
+          !trimmed.startsWith('//')) {
+        final eq = trimmed.indexOf('=');
+        if (eq > 0 && trimmed.substring(0, eq).trim() == key) {
+          removed = true;
+          continue;
+        }
+      }
+      kept.add(line);
+    }
+
+    if (!removed) return false;
+    final updated = kept.isEmpty
+        ? ''
+        : '${hadBom ? '\uFEFF' : ''}${kept.join('\n')}\n';
+    await file.writeAsString(updated);
+    _ramCache.remove(dir.path);
+    return true;
+  }
+
   /// Giải nén gói `.zip` từ bytes (trên Isolate riêng) và tự nhận diện 4 lớp từ điển chuẩn.
   Future<VietPhraseZipImportResult> importZipBytes(Uint8List zipBytes) async {
     if (zipBytes.length > maxZipBytes) {
@@ -421,13 +479,18 @@ class VietPhraseDictionaryStore {
     final lnRaw = await readLayerText(VietPhraseLayer.luatNhan);
     final vpRaw = await readLayerText(VietPhraseLayer.vietPhrase);
     final hvRaw = await readLayerText(VietPhraseLayer.hanViet);
-    final hasUserData = namesRaw.isNotEmpty ||
-        lnRaw.isNotEmpty ||
-        vpRaw.isNotEmpty ||
-        hvRaw.isNotEmpty;
+    final totalChars =
+        namesRaw.length + lnRaw.length + vpRaw.length + hvRaw.length;
     final VietPhraseDictionary dict;
-    if (!hasUserData) {
+    if (totalChars == 0) {
       dict = VietPhraseDictionary();
+    } else if (totalChars < 64 * 1024) {
+      dict = VietPhraseDictionary(
+        names: VietPhraseDictionary.parseKeyValueText(namesRaw),
+        luatNhan: VietPhraseDictionary.parseLuatNhanText(lnRaw),
+        vietPhrase: VietPhraseDictionary.parseKeyValueText(vpRaw),
+        hanViet: VietPhraseDictionary.parseKeyValueText(hvRaw),
+      );
     } else {
       dict = await Isolate.run(
         () => VietPhraseDictionary(
