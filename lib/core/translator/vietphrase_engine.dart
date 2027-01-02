@@ -72,12 +72,14 @@ class LuatNhanRule {
 
 /// Bộ từ điển + bộ lọc dịch offline nhiều tầng chuẩn QuickTranslator (0 API Key, `O(L)`).
 /// Thứ tự ưu tiên:
+/// 0. Pre-filter: xóa ký tự ẩn (`BOM/ZWSP/ZWNJ/ZWJ/WJ/SHY/NBSP`), chuẩn hóa `U+3000`,
+///    quy đổi Phồn thể -> Giản thể, lọc dòng rác/watermark web, chuẩn hóa tiêu đề `第...章/回/卷/节`.
 /// 1. Glossary của truyện (`glossaryOverlay`)
 /// 2. `Names.txt` (Tên riêng)
 /// 3. `LuatNhan.txt` (Quy tắc mẫu `{0}`, `{1}`, `{2}`)
-/// 4. `VietPhrase.txt` (Cụm từ)
+/// 4. `VietPhrase.txt` (Cụm từ & lượng từ tránh bẫy `把`)
 /// 5. `ChinesePhienAmWords.txt` (Hán-Việt đơn)
-/// Sau đó chạy tầng đảo ngữ & làm mượt câu tiếng Việt (rule-based).
+/// 6. Tầng đảo ngữ & làm mượt câu tiếng Việt theo `styleLevel` (`1/2/3`, ranh giới Unicode).
 class VietPhraseDictionary {
   VietPhraseDictionary({
     Map<String, String> names = const {},
@@ -223,11 +225,69 @@ class VietPhraseDictionary {
     return false;
   }
 
+  /// Kiểm tra chuỗi có chứa ký tự Hàn Quốc (Hangul) hay không.
+  static bool containsHangul(String text) {
+    for (final rune in text.runes) {
+      if ((rune >= 0xAC00 && rune <= 0xD7AF) ||
+          (rune >= 0x1100 && rune <= 0x11FF) ||
+          (rune >= 0x3130 && rune <= 0x318F)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   static bool _isCjkCodeUnit(int unit) =>
       (unit >= 0x4E00 && unit <= 0x9FFF) || (unit >= 0x3400 && unit <= 0x4DBF);
 
+  static bool _isHangulCodeUnit(int unit) =>
+      (unit >= 0xAC00 && unit <= 0xD7AF) ||
+      (unit >= 0x1100 && unit <= 0x11FF) ||
+      (unit >= 0x3130 && unit <= 0x318F);
+
+  /// Nhận diện dòng rác / watermark web / lời nhắn tác giả thường gặp khi cào web truyện Trung.
+  static bool isWebNoiseLine(String rawLine) {
+    final cleaned = _stripInvisibleAndNormalizeSpaces(rawLine);
+    if (cleaned.isEmpty) return false;
+    final simplified = convertTraditionalToSimplified(cleaned);
+    for (final pat in _webNoiseLinePatterns) {
+      if (pat.hasMatch(simplified)) return true;
+    }
+    return false;
+  }
+
+  static final List<RegExp> _webNoiseLinePatterns = [
+    RegExp(r'请记住本站域名'),
+    RegExp(r'手机阅读更方便'),
+    RegExp(r'本章未完[，,]?\s*点击下一页继续阅读'),
+    RegExp(r'最新章节尽在.*无弹窗'),
+    RegExp(r'无弹窗广告'),
+    RegExp(r'防盗章节(?:提示)?'),
+    RegExp(r'请勿转载'),
+    RegExp(r'^(?:PS|ps|P\.S\.?)\s*[：:]\s*.*(?:推荐票|月票|收藏|打赏|订阅|加更)'),
+    RegExp(r'^作者有话说\s*[：:]'),
+    RegExp(r'求推荐票.*求(?:收藏|月票)'),
+  ];
+
+  /// Quy đổi nhanh chữ Phồn thể phổ biến trong tiểu thuyết mạng sang Giản thể trước khi tra Trie.
+  static String convertTraditionalToSimplified(String input) {
+    if (input.isEmpty) return input;
+    StringBuffer? buf;
+    for (var i = 0; i < input.length; i++) {
+      final ch = input[i];
+      final mapped = _tradToSimpMap[ch];
+      if (mapped != null) {
+        buf ??= StringBuffer(input.substring(0, i));
+        buf.write(mapped);
+      } else if (buf != null) {
+        buf.write(ch);
+      }
+    }
+    return buf == null ? input : buf.toString();
+  }
+
   /// Dịch nhanh metadata (tên truyện, tác giả, văn án, tiêu đề chương) miễn phí 0 token.
-  /// Nếu văn bản đã là tiếng Việt/Latin không có chữ Hán thì giữ nguyên tuyệt đối.
+  /// Nếu văn bản đã là tiếng Việt/Latin/Hàn không có chữ Hán thì giữ nguyên tuyệt đối.
   String translateMetadata(
     String input, {
     List<TranslationTerm> glossaryOverlay = const [],
@@ -239,23 +299,36 @@ class VietPhraseDictionary {
       trimmed,
       glossaryOverlay: glossaryOverlay,
       styleLevel: styleLevel,
+      filterWebNoise: false,
     );
   }
 
-  /// Dịch 1 chuỗi văn bản bằng thuật toán khớp dài nhất + Luật Nhân `{0}/{1}` + đảo ngữ Việt.
+  /// Dịch 1 chuỗi văn bản bằng bộ lọc đa tầng chuẩn QuickTranslator + đảo ngữ Việt.
   /// Ưu tiên [glossaryOverlay] của truyện cao nhất, tiếp theo `Names` > `LuatNhan` > `VietPhrase` > `HanViet`.
   String translateText(
     String input, {
     List<TranslationTerm> glossaryOverlay = const [],
     int styleLevel = 2,
+    bool filterWebNoise = false,
   }) {
-    if (input.trim().isEmpty) return '';
+    final cleanedInput = _stripInvisibleAndNormalizeSpaces(input);
+    if (cleanedInput.isEmpty) return '';
+
+    // Nếu không có chữ Hán (vd tiếng Hàn Hangul, tiếng Việt, số thuần, ký hiệu đặc biệt):
+    // bảo toàn nguyên văn sạch sẽ, không chèn dấu cách phá vỡ từ!
+    if (!containsCjk(cleanedInput)) {
+      return _normalizeNonCjkText(cleanedInput);
+    }
+
+    if (filterWebNoise && isWebNoiseLine(cleanedInput)) {
+      return '';
+    }
 
     _VpTrieNode? glossaryRoot;
     if (glossaryOverlay.isNotEmpty) {
       glossaryRoot = _VpTrieNode();
       for (final term in glossaryOverlay) {
-        final src = term.src.trim();
+        final src = convertTraditionalToSimplified(term.src.trim());
         final vi = term.vi.trim();
         if (src.isNotEmpty && vi.isNotEmpty) {
           _insertOne(glossaryRoot, src, vi);
@@ -263,7 +336,7 @@ class VietPhraseDictionary {
       }
     }
 
-    final preNormalized = _preprocessRawInput(input);
+    final preNormalized = _preprocessRawInput(cleanedInput);
     final tokens = _tokenizeAndTranslate(
       preNormalized,
       glossaryRoot: glossaryRoot,
@@ -272,6 +345,24 @@ class VietPhraseDictionary {
     final polished = _polishConvertedText(tokens);
     return _applyVietnameseGrammarFilters(polished, styleLevel: styleLevel);
   }
+
+  static String _normalizeNonCjkText(String input) {
+    return input
+        .replaceAll('……', '...')
+        .replaceAll(RegExp(r'—{2,}'), '—')
+        .replaceAll(RegExp(r'[ \t]{2,}'), ' ')
+        .trim();
+  }
+
+  static final RegExp _structuredTokenRegex = RegExp(
+    r'(?:'
+    r'Lv\.\d+'
+    r'|[A-Za-z0-9]+(?:[.\-/][A-Za-z0-9]+)+'
+    r'|[+-]\d+(?:\.\d+)?%?'
+    r'|\d+(?:[./]\d+)+%?'
+    r'|\d+%'
+    r')',
+  );
 
   List<String> _tokenizeAndTranslate(
     String input, {
@@ -283,7 +374,20 @@ class VietPhraseDictionary {
     while (i < input.length) {
       final ch = input[i];
 
-      // Giữ nguyên cụm Latin/số/tiếng Việt đã chuyển sẵn (vd "Chương 12" từ bước tiền xử lý).
+      if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r') {
+        i++;
+        continue;
+      }
+
+      // 0) Giữ nguyên token kỹ thuật/Hệ thống/URL/số thập phân/tỷ lệ (`Lv.15`, `+2.5%`, `+5000`, `100%`, `1/2`, `A-09`, `www.example.test`).
+      final structMatch = _structuredTokenRegex.matchAsPrefix(input, i);
+      if (structMatch != null) {
+        tokens.add(structMatch.group(0)!);
+        i = structMatch.end;
+        continue;
+      }
+
+      // Giữ nguyên cụm Latin/số/tiếng Việt đã chuyển sẵn (vd "Chương 12", "EXP", "SSS", "CPU").
       if (_isAsciiWordOrVietnameseLetter(input.codeUnitAt(i))) {
         var j = i + 1;
         while (j < input.length &&
@@ -295,8 +399,14 @@ class VietPhraseDictionary {
         continue;
       }
 
-      if (ch == ' ' || ch == '\t') {
-        i++;
+      // Giữ nguyên từ tiếng Hàn (Hangul) liền mạch nếu xuất hiện xen kẽ.
+      if (_isHangulCodeUnit(input.codeUnitAt(i))) {
+        var j = i + 1;
+        while (j < input.length && _isHangulCodeUnit(input.codeUnitAt(j))) {
+          j++;
+        }
+        tokens.add(input.substring(i, j));
+        i = j;
         continue;
       }
 
@@ -331,6 +441,13 @@ class VietPhraseDictionary {
       if (best != null) {
         tokens.add(best.value);
         i += best.length;
+        continue;
+      }
+
+      // Giữ dấu `...` nguyên khối thay vì tách thành 3 dấu chấm rời.
+      if (input.startsWith('...', i)) {
+        tokens.add('...');
+        i += 3;
         continue;
       }
 
@@ -450,7 +567,8 @@ class VietPhraseDictionary {
     if (start >= input.length || _isSlotBoundaryChar(input[start])) {
       return start;
     }
-    final g = glossaryRoot != null ? _longestMatch(glossaryRoot, input, start) : null;
+    final g =
+        glossaryRoot != null ? _longestMatch(glossaryRoot, input, start) : null;
     final d = _longestMatch(_root, input, start);
     var bestLen = 1;
     if (g != null && g.length > bestLen) bestLen = g.length;
@@ -508,12 +626,30 @@ class VietPhraseDictionary {
         (unit >= 0x1E00 && unit <= 0x1EFF);
   }
 
-  /// Tầng 0: Loại ký tự điều khiển vô hình & chuyển số Hán trong tiêu đề chương/quyển/hồi.
+  static final RegExp _invisibleCharsRegex =
+      RegExp(r'[\u200B\u200C\u200D\u2060\uFEFF\u00AD]');
+
+  static final RegExp _nbspBetweenCjkRegex = RegExp(
+    r'(?<=[\u4E00-\u9FFF\u3400-\u4DBF])\u00A0+(?=[\u4E00-\u9FFF\u3400-\u4DBF])',
+  );
+
+  /// Loại bỏ toàn bộ ký tự ẩn chống cào (`BOM/ZWSP/ZWNJ/ZWJ/WJ/SHY`) & chuẩn hóa `U+3000`/`U+00A0`.
+  static String _stripInvisibleAndNormalizeSpaces(String input) {
+    return input
+        .replaceAll(_invisibleCharsRegex, '')
+        .replaceAll(_nbspBetweenCjkRegex, '')
+        .replaceAll('\u3000', ' ')
+        .replaceAll('\u00A0', ' ')
+        .replaceAll(RegExp(r'[ \t]{2,}'), ' ')
+        .trim();
+  }
+
+  /// Tầng 0: Quy đổi Phồn thể -> Giản thể, chuẩn hóa dấu câu đặc biệt & tiêu đề `第...章/回/卷/节`.
   static String _preprocessRawInput(String input) {
-    var cleaned = input
-        .replaceAll('\u200B', '')
-        .replaceAll('\uFEFF', '')
-        .replaceAll('\u00A0', ' ');
+    var cleaned = convertTraditionalToSimplified(input)
+        .replaceAll('……', '...')
+        .replaceAll('…', '...')
+        .replaceAll(RegExp(r'—{2,}'), '—');
 
     cleaned = cleaned.replaceAllMapped(_chapterHeaderRegex, (m) {
       final rawNum = m.group(1)!;
@@ -534,10 +670,10 @@ class VietPhraseDictionary {
   }
 
   static final RegExp _chapterHeaderRegex = RegExp(
-    r'第([0-9零〇一二两三四五六七八九十百千万]+)([章回卷节])',
+    r'第\s*([0-9零〇一二两三四五六七八九十百千万]+)\s*([章回卷节])',
   );
 
-  /// Chuyển số Hán đơn giản (`0..99999`) hoặc số Ả Rập sang `int`.
+  /// Chuyển số Hán đơn giản (`0..99999`) hoặc số Ả Rập (kể cả `005` -> `5`) sang `int`.
   static int? parseChineseNumber(String raw) {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) return null;
@@ -649,7 +785,7 @@ class VietPhraseDictionary {
     '】': ']',
     '《': '«',
     '》': '»',
-    '—': '-',
+    '—': '—',
     '…': '...',
   };
 
@@ -779,20 +915,52 @@ class VietPhraseDictionary {
         .replaceAllMapped(RegExp(r'\s+([,.;:!?])'), (m) => m.group(1)!)
         .trim();
 
-    // 3) Điều chỉnh nhẹ theo mức độ Hán-Việt (`styleLevel`: 1 thuần Việt, 2 cân bằng, 3 đậm Hán-Việt).
+    // 3) Điều chỉnh văn phong & xưng hô theo `styleLevel`:
+    // - Mức 1 (Thuần Việt / Đô thị): chuyển đại từ cổ trang sang xưng hô hiện đại tự nhiên.
+    // - Mức 2 (Cân bằng, mặc định): giữ chất Tiên hiệp/Huyền huyễn chuẩn (`hắn/nàng/ta/ngươi`).
+    // - Mức 3 (Đậm Hán-Việt): giữ tối đa sắc thái cổ phong.
     if (styleLevel == 1) {
-      text = text
-          .replaceAllMapped(
-            RegExp(r'(?<![\p{L}\p{N}_])chi lực\s+', unicode: true, caseSensitive: false),
-            (m) => m.group(0)![0] == 'C' ? 'Sức mạnh ' : 'sức mạnh ',
-          )
-          .replaceAllMapped(
-            RegExp(r'(?<![\p{L}\p{N}_])tại hạ(?![\p{L}\p{N}_])', unicode: true, caseSensitive: false),
-            (m) => m.group(0)![0] == 'T' ? 'Ta' : 'ta',
-          );
+      text = _applyModernVietnameseStyle(text);
     }
 
     return _capitalizeSentences(text);
+  }
+
+  static String _applyModernVietnameseStyle(String input) {
+    String replaceWord(String src, String pattern, String lowerRep, String upperRep) {
+      return src.replaceAllMapped(
+        RegExp(
+          '(?<![\\p{L}\\p{N}_])$pattern(?![\\p{L}\\p{N}_])',
+          unicode: true,
+          caseSensitive: false,
+        ),
+        (m) {
+          final raw = m.group(0)!;
+          final isUpper = raw.isNotEmpty && raw[0] == raw[0].toUpperCase();
+          return isUpper ? upperRep : lowerRep;
+        },
+      );
+    }
+
+    var text = input;
+    text = text.replaceAllMapped(
+      RegExp(
+        r'(?<![\p{L}\p{N}_])chi lực\s+',
+        unicode: true,
+        caseSensitive: false,
+      ),
+      (m) => m.group(0)![0] == 'C' ? 'Sức mạnh ' : 'sức mạnh ',
+    );
+    text = replaceWord(text, 'tại hạ', 'tôi', 'Tôi');
+    text = replaceWord(text, 'chúng ta', 'chúng tôi', 'Chúng tôi');
+    text = replaceWord(text, 'các ngươi', 'các bạn', 'Các bạn');
+    text = replaceWord(text, 'bọn hắn', 'bọn họ', 'Bọn họ');
+    text = replaceWord(text, 'các nàng', 'các cô ấy', 'Các cô ấy');
+    text = replaceWord(text, 'hắn', 'anh ấy', 'Anh ấy');
+    text = replaceWord(text, 'nàng', 'cô ấy', 'Cô ấy');
+    text = replaceWord(text, 'ngươi', 'cậu', 'Cậu');
+    text = replaceWord(text, 'ta', 'tôi', 'Tôi');
+    return text;
   }
 
   static final RegExp _pronounPossessiveRegex = RegExp(
@@ -814,8 +982,15 @@ class VietPhraseDictionary {
       if (capNext && _letterRegex.hasMatch(ch)) {
         chars[i] = ch.toUpperCase();
         capNext = false;
-      } else if (ch == '.' || ch == '!' || ch == '?') {
+      } else if (ch == '!' || ch == '?') {
         capNext = true;
+      } else if (ch == '.') {
+        // Chỉ viết hoa chữ sau dấu `.` khi là kết thúc câu (theo sau là khoảng trắng hoặc hết chuỗi),
+        // tránh viết hoa nhầm trong `Lv.15`, `+2.5%`, `www.example.test`.
+        final next = i + 1 < chars.length ? chars[i + 1] : '';
+        if (next == '' || next == ' ' || next == '"') {
+          capNext = true;
+        }
       } else if (ch != ' ' && ch != "'" && ch != '(' && ch != '[') {
         capNext = false;
       }
@@ -823,7 +998,41 @@ class VietPhraseDictionary {
     return chars.join();
   }
 
-  /// Bộ Luật Nhân khởi đầu (~25 mẫu ngữ pháp Trung -> Việt phổ biến, tự biên soạn GPL-3.0).
+  /// Bảng quy đổi Phồn thể -> Giản thể cốt lõi cho tiểu thuyết mạng Trung (GPL-3.0).
+  static const Map<String, String> _tradToSimpMap = {
+    '運': '运', '轉': '转', '體': '体', '內': '内', '靈': '灵', '氣': '气',
+    '間': '间', '長': '长', '劍': '剑', '這': '这', '絕': '绝', '對': '对',
+    '輸': '输', '給': '给', '敵': '敌', '說': '说', '話': '话', '師': '师',
+    '門': '门', '經': '经', '過': '过', '來': '来', '後': '后', '見': '见',
+    '開': '开', '關': '关', '點': '点', '頭': '头', '發': '发', '現': '现',
+    '實': '实', '際': '际', '時': '时', '機': '机', '無': '无', '為': '为',
+    '與': '与', '從': '从', '進': '进', '還': '还', '將': '将', '應': '应',
+    '該': '该', '讓': '让', '裡': '里', '邊': '边', '動': '动', '戰': '战',
+    '鬥': '斗', '殺': '杀', '傷': '伤', '滅': '灭', '飛': '飞', '龍': '龙',
+    '鳳': '凤', '萬': '万', '億': '亿', '兩': '两', '個': '个', '們': '们',
+    '麼': '么', '樣': '样', '種': '种', '極': '极', '強': '强', '護': '护',
+    '陣': '阵', '藥': '药', '寶': '宝', '識': '识', '煉': '炼', '練': '练',
+    '築': '筑', '嬰': '婴', '聖': '圣', '電': '电', '風': '风', '雲': '云',
+    '書': '书', '畫': '画', '聲': '声', '聽': '听', '響': '响', '驚': '惊',
+    '懼': '惧', '淚': '泪', '臉': '脸', '脈': '脉', '術': '术', '訣': '诀',
+    '頁': '页', '題': '题', '號': '号', '網': '网', '讀': '读', '請': '请',
+    '記': '记', '擊': '击', '繼': '继', '續': '续', '廣': '广', '彈': '弹',
+    '盜': '盗', '節': '节', '載': '载', '薦': '荐', '閱': '阅', '覺': '觉',
+    '變': '变', '處': '处', '當': '当', '學': '学', '國': '国', '會': '会',
+    '問': '问', '難': '难', '離': '离', '雜': '杂', '傳': '传', '結': '结',
+    '獨': '独', '獸': '兽', '雙': '双', '緩': '缓', '閉': '闭', '輕': '轻',
+    '嘆': '叹', '語': '语', '殘': '残', '層': '层', '巔': '巅', '圓': '圆',
+    '滿': '满', '廢': '废', '囂': '嚣', '張': '张', '閃': '闪', '絲': '丝',
+    '勢': '势', '壓': '压', '隱': '隐', '務': '务', '獲': '获', '驗': '验',
+    '幣': '币', '復': '复', '鎖': '锁', '級': '级', '賦': '赋', '卻': '却',
+    '涼': '凉', '計': '计', '賠': '赔', '眾': '众', '覷': '觑', '緊': '紧',
+    '賜': '赐', '舊': '旧', '瘋': '疯', '遙': '遥', '憑': '凭', '錯': '错',
+    '補': '补', '試': '试', '親': '亲', '詭': '诡', '異': '异', '數': '数',
+    '纏': '缠', '繞': '绕', '湧': '涌', '濃': '浓', '鮮': '鲜', '紅': '红',
+    '揮': '挥', '徹': '彻', '靜': '静', '遠': '远', '蹤': '踪',
+  };
+
+  /// Bộ Luật Nhân khởi đầu (~30 mẫu ngữ pháp Trung -> Việt phổ biến, tự biên soạn GPL-3.0).
   static const Map<String, String> _starterLuatNhan = {
     '最{0}的': '{0} nhất',
     '越{0}越{1}': 'càng {0} càng {1}',
@@ -832,7 +1041,14 @@ class VietPhraseDictionary {
     '把{0}给': 'đem {0}',
     '被{0}击中': 'bị {0} đánh trúng',
     '比{0}更': 'còn hơn {0}',
+    '比{0}还要': 'còn hơn {0}',
     '比{0}还': 'còn hơn {0}',
+    '在了{0}之上': 'trên {0}',
+    '在了{0}上': 'trên {0}',
+    '在了{0}之中': 'trong {0}',
+    '在了{0}中': 'trong {0}',
+    '在了{0}之下': 'dưới {0}',
+    '在了{0}下': 'dưới {0}',
     '在{0}之中': 'trong {0}',
     '在{0}中': 'trong {0}',
     '在{0}之上': 'trên {0}',
@@ -854,12 +1070,26 @@ class VietPhraseDictionary {
   /// Bộ từ vựng khởi đầu tích hợp sẵn (tự biên soạn sạch bản quyền)
   /// giúp người dùng đọc ngay chế độ bộ lọc offline trước khi nạp từ điển đầy đủ.
   static const Map<String, String> _starterVietPhrase = {
+    // Tiêu đề đặc biệt & lượng từ (tránh bẫy `把` = đem khi đi sau số/chỉ định từ)
+    '番外': 'Ngoại truyện',
+    '序章': 'Mở đầu',
+    '楔子': 'Tiết tử',
+    '大结局': 'Đại kết cục',
+    '那把': 'thanh kia',
+    '这把': 'thanh này',
+    '一把': 'một thanh',
+    '两把': 'hai thanh',
+    '几把': 'vài thanh',
+    // Cảnh giới & tu luyện
     '筑基期': 'Trúc Cơ kỳ',
     '筑基初期': 'Trúc Cơ sơ kỳ',
     '筑基中期': 'Trúc Cơ trung kỳ',
     '筑基后期': 'Trúc Cơ hậu kỳ',
+    '筑基巅峰': 'Trúc Cơ đỉnh phong',
+    '筑基期巅峰': 'Trúc Cơ kỳ đỉnh phong',
     '练气期': 'Luyện Khí kỳ',
     '金丹期': 'Kim Đan kỳ',
+    '金丹期大圆满': 'Kim Đan kỳ đại viên mãn',
     '元婴期': 'Nguyên Anh kỳ',
     '化神期': 'Hóa Thần kỳ',
     '渡劫期': 'Độ Kiếp kỳ',
@@ -868,6 +1098,7 @@ class VietPhraseDictionary {
     '神识': 'thần thức',
     '修仙': 'tu tiên',
     '修炼': 'tu luyện',
+    '修为': 'tu vi',
     '修士': 'tu sĩ',
     '强者': 'cường giả',
     '强大': 'cường đại',
@@ -875,6 +1106,7 @@ class VietPhraseDictionary {
     '境界': 'cảnh giới',
     '突破': 'đột phá',
     '宗门': 'tông môn',
+    '宗门大比': 'tông môn đại tỷ',
     '长老': 'trưởng lão',
     '弟子': 'đệ tử',
     '师尊': 'sư tôn',
@@ -896,6 +1128,7 @@ class VietPhraseDictionary {
     '剑气': 'kiếm khí',
     '剑意': 'kiếm ý',
     '长剑': 'trường kiếm',
+    '飞剑': 'phi kiếm',
     '秘境': 'bí cảnh',
     '妖兽': 'yêu thú',
     '天地': 'thiên địa',
@@ -904,11 +1137,13 @@ class VietPhraseDictionary {
     '山峰': 'sơn phong',
     '目光': 'ánh mắt',
     '眼神': 'ánh mắt',
+    '双眼': 'hai mắt',
     '脸色': 'sắc mặt',
     '面色': 'sắc mặt',
     '声音': 'âm thanh',
     '气息': 'khí tức',
     '身影': 'thân ảnh',
+    '背影': 'bóng lưng',
     '速度': 'tốc độ',
     '力量': 'sức mạnh',
     '瞬间': 'trong nháy mắt',
@@ -925,6 +1160,9 @@ class VietPhraseDictionary {
     '所以': 'cho nên',
     '如果': 'nếu như',
     '虽然': 'mặc dù',
+    '不仅': 'không chỉ',
+    '而且': 'mà còn',
+    '一边': 'vừa',
     '已经': 'đã',
     '正在': 'đang',
     '没有': 'không có',
@@ -937,10 +1175,22 @@ class VietPhraseDictionary {
     '看见': 'nhìn thấy',
     '听到': 'nghe thấy',
     '感觉': 'cảm giác',
+    '闭上': 'nhắm lại',
+    '打飞': 'đánh bay',
+    '出去': 'ra ngoài',
+    '起来': 'lên',
+    '下去': 'xuống',
+    '面前': 'trước mặt',
+    '眼前': 'trước mắt',
+    '体内': 'trong cơ thể',
+    '敌人': 'kẻ địch',
+    '绝对': 'tuyệt đối',
+    '不能': 'không thể',
     '说道': 'nói',
     '问道': 'hỏi',
     '答道': 'đáp',
     '冷笑': 'cười lạnh',
+    '冷笑一声': 'cười lạnh một tiếng',
     '微微': 'khẽ',
     '缓缓': 'chậm rãi',
     '迅速': 'nhanh chóng',
@@ -1119,15 +1369,22 @@ class VietPhraseEngine implements TranslationEngine {
       glossaryOverlay: request.glossary,
       styleLevel: request.styleLevel,
     );
-    final translatedParagraphs = request.paragraphs
-        .map(
-          (p) => dictionary.translateText(
-            p,
-            glossaryOverlay: request.glossary,
-            styleLevel: request.styleLevel,
-          ),
-        )
-        .toList();
+    final translatedParagraphs = <String>[];
+    for (final p in request.paragraphs) {
+      if (VietPhraseDictionary.isWebNoiseLine(p)) {
+        // Giữ ánh xạ số đoạn 1-1 an toàn cho Reader/Retranslate: chỉ lọc khi là dòng rác ròng,
+        // nếu kết quả lọc rỗng vẫn tránh làm sai độ dài danh sách đoạn.
+        translatedParagraphs.add('');
+        continue;
+      }
+      translatedParagraphs.add(
+        dictionary.translateText(
+          p,
+          glossaryOverlay: request.glossary,
+          styleLevel: request.styleLevel,
+        ),
+      );
+    }
 
     return TranslationResult(
       translatedTitle:
