@@ -1517,105 +1517,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     ReaderColorTheme theme,
     String title,
   ) {
-    return SelectionArea(
-      child: SingleChildScrollView(
-        controller: _scrollController,
-        padding: const EdgeInsets.fromLTRB(20, 8, 20, 48),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              title,
-              style: TextStyle(
-                color: theme.foreground,
-                fontSize: settings.fontSize + 4,
-                fontWeight: FontWeight.bold,
-                fontFamily: settings.fontFamily,
-              ),
-            ),
-            const SizedBox(height: 18),
-            if (_translatingActiveChapter)
-              ValueListenableBuilder<String?>(
-                valueListenable: _streamingPreviewNotifier,
-                builder: (context, preview, _) => Text(
-                  (preview?.isNotEmpty == true)
-                      ? preview!
-                      : (_renderedText.isNotEmpty
-                          ? _renderedText
-                          : (_fetchError ?? '(Chương chưa tải nội dung)')),
-                  style: TextStyle(
-                    color: theme.foreground,
-                    fontSize: settings.fontSize,
-                    height: settings.lineHeight,
-                    fontFamily: settings.fontFamily,
-                  ),
-                ),
-              )
-            else if (!_showOriginal &&
-                _content?.hasTranslation == true &&
-                _renderedText.isNotEmpty)
-              ..._buildInteractiveTranslatedParagraphs(settings, theme)
-            else
-              Text(
-                _renderedText.isNotEmpty
-                    ? _renderedText
-                    : (_fetchError ?? '(Chương chưa tải nội dung)'),
-                style: TextStyle(
-                  color: theme.foreground,
-                  fontSize: settings.fontSize,
-                  height: settings.lineHeight,
-                  fontFamily: settings.fontFamily,
-                ),
-              ),
-            if (_fetchError != null || _renderedText.isEmpty) ...[
-              const SizedBox(height: 16),
-              FilledButton.icon(
-                onPressed: () =>
-                    _loadChapter(_activeChapterId, forceFetch: true),
-                icon: const Icon(Icons.refresh),
-                label: const Text('Thử tải lại chương'),
-              ),
-            ],
-            const SizedBox(height: 32),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                OutlinedButton(
-                  onPressed:
-                      _currentIndex > 0 ? () => _goRelativeChapter(-1) : null,
-                  child: const Text('Chương trước'),
-                ),
-                OutlinedButton(
-                  onPressed: (_currentIndex >= 0 &&
-                          _currentIndex < _chapters.length - 1)
-                      ? () => _goRelativeChapter(1)
-                      : null,
-                  child: const Text('Chương sau'),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-  List<Widget> _buildInteractiveTranslatedParagraphs(
-    ReaderSettings settings,
-    ReaderColorTheme theme,
-  ) {
-    final paras = _renderedTranslatedParagraphs.isNotEmpty
-        ? _renderedTranslatedParagraphs
-        : _renderedText
-            .split('\n\n')
-            .where((p) => p.trim().isNotEmpty)
-            .toList();
-    final rawParas = _bilingualMode
-        ? (_content?.rawText ?? '')
-            .split(RegExp(r'\r?\n+'))
-            .where((p) => p.trim().isNotEmpty)
-            .toList()
-        : const <String>[];
-    final style = TextStyle(
+    final textStyle = TextStyle(
       color: theme.foreground,
       fontSize: settings.fontSize,
       height: settings.lineHeight,
@@ -1627,27 +1529,173 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       height: settings.lineHeight * 0.92,
       fontFamily: settings.fontFamily,
     );
-    return [
-      for (var i = 0; i < paras.length; i++)
-        if (paras[i].trim().isNotEmpty)
-          GestureDetector(
-            behavior: HitTestBehavior.translucent,
-            onLongPress: () => _promptAndRetranslateParagraph(i),
-            child: Padding(
-              padding: const EdgeInsets.only(bottom: 14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+
+    final isTranslatedView = !_translatingActiveChapter &&
+        !_showOriginal &&
+        _content?.hasTranslation == true &&
+        _renderedText.isNotEmpty;
+
+    final List<({int originalIndex, String text})> translatedItems;
+    final List<String> bilingualRawParas;
+    final List<String> plainParas;
+    if (isTranslatedView) {
+      final paras = _renderedTranslatedParagraphs.isNotEmpty
+          ? _renderedTranslatedParagraphs
+          : _renderedText
+              .split('\n\n')
+              .where((p) => p.trim().isNotEmpty)
+              .toList();
+      translatedItems = [
+        for (var i = 0; i < paras.length; i++)
+          if (paras[i].trim().isNotEmpty) (originalIndex: i, text: paras[i]),
+      ];
+      bilingualRawParas = _bilingualMode
+          ? (_content?.rawText ?? '')
+              .split(RegExp(r'\r?\n+'))
+              .where((p) => p.trim().isNotEmpty)
+              .toList()
+          : const <String>[];
+      plainParas = const <String>[];
+    } else if (!_translatingActiveChapter && _renderedText.isNotEmpty) {
+      translatedItems = const [];
+      bilingualRawParas = const <String>[];
+      plainParas = _renderedText
+          .split(RegExp(r'\r?\n+'))
+          .where((p) => p.trim().isNotEmpty)
+          .toList();
+    } else {
+      translatedItems = const [];
+      bilingualRawParas = const <String>[];
+      plainParas = const <String>[];
+    }
+
+    // PERF-02 (#6): Ảo hóa cuộn dọc bằng CustomScrollView + SliverList.builder
+    // để chương dài >10.000 chữ hoặc chế độ Song ngữ chỉ dựng các đoạn quanh viewport.
+    return SelectionArea(
+      child: CustomScrollView(
+        controller: _scrollController,
+        slivers: [
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 18),
+            sliver: SliverToBoxAdapter(
+              child: Text(
+                title,
+                style: TextStyle(
+                  color: theme.foreground,
+                  fontSize: settings.fontSize + 4,
+                  fontWeight: FontWeight.bold,
+                  fontFamily: settings.fontFamily,
+                ),
+              ),
+            ),
+          ),
+          if (_translatingActiveChapter)
+            SliverPadding(
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              sliver: SliverToBoxAdapter(
+                child: ValueListenableBuilder<String?>(
+                  valueListenable: _streamingPreviewNotifier,
+                  builder: (context, preview, _) => Text(
+                    (preview?.isNotEmpty == true)
+                        ? preview!
+                        : (_renderedText.isNotEmpty
+                            ? _renderedText
+                            : (_fetchError ?? '(Chương chưa tải nội dung)')),
+                    style: textStyle,
+                  ),
+                ),
+              ),
+            )
+          else if (isTranslatedView)
+            SliverPadding(
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              sliver: SliverList.builder(
+                itemCount: translatedItems.length,
+                itemBuilder: (context, idx) {
+                  final item = translatedItems[idx];
+                  final origIdx = item.originalIndex;
+                  return GestureDetector(
+                    behavior: HitTestBehavior.translucent,
+                    onLongPress: () => _promptAndRetranslateParagraph(origIdx),
+                    child: Padding(
+                      padding: const EdgeInsets.only(bottom: 14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(item.text, style: textStyle),
+                          if (_bilingualMode &&
+                              origIdx < bilingualRawParas.length) ...[
+                            const SizedBox(height: 4),
+                            Text(bilingualRawParas[origIdx], style: rawStyle),
+                          ],
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            )
+          else if (plainParas.isNotEmpty)
+            SliverPadding(
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              sliver: SliverList.builder(
+                itemCount: plainParas.length,
+                itemBuilder: (context, idx) => Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Text(plainParas[idx], style: textStyle),
+                ),
+              ),
+            )
+          else
+            SliverPadding(
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              sliver: SliverToBoxAdapter(
+                child: Text(
+                  _fetchError ?? '(Chương chưa tải nội dung)',
+                  style: textStyle,
+                ),
+              ),
+            ),
+          if (_fetchError != null || _renderedText.isEmpty)
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
+              sliver: SliverToBoxAdapter(
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: FilledButton.icon(
+                    onPressed: () =>
+                        _loadChapter(_activeChapterId, forceFetch: true),
+                    icon: const Icon(Icons.refresh),
+                    label: const Text('Thử tải lại chương'),
+                  ),
+                ),
+              ),
+            ),
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(20, 32, 20, 48),
+            sliver: SliverToBoxAdapter(
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text(paras[i], style: style),
-                  if (_bilingualMode && i < rawParas.length) ...[
-                    const SizedBox(height: 4),
-                    Text(rawParas[i], style: rawStyle),
-                  ],
+                  OutlinedButton(
+                    onPressed:
+                        _currentIndex > 0 ? () => _goRelativeChapter(-1) : null,
+                    child: const Text('Chương trước'),
+                  ),
+                  OutlinedButton(
+                    onPressed: (_currentIndex >= 0 &&
+                            _currentIndex < _chapters.length - 1)
+                        ? () => _goRelativeChapter(1)
+                        : null,
+                    child: const Text('Chương sau'),
+                  ),
                 ],
               ),
             ),
           ),
-    ];
+        ],
+      ),
+    );
   }
 }
 
