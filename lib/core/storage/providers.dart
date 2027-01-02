@@ -45,20 +45,21 @@ final vietPhraseDictionaryProvider =
   return TranslationEngineFactory.sharedVietPhraseStore.loadDictionary();
 });
 
+/// Giá trị khởi tạo đã nạp sẵn lúc mở app cho [autoConvertMetadataProvider]
+/// (tránh bắn query SQLite đồng thời ngay trong frame `build()` đầu tiên).
+final autoConvertMetadataInitialProvider = Provider<bool>((ref) => true);
+
 /// Lưu bền vững trạng thái bật/tắt tự động lọc metadata (tên truyện, tác giả,
 /// văn án, mục lục) bằng bộ lọc offline 0 đồng vào `app_settings` (không đổi schema DB).
 class AutoConvertMetadataNotifier extends StateNotifier<bool> {
-  AutoConvertMetadataNotifier([this._repo]) : super(true) {
-    if (_repo != null) {
-      unawaited(_restore());
-    }
-  }
+  AutoConvertMetadataNotifier([this._repo, bool initialValue = true])
+      : super(initialValue);
 
   final BookRepository? _repo;
 
   static const settingKey = 'reader.auto_convert_metadata';
 
-  Future<void> _restore() async {
+  Future<void> restoreFromRepo() async {
     final repo = _repo;
     if (repo == null) return;
     try {
@@ -87,7 +88,8 @@ final autoConvertMetadataProvider =
   } catch (_) {
     repo = null;
   }
-  return AutoConvertMetadataNotifier(repo);
+  final initial = ref.watch(autoConvertMetadataInitialProvider);
+  return AutoConvertMetadataNotifier(repo, initial);
 });
 
 /// Provider cơ sở dữ liệu SQLite (cần override tại `main()` hoặc trong test).

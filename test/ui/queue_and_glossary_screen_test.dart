@@ -388,7 +388,7 @@ void main() {
     );
 
     final restored = AutoConvertMetadataNotifier(repo);
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await restored.restoreFromRepo();
     expect(restored.state, isFalse);
 
     restored.setEnabled(true);
