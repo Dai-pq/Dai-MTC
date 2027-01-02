@@ -17,7 +17,31 @@ import 'queue_executor.dart';
 const String kNewChapterTaskUniqueName = 'opennovel_new_chapter_check';
 const String kNewChapterTaskName = 'checkNewChapters';
 const String kBackgroundQueueTaskName = 'runDownloadQueueSession';
+const int kMaxBackgroundQueueRetries = 6;
 const String kAutoCheckSettingKey = 'checker.auto_enabled';
+const String kWindowsStartupLastCheckKey =
+    'checker.windows_last_startup_check_at';
+
+String backgroundQueueRetrySettingKey(String sessionId) =>
+    'queue.bg_retry_count.$sessionId';
+
+@immutable
+class BackgroundQueueTaskResult {
+  const BackgroundQueueTaskResult({
+    required this.summary,
+    required this.pendingCount,
+    required this.retryCount,
+    required this.shouldRetry,
+  });
+
+  final QueueRunSummary summary;
+  final int pendingCount;
+  final int retryCount;
+  final bool shouldRetry;
+
+  // false asks WorkManager to retry the same unique work with its OS constraints.
+  bool get workmanagerSuccess => !shouldRetry;
+}
 
 /// Driver trừu tượng cho thông báo cục bộ (Android & Windows), dễ mock trong unit test.
 abstract interface class AppNotificationDriver {
@@ -189,10 +213,23 @@ void openNovelWorkmanagerDispatcher() {
           db: database.db,
           executor: executor.execute,
         );
-        await worker.runSession(sessionId);
-        return true;
+        final result = await NewChapterBackgroundScheduler.runBackgroundQueueTask(
+          database: database,
+          sessionId: sessionId,
+          worker: worker,
+        );
+        return result.workmanagerSuccess;
       } catch (_) {
-        return false;
+        // Nếu DB đã mở, dùng chung bộ đếm retry bền vững để thử lại có giới hạn
+        // (vd lỗi SQLITE_BUSY/mạng bất ngờ) thay vì dừng ngay hoặc lặp vô hạn.
+        if (database != null && database.db.isOpen) {
+          return NewChapterBackgroundScheduler.consumeErrorRetryOrStop(
+            database: database,
+            sessionId: sessionId,
+          );
+        }
+        // DB không mở được (thiếu/hỏng file): dừng an toàn tránh đốt pin vô hạn.
+        return true;
       } finally {
         await database?.close();
       }
@@ -223,17 +260,123 @@ void openNovelWorkmanagerDispatcher() {
 
 /// Khởi tạo lịch kiểm tra chương mới theo nền tảng:
 /// - Android: đăng ký `Workmanager` định kỳ 6 giờ (chỉ chạy khi có mạng).
-/// - Windows: kiểm tra nhẹ 1 lần không chặn UI lúc khởi động nếu người dùng bật.
+/// - Windows: chờ 10 giây rồi kiểm tra nếu đã qua cooldown 6 giờ, không chặn UI.
 class NewChapterBackgroundScheduler {
   static bool _wmInitialized = false;
 
-  static Future<void> initializeOnStartup(AppDatabase database) async {
+  static Future<BackgroundQueueTaskResult> runBackgroundQueueTask({
+    required AppDatabase database,
+    required String sessionId,
+    required DownloadQueueWorker worker,
+    int maxRetries = kMaxBackgroundQueueRetries,
+  }) async {
+    final summary = await worker.runSession(sessionId);
+    final rows = await database.db.rawQuery(
+      "SELECT COUNT(*) AS cnt FROM download_queue WHERE session_id = ? AND status = 'pending'",
+      [sessionId],
+    );
+    final pendingCount = (rows.first['cnt'] as int?) ?? 0;
+    final repo = BookRepository(database.db);
+    final retryKey = backgroundQueueRetrySettingKey(sessionId);
+    final storedRetry = int.tryParse(await repo.getSetting(retryKey) ?? '') ?? 0;
+    var retryCount = storedRetry < 0 ? 0 : storedRetry;
+    var shouldRetry = false;
+
+    switch (summary.stopReason) {
+      case QueueStopReason.completed:
+      case QueueStopReason.chapterBudgetReached:
+      case QueueStopReason.tokenBudgetReached:
+        retryCount = 0;
+        await repo.setSetting(retryKey, '0');
+        break;
+      case QueueStopReason.paused:
+        // Fatal errors, manual pauses and deleted sessions never auto-resume.
+        break;
+      case QueueStopReason.constraintsNotMet:
+      case QueueStopReason.systemTimeout:
+        if (pendingCount <= 0 || summary.completedInRun > 0) {
+          // Only consecutive runs without progress consume the retry allowance.
+          retryCount = 0;
+          shouldRetry = pendingCount > 0;
+        } else {
+          final retryLimit = maxRetries < 0 ? 0 : maxRetries;
+          final nextRetry = retryCount + 1;
+          shouldRetry = nextRetry <= retryLimit;
+          retryCount = shouldRetry ? nextRetry : retryLimit;
+        }
+        await repo.setSetting(retryKey, retryCount.toString());
+        break;
+    }
+
+    return BackgroundQueueTaskResult(
+      summary: summary,
+      pendingCount: pendingCount,
+      retryCount: retryCount,
+      shouldRetry: shouldRetry,
+    );
+  }
+
+  /// Tiêu thụ 1 lượt retry bền vững khi tác vụ nền gặp ngoại lệ bất ngờ sau khi mở DB.
+  /// Trả `false` để WorkManager retry khi còn hạn mức; trả `true` (dừng) khi chạm trần
+  /// hoặc khi không thể cập nhật bộ đếm (DB hỏng/đã đóng).
+  static Future<bool> consumeErrorRetryOrStop({
+    required AppDatabase database,
+    required String sessionId,
+    int maxRetries = kMaxBackgroundQueueRetries,
+  }) async {
+    try {
+      if (!database.db.isOpen) return true;
+      final repo = BookRepository(database.db);
+      final retryKey = backgroundQueueRetrySettingKey(sessionId);
+      final storedRetry =
+          int.tryParse(await repo.getSetting(retryKey) ?? '') ?? 0;
+      final current = storedRetry < 0 ? 0 : storedRetry;
+      final retryLimit = maxRetries < 0 ? 0 : maxRetries;
+      final nextRetry = current + 1;
+      final shouldRetry = nextRetry <= retryLimit;
+      final persisted = shouldRetry ? nextRetry : retryLimit;
+      await repo.setSetting(retryKey, persisted.toString());
+      return !shouldRetry;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  static Future<void> initializeOnStartup(
+    AppDatabase database, {
+    TargetPlatform? platformOverride,
+    Duration windowsStartupDelay = const Duration(seconds: 10),
+    Duration windowsCooldown = const Duration(hours: 6),
+    DateTime Function()? clock,
+    Future<void> Function(Duration)? delayFn,
+    AppNotificationDriver? notificationDriver,
+    SecretStore? secretStore,
+    SourceService Function(SecureSourceCookieStore? cookieStore)?
+        sourceServiceFactory,
+    Future<NewChapterCheckReport> Function(NewChapterCheckRunner runner)? runCheck,
+  }) async {
     if (kIsWeb) return;
+    final platform = platformOverride ?? defaultTargetPlatform;
+    if (platform == TargetPlatform.windows) {
+      unawaited(runWindowsStartupCheckIfDue(
+        database,
+        windowsStartupDelay: windowsStartupDelay,
+        windowsCooldown: windowsCooldown,
+        clock: clock,
+        delayFn: delayFn,
+        notificationDriver: notificationDriver,
+        secretStore: secretStore,
+        sourceServiceFactory: sourceServiceFactory,
+        runCheck: runCheck,
+      ));
+      return;
+    }
+
     final repo = BookRepository(database.db);
     final enabledRaw = await repo.getSetting(kAutoCheckSettingKey);
     final enabled = enabledRaw == null ? true : enabledRaw == '1';
 
-    final driver = FlutterLocalNotificationDriver();
+    final driver = notificationDriver ?? FlutterLocalNotificationDriver();
     await driver.initialize();
 
     if (!enabled) {
@@ -241,26 +384,92 @@ class NewChapterBackgroundScheduler {
       return;
     }
 
-    if (defaultTargetPlatform == TargetPlatform.android) {
+    if (platform == TargetPlatform.android) {
       await schedulePeriodicCheck();
-    } else if (defaultTargetPlatform == TargetPlatform.windows) {
-      // Kiểm tra nền không chặn luồng khởi động UI trên Windows.
+    }
+  }
+
+  /// Có thể await trong test; mọi lỗi khởi động/nền đều được bỏ qua an toàn.
+  /// Trả false nếu bị bỏ qua hoặc lỗi trước khi hoàn tất lượt kiểm tra.
+  static Future<bool> runWindowsStartupCheckIfDue(
+    AppDatabase database, {
+    Duration windowsStartupDelay = const Duration(seconds: 10),
+    Duration windowsCooldown = const Duration(hours: 6),
+    DateTime Function()? clock,
+    Future<void> Function(Duration)? delayFn,
+    AppNotificationDriver? notificationDriver,
+    SecretStore? secretStore,
+    SourceService Function(SecureSourceCookieStore? cookieStore)?
+        sourceServiceFactory,
+    Future<NewChapterCheckReport> Function(NewChapterCheckRunner runner)? runCheck,
+  }) async {
+    try {
+      if (!database.db.isOpen) return false;
+      final repo = BookRepository(database.db);
+      final nowFn = clock ?? DateTime.now;
+      if (!await _windowsStartupCheckIsDue(repo, nowFn, windowsCooldown)) {
+        return false;
+      }
+
+      final delay = delayFn ?? ((duration) => Future<void>.delayed(duration));
+      await delay(windowsStartupDelay);
+      if (!database.db.isOpen) return false;
+      if (!await _windowsStartupCheckIsDue(repo, nowFn, windowsCooldown)) {
+        return false;
+      }
+
+      SecureSourceCookieStore? cookieStore;
+      try {
+        cookieStore = SecureSourceCookieStore(
+          secretStore ?? FlutterSecureSecretStore(),
+        );
+      } catch (_) {
+        // Không để lỗi khởi tạo secure storage làm gián đoạn mở app.
+        cookieStore = null;
+      }
+      final driver = notificationDriver ?? FlutterLocalNotificationDriver();
+      await driver.initialize();
       final runner = NewChapterCheckRunner(
         bookRepo: repo,
         sourceRepoManager: SourceRepoManager(db: database.db),
-        sourceService: SourceService(),
+        // SourceService cũng bắt lỗi đọc cookie (kể cả PlatformException).
+        sourceService: sourceServiceFactory != null
+            ? sourceServiceFactory(cookieStore)
+            : SourceService(cookieStore: cookieStore),
         notificationDriver: driver,
+        clock: nowFn,
       );
-      unawaited(
-        runner.runOnce().catchError(
-              (_) => const NewChapterCheckReport(
-                checkedCount: 0,
-                updates: [],
-                errorsByBookId: {},
-              ),
-            ),
+      // Ghi trước khi gọi mạng để cả lượt kiểm tra thất bại cũng có cooldown.
+      await repo.setSetting(
+        kWindowsStartupLastCheckKey,
+        nowFn().millisecondsSinceEpoch.toString(),
       );
+      if (runCheck != null) {
+        await runCheck(runner);
+      } else {
+        await runner.runOnce();
+      }
+      return true;
+    } catch (_) {
+      // Bao gồm DB đóng trong lúc await, lỗi plugin và lỗi kiểm tra nền.
+      return false;
     }
+  }
+
+  static Future<bool> _windowsStartupCheckIsDue(
+    BookRepository repo,
+    DateTime Function() nowFn,
+    Duration windowsCooldown,
+  ) async {
+    final enabledRaw = await repo.getSetting(kAutoCheckSettingKey);
+    if (enabledRaw != null && enabledRaw != '1') return false;
+    final lastRaw = await repo.getSetting(kWindowsStartupLastCheckKey);
+    final lastMs = int.tryParse(lastRaw ?? '');
+    final nowMs = nowFn().millisecondsSinceEpoch;
+    // Mốc ở tương lai không được khóa kiểm tra khi đồng hồ bị chỉnh lùi.
+    return !(lastMs != null &&
+        lastMs <= nowMs &&
+        (nowMs - lastMs) < windowsCooldown.inMilliseconds);
   }
 
   static Future<void> schedulePeriodicCheck({

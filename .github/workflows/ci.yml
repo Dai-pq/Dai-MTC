@@ -2,11 +2,32 @@ name: CI & Release Build
 
 on:
   push:
-    branches: [main]
-    tags: ["v*"]
+    branches:
+      - main
+      - "perf/**"
+      - "feat/**"
+      - "fix/**"
+    tags:
+      - "v*"
   pull_request:
-    branches: [main]
+    branches:
+      - main
   workflow_dispatch:
+    inputs:
+      test_path:
+        description: "Đường dẫn test chỉ định (vd: test/a.dart test/b.dart); để trống để chạy toàn bộ"
+        required: false
+        default: ""
+        type: string
+      run_full_build:
+        description: "Chạy build Windows EXE & Android Release APK (tự tắt khi có test_path)"
+        required: false
+        default: true
+        type: boolean
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   analyze_and_test:
@@ -23,12 +44,24 @@ jobs:
       - name: Static analysis
         run: flutter analyze
       - name: Run tests
-        run: flutter test --reporter compact
+        env:
+          TEST_PATH: ${{ inputs.test_path }}
+        run: |
+          if [ -n "$TEST_PATH" ]; then
+            echo "Running targeted tests: $TEST_PATH"
+            read -r -a test_paths <<< "$TEST_PATH"
+            flutter test --reporter compact -- "${test_paths[@]}"
+          else
+            flutter test --reporter compact
+          fi
 
   build_android:
     name: Build Android APK
     needs: analyze_and_test
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') ||
+      (github.event_name == 'push' && (github.ref == 'refs/heads/main' || contains(github.event.head_commit.message, '[full-build]'))) ||
+      (github.event_name == 'workflow_dispatch' && inputs.run_full_build != false && inputs.run_full_build != 'false' && inputs.test_path == '')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -75,7 +108,10 @@ jobs:
   build_windows:
     name: Build Windows EXE
     needs: analyze_and_test
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') ||
+      (github.event_name == 'push' && (github.ref == 'refs/heads/main' || contains(github.event.head_commit.message, '[full-build]'))) ||
+      (github.event_name == 'workflow_dispatch' && inputs.run_full_build != false && inputs.run_full_build != 'false' && inputs.test_path == '')
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -39,8 +40,9 @@ class _DelayedChapterClient extends SourceHttpClient {
   @override
   Future<SourceFetchResult> fetch(
     SourceEndpointConfig config,
-    String pathOrUrl,
-  ) async {
+    String pathOrUrl, {
+    CancelToken? cancelToken,
+  }) async {
     final path = Uri.parse(pathOrUrl).path;
     requestedPaths.add(path);
     if (path == '/b/2') {

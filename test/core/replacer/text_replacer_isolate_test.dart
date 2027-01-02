@@ -1,6 +1,8 @@
+import 'dart:convert';
 import 'dart:isolate';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:open_novel_ai/core/ai/translation_engine.dart';
 import 'package:open_novel_ai/core/replacer/text_replacer.dart';
 import 'package:open_novel_ai/core/replacer/text_replacer_isolate.dart';
 import 'package:open_novel_ai/core/storage/app_database.dart';
@@ -155,6 +157,251 @@ void main() {
     expect(preview.totalMatches, 2);
     expect(preview.affectedChapters, 2);
     expect(preview.skippedInvalidRuleIds, isEmpty);
+  });
+
+  group('BookRepository.getRenderedTranslatedParagraphs cache', () {
+    const bookId = 'b_paragraph_cache';
+    const chapterId = 'ch_paragraph_cache';
+    const paragraphs = ['split', 'erase', 'c'];
+    const rendered = ['a\n\nb', '', 'c'];
+    late AppDatabase appDb;
+    late BookRepository repo;
+    late int isolateRuns;
+
+    Future<void> saveParagraphs(List<String> values) => repo.saveTranslation(
+          bookId: bookId,
+          chapterId: chapterId,
+          result: TranslationResult(
+            translatedTitle: 'Sample translation',
+            paragraphs: values,
+            newTerms: const [],
+            summary: '',
+            model: 'test',
+            tokensIn: 0,
+            tokensOut: 0,
+          ),
+        );
+
+    Future<List<String>> renderParagraphs({
+      List<String> values = paragraphs,
+      String? id = chapterId,
+      Duration timeout = const Duration(seconds: 3),
+    }) =>
+        repo.getRenderedTranslatedParagraphs(
+          paragraphs: values,
+          chapterId: id,
+          bookId: bookId,
+          isolateTimeout: timeout,
+          onIsolateRun: () => isolateRuns++,
+        );
+
+    setUp(() async {
+      appDb = await AppDatabase.openInMemory();
+      addTearDown(appDb.close);
+      repo = BookRepository(appDb.db);
+      isolateRuns = 0;
+      await repo.upsertBook(const BookRecord(
+        id: bookId,
+        bookIdentityKey: 'paragraph_cache',
+        title: 'Sample book',
+      ));
+      await repo.upsertChapters(bookId, const [
+        ChapterRecord(
+          id: chapterId,
+          bookId: bookId,
+          idx: 1,
+          title: 'Sample chapter',
+          url: 'https://example.invalid/chapter',
+        ),
+      ]);
+      await repo.saveChapterRaw(
+        chapterId: chapterId,
+        rawText: 'raw split',
+        rawHash: 'sample_hash',
+      );
+      await saveParagraphs(paragraphs);
+      await repo.upsertReplaceRule(const ReplaceRule(
+        id: 'split',
+        scope: 'book',
+        bookId: bookId,
+        pattern: 'split',
+        replacement: 'a\n\nb',
+      ));
+      await repo.upsertReplaceRule(const ReplaceRule(
+        id: 'erase',
+        scope: 'global',
+        pattern: 'erase',
+        replacement: '',
+      ));
+    });
+
+    test('cache hit skips Isolate and preserves paragraph indices', () async {
+      expect(await renderParagraphs(), rendered);
+      expect(isolateRuns, 1);
+      isolateRuns = 0;
+      expect(await renderParagraphs(), rendered);
+      expect(isolateRuns, 0);
+
+      final rows = await appDb.db.query('render_cache');
+      expect(rows, hasLength(1));
+      final version = TextReplacerIsolate.computeRulesVersion(
+        await repo.listReplaceRules(bookId: bookId),
+      );
+      expect(version, inInclusiveRange(0, 0x7fffffff));
+      expect(rows.single['rules_version'], -(version + 1));
+      expect(jsonDecode(rows.single['rendered_text']! as String), rendered);
+      final content = await repo.getChapterContent(chapterId);
+      expect(content!.translatedParagraphs, paragraphs);
+      expect(content.rawText, 'raw split');
+    });
+
+    for (final rawFirst in [true, false]) {
+      test('isolates flat and paragraph caches (raw first: $rawFirst)', () async {
+        Future<String> renderRaw() => repo.getRenderedChapterText(
+              chapterId: chapterId,
+              sourceText: 'raw split',
+              bookId: bookId,
+            );
+
+        if (rawFirst) {
+          expect(await renderRaw(), 'raw a\n\nb');
+          expect(await renderParagraphs(), rendered);
+        } else {
+          expect(await renderParagraphs(), rendered);
+          expect(await renderRaw(), 'raw a\n\nb');
+        }
+        expect(isolateRuns, 1);
+        isolateRuns = 0;
+        expect(await renderParagraphs(), rendered);
+        expect(await renderRaw(), 'raw a\n\nb');
+        expect(isolateRuns, 0);
+        var batchesRun = 0;
+        expect(
+          await repo.getRenderedChapterTextsBatch(
+            chapterSourceTexts: const {chapterId: 'raw split'},
+            bookId: bookId,
+            onIsolateBatchRun: (count) => batchesRun += count,
+          ),
+          {chapterId: 'raw a\n\nb'},
+        );
+        expect(batchesRun, 0);
+        final rows = await appDb.db.query('render_cache');
+        expect(rows, hasLength(2));
+        expect(
+          rows.map((row) => (row['rules_version']! as int).isNegative),
+          unorderedEquals([true, false]),
+        );
+      });
+    }
+
+    for (final invalidCache in ['not JSON', '{}', 'null', '["too short"]']) {
+      test('recomputes invalid cache: $invalidCache', () async {
+        await renderParagraphs();
+        await appDb.db.update('render_cache', {'rendered_text': invalidCache});
+        isolateRuns = 0;
+        expect(await renderParagraphs(), rendered);
+        expect(isolateRuns, 1);
+        isolateRuns = 0;
+        expect(await renderParagraphs(), rendered);
+        expect(isolateRuns, 0);
+      });
+    }
+
+    test('timeout is never cached and a later call can recover', () async {
+      await repo.upsertReplaceRule(redosRules.single);
+      final slowParagraphs = ['${'a' * 34}!'];
+      for (var attempt = 0; attempt < 2; attempt++) {
+        isolateRuns = 0;
+        expect(
+          await renderParagraphs(
+            values: slowParagraphs,
+            timeout: Duration.zero,
+          ),
+          slowParagraphs,
+        );
+        expect(isolateRuns, 1);
+        expect(await appDb.db.query('render_cache'), isEmpty);
+      }
+      isolateRuns = 0;
+      expect(await renderParagraphs(values: const ['aaaa']), ['X']);
+      expect(isolateRuns, 1);
+      isolateRuns = 0;
+      expect(
+        await renderParagraphs(values: const ['aaaa'], timeout: Duration.zero),
+        ['X'],
+      );
+      expect(isolateRuns, 0);
+    });
+
+    for (final updateSingleParagraph in [true, false]) {
+      test('invalidates on translation update (single: $updateSingleParagraph)',
+          () async {
+        await renderParagraphs();
+        if (updateSingleParagraph) {
+          await repo.updateTranslatedParagraph(
+            chapterId: chapterId,
+            paragraphIndex: 0,
+            newParagraphText: 'updated split',
+          );
+        } else {
+          await saveParagraphs(const ['updated split', 'erase', 'c']);
+        }
+        expect(await appDb.db.query('render_cache'), isEmpty);
+        final content = await repo.getChapterContent(chapterId);
+        expect(content!.translatedParagraphs, ['updated split', 'erase', 'c']);
+        isolateRuns = 0;
+        expect(
+          await renderParagraphs(values: content.translatedParagraphs!),
+          ['updated a\n\nb', '', 'c'],
+        );
+        expect(isolateRuns, 1);
+        isolateRuns = 0;
+        expect(
+          await renderParagraphs(values: content.translatedParagraphs!),
+          ['updated a\n\nb', '', 'c'],
+        );
+        expect(isolateRuns, 0);
+        expect(content.rawText, 'raw split');
+      });
+    }
+
+    test('rule changes invalidate paragraph cache by version', () async {
+      await renderParagraphs();
+      await repo.upsertReplaceRule(const ReplaceRule(
+        id: 'split',
+        scope: 'book',
+        bookId: bookId,
+        pattern: 'split',
+        replacement: 'new',
+      ));
+      isolateRuns = 0;
+      expect(await renderParagraphs(), ['new', '', 'c']);
+      expect(isolateRuns, 1);
+    });
+
+    for (final id in <String?>[null, '', 'missing_chapter']) {
+      test('renders without caching for chapter id: $id', () async {
+        expect(await renderParagraphs(id: id), rendered);
+        expect(await renderParagraphs(id: id), rendered);
+        expect(isolateRuns, 2);
+        expect(await appDb.db.query('render_cache'), isEmpty);
+      });
+    }
+
+    test('chapter deletion cascades and later renders skip cache writes',
+        () async {
+      await renderParagraphs();
+      await appDb.db.delete(
+        'chapters',
+        where: 'id = ?',
+        whereArgs: [chapterId],
+      );
+      expect(await appDb.db.query('render_cache'), isEmpty);
+      isolateRuns = 0;
+      expect(await renderParagraphs(), rendered);
+      expect(isolateRuns, 1);
+      expect(await appDb.db.query('render_cache'), isEmpty);
+    });
   });
 
   test('BookRepository.getRenderedChapterText caches in render_cache and invalidates on rule change',

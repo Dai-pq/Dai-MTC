@@ -27,6 +27,21 @@ class BookCoverImage extends ConsumerWidget {
   final IconData placeholderIcon;
   final double iconSize;
 
+  static int computeCacheWidth(
+    double logicalWidth,
+    double devicePixelRatio,
+  ) {
+    final safeDpr = devicePixelRatio.isFinite && devicePixelRatio > 0
+        ? devicePixelRatio.clamp(1.0, 3.0)
+        : 1.0;
+    final safeWidth = logicalWidth.isFinite && logicalWidth > 0
+        ? logicalWidth
+        : 48.0;
+    final scaled = safeWidth * safeDpr;
+    if (!scaled.isFinite || scaled <= 0) return 1;
+    return scaled.round().clamp(1, 4096);
+  }
+
   static Map<String, String> buildHeadersForSource(SourcePluginRecord? source) {
     final headers = <String, String>{
       'User-Agent': SourceHttpClient.defaultUserAgent,
@@ -65,18 +80,10 @@ class BookCoverImage extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    SourcePluginRecord? source;
-    if (sourceId != null && sourceId!.isNotEmpty) {
-      final sources = ref.watch(allSourcesProvider).valueOrNull;
-      if (sources != null) {
-        for (final s in sources) {
-          if (s.id == sourceId) {
-            source = s;
-            break;
-          }
-        }
-      }
-    }
+    final id = sourceId?.trim();
+    final source = (id != null && id.isNotEmpty)
+        ? ref.watch(sourceByIdMapProvider.select((map) => map[id]))
+        : null;
 
     final resolvedUrl = resolveCoverUrl(coverUrl, source);
     final placeholder = Container(
@@ -93,6 +100,11 @@ class BookCoverImage extends ConsumerWidget {
       return placeholder;
     }
 
+    final cacheWidth = computeCacheWidth(
+      width,
+      MediaQuery.devicePixelRatioOf(context),
+    );
+
     return ClipRRect(
       borderRadius: BorderRadius.circular(borderRadius),
       child: SizedBox(
@@ -102,7 +114,7 @@ class BookCoverImage extends ConsumerWidget {
           resolvedUrl,
           fit: BoxFit.cover,
           headers: buildHeadersForSource(source),
-          cacheWidth: (width * 2).round(),
+          cacheWidth: cacheWidth,
           errorBuilder: (_, __, ___) => placeholder,
         ),
       ),

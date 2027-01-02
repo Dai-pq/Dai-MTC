@@ -39,3 +39,16 @@
 - **Bản build kiểm chứng:** `OpenNovelAI-android-arm64-v8a.apk` (`24,779,017 bytes`, `SHA256_MATCH=True`, `apkSigningVersion=2`) từ CI run `52935281291` (`9b1b2e5`).
 - **Cài đè bảo toàn dữ liệu (`adb install -r` trên `YPQS6PI7JBCY4LHE`):** `Success` (`firstInstallTime=2026-12-31 14:36:08` giữ nguyên, `lastUpdateTime=2026-12-31 16:15:54`) — toàn bộ DB, nguồn và Gemini API Key (`gemini-3.5-flash`) giữ nguyên không mất.
 - **Kết quả người dùng xác nhận:** Duyệt smoke test GĐ 14 (SSE streaming, Lật trang `TextPainter`, Backup/Restore, Legado import) và cho phép gắn tag **`v0.2.0`** phát hành trên GitHub Releases + chuyển sang **GĐ 15 (`v0.3.0`)**.
+
+---
+
+## Đợt tối ưu hiệu năng (`perf/batch-1` & `perf/batch-2` — 01/01/2027)
+
+- **Bản dựng kiểm chứng:** `OpenNovelAI-android-arm64-v8a.apk` (`25,304,985 bytes` = `24.13 MB`) từ CI xanh [`53138918624`](https://github.com/Dai-pq/Dai-MTC/actions/runs/53138918624) (nhánh `perf/batch-2`, commit `2026e2c`, `547/547` unit/widget tests PASS, Windows E2E PASS).
+- **Thiết bị thật (`YPQS6PI7JBCY4LHE`, chỉ thao tác `com.opennovelai.open_novel_ai`, không `pm clear`/gỡ app):**
+  - **Cài đè (`adb install -r`):** `Performing Streamed Install -> Success` (12s), giữ nguyên DB SQLite `schemaVersion = 3`, nguồn & API key.
+  - **Khởi động lạnh (`am start -W`):** `LaunchState: COLD`, `TotalTime: 1347 ms`, `WaitTime: 1363 ms`, tiến trình sống (`PID 28286`).
+  - **Bộ nhớ (`dumpsys meminfo com.opennovelai.open_novel_ai`):** `TOTAL PSS: 146,327 KB` (~142.9 MB; `Native Heap: 32,540 KB`, `Dalvik Heap: 2,289 KB`, `Graphics: 38,934 KB`).
+  - **Pin & WakeLock (`PERF-12`):** Thiết bị đang cắm sạc USB (`USB powered: true`, `status: 2`, `level: 66%`); `dumpsys power` chỉ có `*launch*` chuẩn của Android (đã giải phóng sau 1.4s), **0 `wakelock_plus` bị giữ**.
+  - **Logcat:** 0 `FATAL EXCEPTION`, 0 `SQLiteException`, 0 `AndroidRuntime` / `Unhandled Exception`.
+- **Phần chưa đo trên phần cứng thật:** `[CHƯA ĐO]` đọc liên tục 1–2 giờ đo trôi RAM, hành vi Doze/OEM WorkManager retry `PERF-13` khi rút sạc tắt màn, Windows startup cooldown `PERF-01` trên Windows EXE thật, và `ENOSPC` đĩa vật lý đầy thật cho `VACUUM` `PERF-16`.

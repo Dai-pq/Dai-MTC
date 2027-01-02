@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -113,6 +115,15 @@ final allSourcesProvider = FutureProvider<List<SourcePluginRecord>>((ref) async 
   return ref.watch(sourceRepoManagerProvider).listSources();
 });
 
+final sourceByIdMapProvider =
+    Provider<Map<String, SourcePluginRecord>>((ref) {
+  final sources = ref.watch(allSourcesProvider).valueOrNull;
+  if (sources == null || sources.isEmpty) {
+    return const <String, SourcePluginRecord>{};
+  }
+  return {for (final s in sources) s.id: s};
+});
+
 final enabledSourcesProvider =
     FutureProvider<List<SourcePluginRecord>>((ref) async {
   return ref.watch(sourceRepoManagerProvider).listSources(enabledOnly: true);
@@ -183,6 +194,8 @@ class ReaderSettingsNotifier extends StateNotifier<ReaderSettings> {
   }
 
   final BookRepository? _repo;
+  bool _pendingFontSizePersist = false;
+  bool _pendingLineHeightPersist = false;
 
   static const _kFontSize = 'reader.font_size';
   static const _kLineHeight = 'reader.line_height';
@@ -220,19 +233,42 @@ class ReaderSettingsNotifier extends StateNotifier<ReaderSettings> {
   void _persist(String key, String value) {
     final repo = _repo;
     if (repo == null) return;
-    repo.setSetting(key, value).catchError((_) {});
+    unawaited(repo.setSetting(key, value).catchError((_) {}));
   }
 
-  void setFontSize(double size) {
+  void setFontSize(double size, {bool persist = true}) {
     final clamped = size.clamp(12.0, 32.0);
     state = state.copyWith(fontSize: clamped);
-    _persist(_kFontSize, clamped.toStringAsFixed(1));
+    _pendingFontSizePersist = !persist;
+    if (persist) {
+      _persist(_kFontSize, clamped.toStringAsFixed(1));
+    }
   }
 
-  void setLineHeight(double height) {
+  void setLineHeight(double height, {bool persist = true}) {
     final clamped = height.clamp(1.2, 2.4);
     state = state.copyWith(lineHeight: clamped);
-    _persist(_kLineHeight, clamped.toStringAsFixed(2));
+    _pendingLineHeightPersist = !persist;
+    if (persist) {
+      _persist(_kLineHeight, clamped.toStringAsFixed(2));
+    }
+  }
+
+  void flushPendingPersistence() {
+    if (_pendingFontSizePersist) {
+      _pendingFontSizePersist = false;
+      _persist(_kFontSize, state.fontSize.toStringAsFixed(1));
+    }
+    if (_pendingLineHeightPersist) {
+      _pendingLineHeightPersist = false;
+      _persist(_kLineHeight, state.lineHeight.toStringAsFixed(2));
+    }
+  }
+
+  @override
+  void dispose() {
+    flushPendingPersistence();
+    super.dispose();
   }
 
   void setColorTheme(int id) {
