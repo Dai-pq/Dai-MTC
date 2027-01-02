@@ -621,4 +621,26 @@ void main() {
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  test('shared CancelToken detaches sub-tokens after each request without accumulating (#5)',
+      () async {
+    final adapter = _Adapter((_) async => _html('<html><body>ok</body></html>'));
+    final dio = Dio()..httpClientAdapter = adapter;
+    final client = SourceHttpClient(
+      dio: dio,
+      minIntervalPerDomain: Duration.zero,
+    );
+    final sharedToken = CancelToken();
+
+    for (var i = 0; i < 15; i++) {
+      final res = await client.fetch(
+        _endpoint,
+        '/page/$i',
+        cancelToken: sharedToken,
+      );
+      expect(res.isOk, isTrue);
+      expect(SourceHttpClient.debugActiveSubTokenCount(sharedToken), 0);
+    }
+    expect(adapter.requests.length, 15);
+  });
 }

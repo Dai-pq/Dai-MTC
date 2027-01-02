@@ -1348,6 +1348,22 @@ class BookRepository {
       cacheVersion = null;
     }
 
+    // PERF-09 CAS race guard: chụp snapshot `translations.paragraphs_json` TRƯỚC khi
+    // spawn Isolate để sau khi Isolate trả về chỉ ghi cache nếu bản dịch chưa bị ghi đè.
+    String? translationSnapshotBefore;
+    if (cacheVersion != null) {
+      final snapRows = await db.query(
+        'translations',
+        columns: ['paragraphs_json'],
+        where: 'chapter_id = ?',
+        whereArgs: [chapterId],
+        limit: 1,
+      );
+      if (snapRows.isNotEmpty) {
+        translationSnapshotBefore = snapRows.first['paragraphs_json'] as String?;
+      }
+    }
+
     final indexed = <String, String>{
       for (var i = 0; i < paragraphs.length; i++) '$i': paragraphs[i],
     };
@@ -1363,13 +1379,30 @@ class BookRepository {
         res.renderedTexts['$i'] ?? paragraphs[i],
     ];
     if (cacheVersion != null && !res.hadTimeoutOrError) {
-      // SELECT kiểm tra chương còn tồn tại ngay trong lệnh ghi, tránh lỗi FK khi bị xóa.
-      await db.rawInsert(
-        'INSERT OR REPLACE INTO render_cache '
-        '(chapter_id, rules_version, rendered_text) '
-        'SELECT id, ?, ? FROM chapters WHERE id = ?',
-        [cacheVersion, jsonEncode(renderedList), chapterId],
-      );
+      if (translationSnapshotBefore == null) {
+        await db.rawInsert(
+          'INSERT OR REPLACE INTO render_cache '
+          '(chapter_id, rules_version, rendered_text) '
+          'SELECT c.id, ?, ? FROM chapters c '
+          'WHERE c.id = ? '
+          'AND NOT EXISTS (SELECT 1 FROM translations t WHERE t.chapter_id = c.id)',
+          [cacheVersion, jsonEncode(renderedList), chapterId],
+        );
+      } else {
+        await db.rawInsert(
+          'INSERT OR REPLACE INTO render_cache '
+          '(chapter_id, rules_version, rendered_text) '
+          'SELECT c.id, ?, ? FROM chapters c '
+          'WHERE c.id = ? '
+          'AND EXISTS (SELECT 1 FROM translations t WHERE t.chapter_id = c.id AND t.paragraphs_json = ?)',
+          [
+            cacheVersion,
+            jsonEncode(renderedList),
+            chapterId,
+            translationSnapshotBefore,
+          ],
+        );
+      }
     }
     return renderedList;
   }

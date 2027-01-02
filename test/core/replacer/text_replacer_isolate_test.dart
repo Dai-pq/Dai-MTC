@@ -463,6 +463,53 @@ void main() {
     );
     expect(rendered2, 'Đây là chữ mới hơn cần sửa.');
 
+    // PERF-09 CAS race guard (#5): nếu bản dịch mới ghi đè trong lúc Isolate đang render bản cũ,
+    // không được ghi kết quả cũ vào render_cache.
+    await repo.saveTranslation(
+      bookId: 'b_cache',
+      chapterId: 'ch_cache',
+      result: const TranslationResult(
+        translatedTitle: 'Chương 1',
+        paragraphs: ['Bản dịch CŨ lỗi cũ'],
+        newTerms: [],
+        summary: '',
+        model: 'test',
+        tokensIn: 0,
+        tokensOut: 0,
+      ),
+    );
+    Future<void>? concurrentWrite;
+    final staleOut = await repo.getRenderedTranslatedParagraphs(
+      paragraphs: const ['Bản dịch CŨ lỗi cũ'],
+      chapterId: 'ch_cache',
+      bookId: 'b_cache',
+      onIsolateRun: () {
+        // Ghi đè bản dịch mới trong lúc Isolate cũ đang chạy song song.
+        concurrentWrite = repo.saveTranslation(
+          bookId: 'b_cache',
+          chapterId: 'ch_cache',
+          result: const TranslationResult(
+            translatedTitle: 'Chương 1',
+            paragraphs: ['Bản dịch MỚI lỗi cũ'],
+            newTerms: [],
+            summary: '',
+            model: 'test',
+            tokensIn: 0,
+            tokensOut: 0,
+          ),
+        );
+      },
+    );
+    await concurrentWrite;
+    expect(staleOut, const ['Bản dịch CŨ chữ mới hơn']);
+    // Cache không bị ghi đè bản cũ -> lần đọc bản dịch mới phải render đúng bản mới.
+    final freshOut = await repo.getRenderedTranslatedParagraphs(
+      paragraphs: const ['Bản dịch MỚI lỗi cũ'],
+      chapterId: 'ch_cache',
+      bookId: 'b_cache',
+    );
+    expect(freshOut, const ['Bản dịch MỚI chữ mới hơn']);
+
     await appDb.close();
   });
 }
