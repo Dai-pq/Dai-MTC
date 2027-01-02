@@ -45,7 +45,7 @@ android {
     }
 
     buildTypes {
-        profile {
+        maybeCreate("profile").apply {
             // Cho phép cài bản Profile song song cạnh bản Release mà không gỡ app / mất DB thật (PERF_REVIEW.md).
             applicationIdSuffix = ".profile"
         }
