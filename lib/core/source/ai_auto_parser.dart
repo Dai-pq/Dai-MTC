@@ -7,6 +7,7 @@ import 'package:html/parser.dart' as html_parser;
 
 import '../ai/secret_redactor.dart';
 import '../parser/html_rule_parser.dart';
+import '../parser/source_repo_manager.dart';
 import 'source_rule.dart';
 
 enum AutoParseMethod {
@@ -610,6 +611,206 @@ class AiAutoParser {
       if (sel.isNotEmpty) return sel;
     }
     return '';
+  }
+
+  /// Tự dò cấu trúc danh sách truyện của 1 trang Khám Phá / Xếp Hạng (0 API)
+  /// để tạo sẵn mục `explore.<sectionKey>` cho `SourceRule v1`.
+  static ({BookListSectionRule rule, List<ExploreBookItem> sampleItems})?
+      detectExploreSectionFromHtml({
+    required Uri listUri,
+    required String listHtml,
+    String sourceId = 'preview',
+  }) {
+    if (detectSpaOrEmptyShell(listHtml).isSpaOrEmptyShell) return null;
+    final doc = html_parser.parse(listHtml);
+
+    const itemCandidates = [
+      '.list-truyen .row',
+      '.book-list li',
+      '.novelslist li',
+      '.rank-list li',
+      '.hot-list li',
+      'ul.list li',
+      '.grid tr',
+      'table.grid tr',
+      '.item',
+      '.book-item',
+      'article',
+    ];
+    const titleCandidates = [
+      'h3 a',
+      'h2 a',
+      '.truyen-title a',
+      '.bookname a',
+      '.title a',
+      '.s2 a',
+      'a[title]',
+      'a',
+    ];
+    const authorCandidates = [
+      '.author',
+      '.s4',
+      '.writer',
+      'span.author',
+      '[itemprop="author"]',
+    ];
+    const coverCandidates = [
+      'img[data-src]',
+      'img[data-original]',
+      'img',
+    ];
+
+    // Thu thập thêm container lặp >= 3 phần tử có class cụ thể làm fallback.
+    final candidateSelectors = <String>[...itemCandidates];
+    final seenSel = candidateSelectors.toSet();
+    final classCounts = <String, int>{};
+    for (final el in doc.querySelectorAll('li, tr, div, article')) {
+      final cls = (el.attributes['class'] ?? '')
+          .trim()
+          .split(RegExp(r'\s+'))
+          .where((c) => c.isNotEmpty && !RegExp(r'[^a-zA-Z0-9_-]').hasMatch(c))
+          .toList();
+      if (cls.isEmpty) continue;
+      if (el.querySelector('a[href]') == null) continue;
+      final key = '.${cls.first}';
+      classCounts[key] = (classCounts[key] ?? 0) + 1;
+    }
+    for (final entry in classCounts.entries) {
+      if (entry.value >= 3 && seenSel.add(entry.key)) {
+        candidateSelectors.add(entry.key);
+      }
+    }
+
+    ({BookListSectionRule rule, List<ExploreBookItem> sampleItems})? best;
+    var bestScore = 0;
+
+    for (final itemSel in candidateSelectors) {
+      List<Element> items;
+      try {
+        items = doc.querySelectorAll(itemSel);
+      } catch (_) {
+        continue;
+      }
+      if (items.length < 2) continue;
+
+      String pickedTitleSel = '';
+      var bestTitleHits = 0;
+      for (final tSel in titleCandidates) {
+        var hits = 0;
+        for (final item in items.take(20)) {
+          try {
+            final a = item.querySelector(tSel);
+            if (a == null) continue;
+            final href = a.attributes['href']?.trim() ?? '';
+            final text = a.text.trim();
+            if (_isValidNavHref(href) && text.length >= 2 && text.length <= 100) {
+              hits++;
+            }
+          } catch (_) {}
+        }
+        if (hits > bestTitleHits) {
+          bestTitleHits = hits;
+          pickedTitleSel = tSel;
+        }
+      }
+      if (pickedTitleSel.isEmpty || bestTitleHits < 2) continue;
+
+      String pickedAuthorSel = '';
+      for (final aSel in authorCandidates) {
+        var hits = 0;
+        for (final item in items.take(15)) {
+          try {
+            final el = item.querySelector(aSel);
+            if (el != null && el.text.trim().isNotEmpty) hits++;
+          } catch (_) {}
+        }
+        if (hits >= 2) {
+          pickedAuthorSel = aSel;
+          break;
+        }
+      }
+
+      String pickedCoverSel = '';
+      for (final cSel in coverCandidates) {
+        var hits = 0;
+        for (final item in items.take(15)) {
+          try {
+            final img = item.querySelector(cSel);
+            final src = (img?.attributes['data-src'] ??
+                    img?.attributes['data-original'] ??
+                    img?.attributes['src'] ??
+                    '')
+                .trim();
+            if (src.isNotEmpty) hits++;
+          } catch (_) {}
+        }
+        if (hits >= 2) {
+          pickedCoverSel = cSel;
+          break;
+        }
+      }
+
+      final extracted = <ExploreBookItem>[];
+      final seenUrls = <String>{};
+      for (final item in items) {
+        Element? linkEl;
+        try {
+          linkEl = item.querySelector(pickedTitleSel);
+        } catch (_) {}
+        if (linkEl == null) continue;
+        final href = linkEl.attributes['href']?.trim() ?? '';
+        final title = linkEl.text.replaceAll(RegExp(r'\s+'), ' ').trim();
+        if (!_isValidNavHref(href) || title.length < 2 || title.length > 120) {
+          continue;
+        }
+        final resolvedUrl = listUri.resolve(href).toString();
+        if (!seenUrls.add(resolvedUrl)) continue;
+        final author = pickedAuthorSel.isNotEmpty
+            ? (item.querySelector(pickedAuthorSel)?.text.trim() ?? '')
+            : '';
+        String? coverUrl;
+        if (pickedCoverSel.isNotEmpty) {
+          final img = item.querySelector(pickedCoverSel);
+          final rawSrc = (img?.attributes['data-src'] ??
+                  img?.attributes['data-original'] ??
+                  img?.attributes['src'] ??
+                  '')
+              .trim();
+          if (rawSrc.isNotEmpty) {
+            coverUrl = listUri.resolve(rawSrc).toString();
+          }
+        }
+        extracted.add(
+          ExploreBookItem(
+            sourceId: sourceId,
+            url: resolvedUrl,
+            title: title,
+            author: author,
+            coverUrl: coverUrl,
+          ),
+        );
+      }
+
+      if (extracted.length < 2) continue;
+      final score = extracted.length * 4 +
+          (pickedAuthorSel.isNotEmpty ? 6 : 0) +
+          (pickedCoverSel.isNotEmpty ? 6 : 0);
+      if (score > bestScore) {
+        bestScore = score;
+        best = (
+          rule: BookListSectionRule(
+            url: listUri.toString(),
+            itemSelector: itemSel,
+            titleSelector: pickedTitleSel,
+            authorSelector: pickedAuthorSel,
+            coverSelector: pickedCoverSel,
+          ),
+          sampleItems: extracted,
+        );
+      }
+    }
+
+    return best;
   }
 
   /// Tự dò `<form>` tìm kiếm GET trên trang web (0 API) để tạo sẵn khối `search` trong `SourceRule v1`.
