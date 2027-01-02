@@ -1,13 +1,18 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/parser/source_http_client.dart';
 import '../../core/parser/source_repo_manager.dart';
+import '../../core/storage/cover_disk_cache.dart';
 import '../../core/storage/providers.dart';
 
 /// Hiển thị ảnh bìa truyện kèm header `Referer` / `User-Agent` theo cấu hình nguồn
-/// (chống chặn hotlink 403) và giới hạn `cacheWidth` tiết kiệm RAM (GĐ 12.1).
-class BookCoverImage extends ConsumerWidget {
+/// (chống chặn hotlink 403), giới hạn `cacheWidth` tiết kiệm RAM (GĐ 12.1),
+/// và tự động sử dụng/lưu disk cache cục bộ để hiển thị ảnh bìa khi đọc Offline (PERF-07).
+class BookCoverImage extends ConsumerStatefulWidget {
   const BookCoverImage({
     required this.coverUrl,
     this.sourceId,
@@ -60,7 +65,10 @@ class BookCoverImage extends ConsumerWidget {
     return headers;
   }
 
-  static String? resolveCoverUrl(String? rawCoverUrl, SourcePluginRecord? source) {
+  static String? resolveCoverUrl(
+    String? rawCoverUrl,
+    SourcePluginRecord? source,
+  ) {
     final trimmed = rawCoverUrl?.trim();
     if (trimmed == null || trimmed.isEmpty) return null;
     if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
@@ -79,42 +87,115 @@ class BookCoverImage extends ConsumerWidget {
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final id = sourceId?.trim();
+  ConsumerState<BookCoverImage> createState() => _BookCoverImageState();
+}
+
+class _BookCoverImageState extends ConsumerState<BookCoverImage> {
+  String? _checkedUrl;
+  File? _diskFile;
+  String? _persistedTriggerUrl;
+
+  void _syncDiskCache(String resolvedUrl, CoverDiskCache cache) {
+    if (_checkedUrl == resolvedUrl) return;
+    _checkedUrl = resolvedUrl;
+    _persistedTriggerUrl = null;
+    final quick = cache.peekCachedFileSync(resolvedUrl);
+    _diskFile = quick;
+    if (quick != null) return;
+
+    unawaited(
+      cache.getCachedFile(resolvedUrl).then((file) {
+        if (!mounted || _checkedUrl != resolvedUrl || file == null) return;
+        setState(() => _diskFile = file);
+      }),
+    );
+  }
+
+  void _schedulePersistToDisk(
+    String resolvedUrl,
+    Map<String, String> headers,
+    CoverDiskCache cache,
+  ) {
+    if (_persistedTriggerUrl == resolvedUrl) return;
+    _persistedTriggerUrl = resolvedUrl;
+    unawaited(
+      cache.fetchAndCache(resolvedUrl, headers: headers).then((file) {
+        if (!mounted || _checkedUrl != resolvedUrl || file == null) return;
+        if (_diskFile?.path != file.path) {
+          setState(() => _diskFile = file);
+        }
+      }),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final id = widget.sourceId?.trim();
     final source = (id != null && id.isNotEmpty)
         ? ref.watch(sourceByIdMapProvider.select((map) => map[id]))
         : null;
 
-    final resolvedUrl = resolveCoverUrl(coverUrl, source);
+    final resolvedUrl = BookCoverImage.resolveCoverUrl(widget.coverUrl, source);
     final placeholder = Container(
-      width: width,
-      height: height,
+      width: widget.width,
+      height: widget.height,
       decoration: BoxDecoration(
         color: Theme.of(context).colorScheme.surface,
-        borderRadius: BorderRadius.circular(borderRadius),
+        borderRadius: BorderRadius.circular(widget.borderRadius),
       ),
-      child: Icon(placeholderIcon, size: iconSize, color: Colors.white54),
+      child: Icon(
+        widget.placeholderIcon,
+        size: widget.iconSize,
+        color: Colors.white54,
+      ),
     );
 
     if (resolvedUrl == null) {
       return placeholder;
     }
 
-    final cacheWidth = computeCacheWidth(
-      width,
+    final cache = ref.read(coverDiskCacheProvider);
+    _syncDiskCache(resolvedUrl, cache);
+
+    final cacheWidth = BookCoverImage.computeCacheWidth(
+      widget.width,
       MediaQuery.devicePixelRatioOf(context),
     );
 
+    final localFile = _diskFile;
+    if (localFile != null) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(widget.borderRadius),
+        child: SizedBox(
+          width: widget.width,
+          height: widget.height,
+          child: Image.file(
+            localFile,
+            fit: BoxFit.cover,
+            cacheWidth: cacheWidth,
+            errorBuilder: (_, __, ___) => placeholder,
+          ),
+        ),
+      );
+    }
+
+    final headers = BookCoverImage.buildHeadersForSource(source);
     return ClipRRect(
-      borderRadius: BorderRadius.circular(borderRadius),
+      borderRadius: BorderRadius.circular(widget.borderRadius),
       child: SizedBox(
-        width: width,
-        height: height,
+        width: widget.width,
+        height: widget.height,
         child: Image.network(
           resolvedUrl,
           fit: BoxFit.cover,
-          headers: buildHeadersForSource(source),
+          headers: headers,
           cacheWidth: cacheWidth,
+          frameBuilder: (ctx, child, frame, wasSynchronouslyLoaded) {
+            if (frame != null || wasSynchronouslyLoaded) {
+              _schedulePersistToDisk(resolvedUrl, headers, cache);
+            }
+            return child;
+          },
           errorBuilder: (_, __, ___) => placeholder,
         ),
       ),

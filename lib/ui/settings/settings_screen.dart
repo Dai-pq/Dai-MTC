@@ -141,15 +141,20 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 isQueueRunningInProcess:
                     ref.read(queueCoordinatorProvider).isRunning,
               );
+      final coverCleaned =
+          await ref.read(coverDiskCacheProvider).clearAll();
       if (!mounted) return;
       final vacuumStatus = result.vacuumError ??
           (result.vacuumCompleted ? 'VACUUM thành công.' : 'Đã bỏ qua VACUUM.');
+      final coverNote = coverCleaned.deletedFiles > 0
+          ? ', ảnh bìa ${coverCleaned.deletedFiles} tệp'
+          : '';
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
             'Đã xóa: render_cache ${result.renderCacheDeleted}, '
             'explore_cache ${result.exploreCacheDeleted}, '
-            'download_queue ${result.downloadQueueDeleted} dòng. $vacuumStatus',
+            'download_queue ${result.downloadQueueDeleted} dòng$coverNote. $vacuumStatus',
           ),
         ),
       );

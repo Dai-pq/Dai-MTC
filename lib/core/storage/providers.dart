@@ -17,6 +17,7 @@ import '../translator/chapter_translation_coordinator.dart';
 import '../translator/vietphrase_engine.dart';
 import 'app_database.dart';
 import 'book_repository.dart';
+import 'cover_disk_cache.dart';
 import 'secure_ai_key_store.dart';
 import 'secure_source_cookie_store.dart';
 
@@ -115,6 +116,11 @@ final aiDioProvider = Provider<Dio>((ref) {
   final dio = Dio();
   ref.onDispose(dio.close);
   return dio;
+});
+
+/// Bộ nhớ đệm đĩa cục bộ cho ảnh bìa (trần 50 MB LRU, 0 thư viện ngoài, PERF-07).
+final coverDiskCacheProvider = Provider<CoverDiskCache>((ref) {
+  return CoverDiskCache(dio: ref.watch(aiDioProvider));
 });
 
 final sourceHttpClientProvider = Provider<SourceHttpClient>((ref) {
