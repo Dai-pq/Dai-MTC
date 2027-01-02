@@ -3,17 +3,21 @@
 > Cập nhật: `2027-01-02` · Single source of truth ngắn gọn cho mọi phiên mới.
 
 ## [Đã xong]
-- **GĐ 0 → GĐ 16 + QA Hardening (PR #1) + PERF Đợt 1 (`a5a66c3`) + PERF Đợt 2 (`9b6f1b4`) + CI Tối ưu (`7abbf49`):** Toàn bộ đã ở trên `main`.
-- **Bộ lọc dịch Offline chuẩn QuickTranslator & Tự lấy nguồn 0-API (`feat/offline-filter-and-auto-source`, đã merge vào `main`):**
-  - `SimpleZipReader` thuần Dart (STORED/DEFLATE, chống ZIP bomb & path traversal), `VietPhraseDictionaryStore` cache RAM theo `(mtime, size)` (`PERF-06`) + nhập 1 chạm từ `.zip`/`.txt`/URL.
-  - `VietPhraseEngine` nâng cấp toàn diện: **Luật Nhân (`LuatNhan.txt` `{0}/{1}/{2}`)** chống ReDoS, chuẩn hóa số Hán tiêu đề (`第 005 章`/`第　三　章`/`番外`/`序章`/`大结局`), xóa đủ 5 ký tự ẩn (`BOM/ZWSP/ZWNJ/NBSP/U+3000`), bảng quy đổi **Phồn thể → Giản thể**, lọc dòng quảng cáo/watermark web, tách bẫy lượng từ `把` (`那把`/`一把`), giữ nguyên khối token Hệ thống (`Lv.15`, `+2.5%`, `100%`, `1/2`), bảo toàn Hangul tiếng Hàn, phân tách xưng hô Đô thị/Cổ trang theo `styleLevel 1/2/3`, đảo ngữ sở hữu chuẩn ranh giới Unicode tiếng Việt.
-  - **Mặc định Bộ lọc dịch Offline (0 API Key)** qua `loadEffectiveConfig()` (giữ AI API ở mục Tùy chọn nâng cao), tự động lọc metadata 0 đồng (tên truyện, tác giả, văn án, mục lục).
-  - **Tự lấy nguồn 0-API nâng cấp:** dán 1 URL truyện → tự rút & tải tối đa **3 chương mẫu không trùng**, kiểm chứng độ ổn định selector, gộp lọc rác lặp lại giữa các chương, dò `<form>` tìm kiếm GET, `WebViewCaptureScreen` fallback cho JS/Cloudflare, và màn xem thử chuyển nhanh **`Ch. 1` / `Ch. 2` / `Ch. 3`** + chỉnh selector trực tiếp.
-  - **Kiểm chứng:** CI nhanh [`53294409476`](https://github.com/Dai-pq/Dai-MTC/actions/runs/53294409476) **XANH 100% (1m34s, 572/572 tests)**; chạy thật cả 2 Windows E2E (`app_e2e_test.dart` + `offline_filter_and_auto_source_e2e_test.dart`) PASS; stress test 30 nguồn / 20 mẫu Auto-Parser 3 chương / 60 truyện / 5.000 chương / dịch 200 chương (`3.30 ms/ch`) / hàng đợi 100 chương (`0 token`) PASS; bản Windows Release EXE build cục bộ hoạt động ổn định.
+- **GĐ 0 → GĐ 16 + QA Hardening + PERF Đợt 1 & 2 + CI Tối ưu + Bộ lọc Offline QuickTranslator & Tự lấy nguồn 3 chương (`18589bb`):** Toàn bộ đã ở trên `main` (CI [`53294680047`](https://github.com/Dai-pq/Dai-MTC/actions/runs/53294680047) 100% XANH).
+- **Chặng 1 — Thực chiến & Tinh gọn UX 0-API (`feat/stage-1-zero-api-ux`, 4 atomic commits):**
+  - Lưu bền vững công tắc `autoConvertMetadataProvider` vào `app_settings` (`reader.auto_convert_metadata`, nạp sẵn tại `main.dart` trước `runApp`, 0 tranh chấp lock SQLite, giữ nguyên `schemaVersion = 3`).
+  - Chuẩn hóa `DownloadQueueWorker`: `maxTokens <= 0` là không giới hạn cho chế độ Offline 0 token; cập nhật hiển thị `DownloadQueueScreen`.
+  - Xử lý dứt điểm deadlock `sqflite_common_ffi` trong `test/ui/queue_and_glossary_screen_test.dart` trên Windows song song.
+  - `AiAutoParser`: tự dò `toc.next_page_selector` & `chapter.next_page_selector` (phân biệt rõ phân trang con `下一页` / `_2.html` với nút sang chương `下一章` / `Chương sau`), đồng bộ trình chỉnh sửa selector.
+  - `VietPhraseEngine`: bổ sung 6 mẫu `LuatNhan` câu phức khởi đầu (`虽然{0}但是`, `不仅{0}而且`, `连{0}也`, `一边{0}一边`, `把{0}丢进`, `被{0}打飞`, `maxSlotChars = 12`).
+  - `SourceManagerScreen`: thêm nút **Sửa nguồn** (`_EditSourceDialog`, giữ nguyên khối `explore`/`ranking`) + **"Thử tìm kiếm ngay"** kiểm chứng trực tiếp trước khi lưu.
+  - `AiOnboardingScreen`: thêm trình chọn tệp cục bộ thuần Dart `LocalDictFilePickerDialog` (0 thư viện mới, hỗ trợ duyệt thư mục `Download`/`Documents`/thư mục từ điển app).
+  - **Benchmark 100.000 mục từ điển VietPhrase:** nạp lạnh + `Isolate.run` + dựng Trie **`582 ms`**, cache RAM hit **`1 ms`**, dịch 50 chương (~1.400 chữ Hán/chương) **`232 ms` (`4.64 ms/chương`)**.
+  - **Kiểm chứng cục bộ:** `flutter analyze` 0 lỗi; **579/579** unit & widget tests PASS trong `46s` (`--concurrency=4`).
 
 ## [Đang làm]
-- Chờ chốt kế hoạch giai đoạn tiếp theo từ người dùng (tải gói từ điển chuẩn thực tế, hoàn thiện kiểm thử Android/phát hành `v0.5.0`, và các hạng mục còn lại của `PERF_REVIEW` / UX).
+- Chờ CI nhanh nhánh `feat/stage-1-zero-api-ux` xác nhận xanh, sau đó chờ người dùng duyệt merge vào `main` và kiểm thử trên điện thoại Android (lúc kiểm tra `adb devices` chưa có máy kết nối).
 
 ## [Tiếp theo]
-1. Cài thử bản Android `arm64-v8a` mới nhất từ `main` CI lên điện thoại thật (`adb install -r`) để smoke test Bộ lọc Offline + Tự lấy nguồn 3 chương + WebView trên Android.
-2. Triển khai kế hoạch phát triển tiếp theo theo lựa chọn của người dùng (Gói từ điển/chọn file di động, vá nợ kỹ thuật nhỏ còn lại, phát hành công khai `v0.5.0`).
+1. Cắm điện thoại Android chạy smoke test cài đè (`adb install -r`, chỉ chạm `com.opennovelai.open_novel_ai`) để đo thực tế trên máy thật.
+2. Triển khai **Chặng 2** (tối ưu hiệu năng/dung lượng: `EpubExporter` bulk `LEFT JOIN`, disk cache bìa offline `PERF-07`, rà `PERF-17`, và cải thiện UX trình đọc/thống kê).
