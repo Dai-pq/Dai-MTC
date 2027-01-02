@@ -397,5 +397,47 @@ void main() {
         throwsA(isA<FormatException>()),
       );
     });
+
+    test('exports personal dictionary as ZIP pack and round-trip imports into fresh store (#3)',
+        () async {
+      final srcDir = await Directory.systemTemp.createTemp('vp_export_src_');
+      final dstDir = await Directory.systemTemp.createTemp('vp_export_dst_');
+      final outDir = await Directory.systemTemp.createTemp('vp_export_out_');
+      addTearDown(() async {
+        VietPhraseDictionaryStore.clearGlobalRamCache();
+        for (final d in [srcDir, dstDir, outDir]) {
+          if (await d.exists()) await d.delete(recursive: true);
+        }
+      });
+
+      final srcStore = VietPhraseDictionaryStore(customDirectory: srcDir);
+      await srcStore.saveLayerText(VietPhraseLayer.names, '韩立=Hàn Lập\n');
+      await srcStore.saveLayerText(
+        VietPhraseLayer.luatNhan,
+        '以{0}御剑=lấy {0} ngự kiếm\n',
+      );
+      await srcStore.saveLayerText(
+        VietPhraseLayer.vietPhrase,
+        '青竹蜂云剑=Thanh Trúc Phong Vân Kiếm\n',
+      );
+
+      final exported = await srcStore.exportZipToFile(outputDir: outDir);
+      expect(exported.fileCount, 3);
+      expect(exported.byteLength, greaterThan(40));
+      expect(File(exported.filePath).existsSync(), isTrue);
+
+      final dstStore = VietPhraseDictionaryStore(customDirectory: dstDir);
+      final imported = await dstStore.importZipFile(exported.filePath);
+      expect(imported.namesCount, 1);
+      expect(imported.luatNhanCount, 1);
+      expect(imported.vietPhraseCount, 1);
+
+      final dict = await dstStore.loadDictionary();
+      expect(dict.translateText('韩立以青竹蜂云剑御剑'), contains('Hàn Lập'));
+      expect(
+        dict.translateText('韩立以青竹蜂云剑御剑'),
+        contains('Thanh Trúc Phong Vân Kiếm'),
+      );
+    });
   });
 }

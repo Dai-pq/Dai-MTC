@@ -248,6 +248,64 @@ class VietPhraseDictionaryStore {
     _ramCache.remove(dir.path);
   }
 
+  /// Đọc danh sách mục `key -> value` của 1 tầng từ điển (dùng `Isolate.run` khi tệp >= 64 KB).
+  Future<List<MapEntry<String, String>>> loadLayerEntries(
+    VietPhraseLayer layer,
+  ) async {
+    final raw = await readLayerText(layer);
+    if (raw.trim().isEmpty) return const [];
+    final isLuatNhan = layer == VietPhraseLayer.luatNhan;
+    Map<String, String> parseSync(String text) => isLuatNhan
+        ? VietPhraseDictionary.parseLuatNhanText(text, firstMeaningOnly: false)
+        : VietPhraseDictionary.parseKeyValueText(text, firstMeaningOnly: false);
+
+    final parsed = raw.length >= 64 * 1024
+        ? await Isolate.run(() => parseSync(raw))
+        : parseSync(raw);
+    return parsed.entries.toList();
+  }
+
+  /// Xóa đúng 1 mục theo `key` trong tầng từ điển mà vẫn bảo toàn các dòng & comment khác.
+  Future<bool> deleteSingleEntry(VietPhraseLayer layer, String rawKey) async {
+    final key = rawKey.trim();
+    if (key.isEmpty) return false;
+    final dir = await _resolveDir();
+    final file = File(p.join(dir.path, layer.fileName));
+    if (!await file.exists()) return false;
+
+    final existing = await file.readAsString();
+    final hadBom = existing.startsWith('\uFEFF');
+    final body = hadBom ? existing.substring(1) : existing;
+    final lines = body.isEmpty ? <String>[] : body.split(RegExp(r'\r?\n'));
+    while (lines.isNotEmpty && lines.last.isEmpty) {
+      lines.removeLast();
+    }
+
+    var removed = false;
+    final kept = <String>[];
+    for (final line in lines) {
+      final trimmed = line.trim();
+      if (trimmed.isNotEmpty &&
+          !trimmed.startsWith('#') &&
+          !trimmed.startsWith('//')) {
+        final eq = trimmed.indexOf('=');
+        if (eq > 0 && trimmed.substring(0, eq).trim() == key) {
+          removed = true;
+          continue;
+        }
+      }
+      kept.add(line);
+    }
+
+    if (!removed) return false;
+    final updated = kept.isEmpty
+        ? ''
+        : '${hadBom ? '\uFEFF' : ''}${kept.join('\n')}\n';
+    await file.writeAsString(updated);
+    _ramCache.remove(dir.path);
+    return true;
+  }
+
   /// Giải nén gói `.zip` từ bytes (trên Isolate riêng) và tự nhận diện 4 lớp từ điển chuẩn.
   Future<VietPhraseZipImportResult> importZipBytes(Uint8List zipBytes) async {
     if (zipBytes.length > maxZipBytes) {
@@ -421,13 +479,18 @@ class VietPhraseDictionaryStore {
     final lnRaw = await readLayerText(VietPhraseLayer.luatNhan);
     final vpRaw = await readLayerText(VietPhraseLayer.vietPhrase);
     final hvRaw = await readLayerText(VietPhraseLayer.hanViet);
-    final hasUserData = namesRaw.isNotEmpty ||
-        lnRaw.isNotEmpty ||
-        vpRaw.isNotEmpty ||
-        hvRaw.isNotEmpty;
+    final totalChars =
+        namesRaw.length + lnRaw.length + vpRaw.length + hvRaw.length;
     final VietPhraseDictionary dict;
-    if (!hasUserData) {
+    if (totalChars == 0) {
       dict = VietPhraseDictionary();
+    } else if (totalChars < 64 * 1024) {
+      dict = VietPhraseDictionary(
+        names: VietPhraseDictionary.parseKeyValueText(namesRaw),
+        luatNhan: VietPhraseDictionary.parseLuatNhanText(lnRaw),
+        vietPhrase: VietPhraseDictionary.parseKeyValueText(vpRaw),
+        hanViet: VietPhraseDictionary.parseKeyValueText(hvRaw),
+      );
     } else {
       dict = await Isolate.run(
         () => VietPhraseDictionary(
@@ -486,5 +549,82 @@ class VietPhraseDictionaryStore {
       }
     }
     _ramCache.remove(dir.path);
+  }
+
+  static String _standardExportName(VietPhraseLayer layer) {
+    return switch (layer) {
+      VietPhraseLayer.names => 'Names.txt',
+      VietPhraseLayer.luatNhan => 'LuatNhan.txt',
+      VietPhraseLayer.vietPhrase => 'VietPhrase.txt',
+      VietPhraseLayer.hanViet => 'ChinesePhienAmWords.txt',
+    };
+  }
+
+  /// Đóng gói toàn bộ bộ từ điển cá nhân hiện có thành mảng byte `.zip` chuẩn QuickTranslator
+  /// (chạy nén trên `Isolate.run` khi tổng dữ liệu >= 64 KB).
+  Future<({Uint8List bytes, int fileCount})> exportZipBytes() async {
+    final files = <String, Uint8List>{};
+    var totalBytes = 0;
+    for (final layer in VietPhraseLayer.values) {
+      final raw = await readLayerText(layer);
+      if (raw.trim().isEmpty) continue;
+      final encoded = Uint8List.fromList(utf8.encode(raw));
+      files[_standardExportName(layer)] = encoded;
+      totalBytes += encoded.length;
+    }
+    if (files.isEmpty) {
+      throw StateError(
+        'Chưa có tệp từ điển cá nhân nào để xuất. Hãy thêm hoặc nạp ít nhất 1 mục trước.',
+      );
+    }
+    final zipBytes = totalBytes >= 64 * 1024
+        ? await Isolate.run(() => SimpleZipReader.encodeFiles(files))
+        : SimpleZipReader.encodeFiles(files);
+    return (bytes: zipBytes, fileCount: files.length);
+  }
+
+  /// Xuất gói từ điển cá nhân thành tệp `.zip` cục bộ (atomic `.tmp` -> rename)
+  /// để chép giữa Windows ↔ Android và nạp lại 1 chạm.
+  Future<({String filePath, int fileCount, int byteLength})> exportZipToFile({
+    Directory? outputDir,
+  }) async {
+    final built = await exportZipBytes();
+    final Directory targetDir;
+    if (outputDir != null) {
+      targetDir = outputDir;
+    } else {
+      final base = await _resolveDir();
+      targetDir = Directory(p.join(base.path, 'exports'));
+    }
+    if (!await targetDir.exists()) {
+      await targetDir.create(recursive: true);
+    }
+
+    final now = DateTime.now();
+    final stamp =
+        '${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}_'
+        '${now.hour.toString().padLeft(2, '0')}${now.minute.toString().padLeft(2, '0')}${now.second.toString().padLeft(2, '0')}';
+    final outFile = File(p.join(targetDir.path, 'OpenNovelAI-DictPack-$stamp.zip'));
+    final tmpFile =
+        File('${outFile.path}.tmp_${DateTime.now().microsecondsSinceEpoch}');
+    try {
+      await tmpFile.writeAsBytes(built.bytes, flush: true);
+      try {
+        await tmpFile.rename(outFile.path);
+      } on FileSystemException {
+        if (await outFile.exists()) await outFile.delete();
+        await tmpFile.rename(outFile.path);
+      }
+      return (
+        filePath: outFile.path,
+        fileCount: built.fileCount,
+        byteLength: built.bytes.length,
+      );
+    } catch (_) {
+      try {
+        if (await tmpFile.exists()) await tmpFile.delete();
+      } catch (_) {}
+      rethrow;
+    }
   }
 }

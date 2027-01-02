@@ -305,4 +305,12 @@ Do Flutter SDK cục bộ treo tại `flutter_tools.snapshot` và chưa kết n�
   - `PERF-08 (keyset)` trên CI (`perf_08_keyset_search_test.dart`): tìm tiếng Việt có dấu trên **5.000 chương** đạt **`27–43 ms`** (`39 ms` ở run `53138651807`, khớp 3/3 chương).
   - `PERF-16` trên CI (`perf_16_cache_cleanup_test.dart`): on-disk `VACUUM` thu nhỏ thực tế tệp SQLite sau khi xóa dữ liệu rác (PASS).
   - Thiết bị Android thật `YPQS6PI7JBCY4LHE` (APK `arm64-v8a` `24.13 MB` từ `53138918624`): khởi động lạnh **`1347 ms`**, `TOTAL PSS` **`146,327 KB`** (~142.9 MB), **0** `wakelock_plus` (`USB powered: true`), **0** `SQLiteException`/`FATAL EXCEPTION`.
-- **Chưa làm theo phạm vi đã chốt:** `PERF-17` (loại `libsqlite3.so`), chuyển `ReaderScreen` sang `SliverList`, auto-scroll `Ticker`, disk cache bìa `PERF-07` đầy đủ, cache `VietPhrase` theo mtime.
+- **Chặng 1, 2 & 3 (đã triển khai sau `perf/batch-2`, giữ nguyên `schemaVersion = 3` & 0 thư viện mới):**
+  - `PERF-06` (phần còn lại): cache `VietPhraseDictionary` RAM theo `(mtime, size)` + giới hạn LRU `_introTranslationCache` (100 mục) — **ĐÃ XONG** (`main` `18589bb`). Benchmark 100.000 mục: nạp lạnh **`582 ms`**, cache RAM hit **`1 ms`**, dịch 50 chương **`232 ms`** (`4.64 ms/chương`) `[Đã đo]`.
+  - `PERF-07` (đầy đủ): `CoverDiskCache` thuần Dart 50 MB LRU (lọc magic bytes, dedupe in-flight, tích hợp `BookCoverImage` offline & nút Dọn cache) — **ĐÃ XONG** (`main` `3dfac68`).
+  - `PERF-08` (phần còn lại): `EpubExporter` dùng bulk `LEFT JOIN` (`listChaptersWithContent`) + `getTokenUsageSummary` đổi sang SQL `GROUP BY` (**`5 ms`** cho 2.000 bản dịch `[Đã đo]`) — **ĐÃ XONG** (`main` `3dfac68`).
+  - `PERF-02` (đầy đủ): đổi tự động cuộn sang **`Ticker` đồng bộ VSync** (`main` `3dfac68`) + ảo hóa cuộn dọc `ReaderScreen` bằng **`CustomScrollView + SliverList.builder`** (kiểm chứng trên chương 400 đoạn & Windows E2E thật) — **ĐÃ XONG** (`feat/stage-3-offline-pro-and-prep`).
+  - `PERF-11` (cache Trie): giữ lại `GlossaryAhoCorasickMatcher` giữa các chunk & vòng retry — **ĐÃ XONG** (`main` `3dfac68`).
+  - `PERF-09` CAS race guard & `PERF-10` detach sub-token `Expando` — **ĐÃ XONG** (`feat/stage-3-offline-pro-and-prep`).
+  - `PERF-17` (phần an toàn): bật `--split-debug-info` + upload `open-novel-ai-android-symbols` (**`1.22 MB`**) + thêm `applicationIdSuffix = ".profile"` cho build Profile cài song song & `tools/adb_smoke.ps1` — **ĐÃ XONG**.
+- **Chỉ còn chờ điện thoại Android thật:** kiểm chứng thực tế loại `libsqlite3.so` (`PERF-17` phần còn lại), đo RAM 1–2h đọc & WorkManager rút sạc trên thiết bị thật qua `tools/adb_smoke.ps1`.

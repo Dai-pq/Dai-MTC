@@ -340,6 +340,7 @@ class _SourceManagerScreenState extends ConsumerState<SourceManagerScreen> {
       builder: (_) => _EditSourceDialog(
         source: source,
         sourceService: ref.read(sourceServiceProvider),
+        httpClient: ref.read(sourceHttpClientProvider),
       ),
     );
     if (edited == null || !mounted) return;
@@ -1113,10 +1114,12 @@ class _EditSourceDialog extends StatefulWidget {
   const _EditSourceDialog({
     required this.source,
     required this.sourceService,
+    required this.httpClient,
   });
 
   final SourcePluginRecord source;
   final SourceService sourceService;
+  final SourceHttpClient httpClient;
 
   @override
   State<_EditSourceDialog> createState() => _EditSourceDialogState();
@@ -1139,17 +1142,23 @@ class _EditSourceDialogState extends State<_EditSourceDialog> {
   late final TextEditingController _searchTitleCtrl;
   late final TextEditingController _searchAuthorCtrl;
   late final TextEditingController _testQueryCtrl;
+  late final TextEditingController _exploreUrlCtrl;
 
   late String _lang;
   late String _charset;
   late String _searchEncoding;
+  var _exploreSectionKey = 'hot';
   Map<String, dynamic> _originalRuleMap = <String, dynamic>{};
 
   bool _testingSearch = false;
   String? _searchError;
   List<ExploreBookItem>? _searchResults;
+  bool _detectingExplore = false;
+  String? _exploreStatus;
+  List<ExploreBookItem>? _explorePreviewItems;
   String? _validationError;
   CancelToken? _searchCancelToken;
+  CancelToken? _exploreCancelToken;
 
   @override
   void initState() {
@@ -1200,11 +1209,15 @@ class _EditSourceDialogState extends State<_EditSourceDialog> {
     _testQueryCtrl = TextEditingController(
       text: _lang == 'zh' ? '仙' : 'tiên',
     );
+    _exploreUrlCtrl = TextEditingController(
+      text: rule?.explore['hot']?.url ?? '',
+    );
   }
 
   @override
   void dispose() {
     _searchCancelToken?.cancel('edit_source_dialog_closed');
+    _exploreCancelToken?.cancel('edit_source_dialog_closed');
     _nameCtrl.dispose();
     _baseUrlCtrl.dispose();
     _titleSelCtrl.dispose();
@@ -1221,6 +1234,7 @@ class _EditSourceDialogState extends State<_EditSourceDialog> {
     _searchTitleCtrl.dispose();
     _searchAuthorCtrl.dispose();
     _testQueryCtrl.dispose();
+    _exploreUrlCtrl.dispose();
     super.dispose();
   }
 
@@ -1385,6 +1399,88 @@ class _EditSourceDialogState extends State<_EditSourceDialog> {
     } finally {
       if (mounted && identical(_searchCancelToken, token)) {
         setState(() => _testingSearch = false);
+      }
+    }
+  }
+
+  Future<void> _detectExploreSection() async {
+    final rawUrl = _exploreUrlCtrl.text.trim();
+    final uri = Uri.tryParse(rawUrl);
+    if (uri == null ||
+        uri.host.isEmpty ||
+        (uri.scheme.toLowerCase() != 'http' &&
+            uri.scheme.toLowerCase() != 'https')) {
+      setState(() {
+        _exploreStatus = 'URL danh mục phải là http:// hoặc https:// hợp lệ.';
+        _explorePreviewItems = null;
+      });
+      return;
+    }
+
+    _exploreCancelToken?.cancel('restart_explore_detect');
+    final token = CancelToken();
+    _exploreCancelToken = token;
+    setState(() {
+      _detectingExplore = true;
+      _exploreStatus = null;
+      _explorePreviewItems = null;
+    });
+
+    try {
+      final resp = await widget.httpClient.fetch(
+        SourceEndpointConfig(
+          baseUrl: _baseUrlCtrl.text.trim().startsWith('http')
+              ? _baseUrlCtrl.text.trim()
+              : '${uri.scheme}://${uri.host}',
+          headers: widget.source.headers,
+          charset: _charset,
+          sourceLang: _lang,
+          timeoutMs: widget.source.timeoutMs,
+        ),
+        uri.toString(),
+        cancelToken: token,
+      );
+      if (!mounted || token.isCancelled) return;
+      if (!resp.isOk) {
+        setState(() {
+          _exploreStatus = 'Không tải được trang danh mục (HTTP ${resp.statusCode}).';
+        });
+        return;
+      }
+      final detected = AiAutoParser.detectExploreSectionFromHtml(
+        listUri: resp.url,
+        listHtml: resp.html,
+        sourceId: widget.source.id,
+      );
+      if (detected == null) {
+        setState(() {
+          _exploreStatus =
+              'Chưa nhận diện được danh sách truyện trên trang này (hoặc trang render JS).';
+        });
+        return;
+      }
+
+      final exploreMap = _originalRuleMap['explore'] is Map<String, dynamic>
+          ? Map<String, dynamic>.from(
+              _originalRuleMap['explore'] as Map<String, dynamic>,
+            )
+          : <String, dynamic>{};
+      exploreMap[_exploreSectionKey] = detected.rule.toJson();
+      _originalRuleMap['explore'] = exploreMap;
+
+      setState(() {
+        _explorePreviewItems = detected.sampleItems;
+        _exploreStatus =
+            'Đã tự dò mục "$_exploreSectionKey" (${detected.sampleItems.length} truyện, item="${detected.rule.itemSelector}"). Bấm "Lưu thay đổi" để áp dụng.';
+      });
+    } on SourceFetchCancelledException {
+      // Bỏ qua khi đóng dialog.
+    } catch (e) {
+      if (!mounted || token.isCancelled) return;
+      setState(() => _exploreStatus = AiErrorFormatter.formatSourceError(e));
+    } finally {
+      if (mounted && identical(_exploreCancelToken, token)) {
+        setState(() => _detectingExplore = false);
       }
     }
   }
@@ -1633,6 +1729,84 @@ class _EditSourceDialogState extends State<_EditSourceDialog> {
                   ),
                 ),
               ],
+              const SizedBox(height: 14),
+              const Text(
+                'Tự dò trang Khám Phá / Xếp Hạng (0 API)',
+                style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+              ),
+              const SizedBox(height: 6),
+              DropdownButtonFormField<String>(
+                initialValue: _exploreSectionKey,
+                decoration: const InputDecoration(
+                  labelText: 'Gắn vào mục Khám Phá / Xếp Hạng',
+                  isDense: true,
+                  border: OutlineInputBorder(),
+                ),
+                items: const [
+                  DropdownMenuItem(value: 'hot', child: Text('Đề cử / Hot (hot)')),
+                  DropdownMenuItem(value: 'new', child: Text('Mới cập nhật (new)')),
+                  DropdownMenuItem(
+                      value: 'completed', child: Text('Đã hoàn thành (completed)')),
+                  DropdownMenuItem(
+                      value: 'rank_hot', child: Text('BXH Hot (rank_hot)')),
+                ],
+                onChanged: (v) {
+                  if (v != null) setState(() => _exploreSectionKey = v);
+                },
+              ),
+              _field(
+                _exploreUrlCtrl,
+                'Link trang danh mục / bảng xếp hạng',
+                hint: 'https://example.invalid/danh-sach/truyen-hot/',
+              ),
+              const SizedBox(height: 8),
+              Align(
+                alignment: Alignment.centerRight,
+                child: FilledButton.tonalIcon(
+                  onPressed: _detectingExplore ? null : _detectExploreSection,
+                  icon: _detectingExplore
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.explore_outlined, size: 18),
+                  label: const Text('Tự dò danh mục'),
+                ),
+              ),
+              if (_exploreStatus != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(
+                    _exploreStatus!,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: (_explorePreviewItems != null &&
+                              _explorePreviewItems!.isNotEmpty)
+                          ? Colors.green.shade300
+                          : Colors.amber.shade300,
+                    ),
+                  ),
+                ),
+              if (_explorePreviewItems != null &&
+                  _explorePreviewItems!.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      for (final item in _explorePreviewItems!.take(5))
+                        Text(
+                          item.author.isNotEmpty
+                              ? '• ${item.title} — ${item.author}'
+                              : '• ${item.title}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                    ],
+                  ),
+                ),
             ],
           ),
         ),

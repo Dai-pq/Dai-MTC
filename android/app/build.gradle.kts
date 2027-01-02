@@ -45,6 +45,10 @@ android {
     }
 
     buildTypes {
+        profile {
+            // Cho phép cài bản Profile song song cạnh bản Release mà không gỡ app / mất DB thật (PERF_REVIEW.md).
+            applicationIdSuffix = ".profile"
+        }
         release {
             signingConfig = if (hasReleaseKeystore) {
                 signingConfigs.getByName("release")

@@ -92,6 +92,44 @@ class SourceHttpClient {
   final DelayFn _delay;
   final Map<String, Duration> _nextAllowedByHost = {};
 
+  /// PERF-10: giữ tập sub-token đang hoạt động theo từng `callerToken` qua `Expando`,
+  /// chỉ đăng ký ĐÚNG 1 listener `whenCancel` duy nhất cho mỗi `callerToken` và dọn ngay trong `finally`.
+  static final Expando<Set<CancelToken>> _activeSubTokensByCaller =
+      Expando<Set<CancelToken>>();
+
+  static void _attachSubCancelToken(CancelToken caller, CancelToken sub) {
+    if (caller.isCancelled) {
+      if (!sub.isCancelled) sub.cancel('Cancelled');
+      return;
+    }
+    var set = _activeSubTokensByCaller[caller];
+    if (set == null) {
+      final created = <CancelToken>{};
+      _activeSubTokensByCaller[caller] = created;
+      set = created;
+      unawaited(
+        caller.whenCancel.then((err) {
+          for (final child in List<CancelToken>.of(created)) {
+            if (!child.isCancelled) {
+              child.cancel(err.error ?? 'Cancelled');
+            }
+          }
+          created.clear();
+        }),
+      );
+    }
+    set.add(sub);
+  }
+
+  static void _detachSubCancelToken(CancelToken? caller, CancelToken sub) {
+    if (caller == null) return;
+    _activeSubTokensByCaller[caller]?.remove(sub);
+  }
+
+  /// Trả về số sub-token đang gắn với [caller] (dùng trong unit test kiểm chứng chống rò rỉ).
+  static int debugActiveSubTokenCount(CancelToken caller) =>
+      _activeSubTokensByCaller[caller]?.length ?? 0;
+
   static const String defaultUserAgent =
       'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36';
@@ -129,6 +167,10 @@ class SourceHttpClient {
         throw const SourceFetchCancelledException();
       }
 
+      final requestCancelToken = CancelToken();
+      if (cancelToken != null) {
+        _attachSubCancelToken(cancelToken, requestCancelToken);
+      }
       try {
         final mergedHeaders = <String, dynamic>{
           'User-Agent': defaultUserAgent,
@@ -136,14 +178,6 @@ class SourceHttpClient {
         };
         final timeout = Duration(milliseconds: config.timeoutMs);
 
-        final requestCancelToken = CancelToken();
-        if (cancelToken != null) {
-          unawaited(cancelToken.whenCancel.then((err) {
-            if (!requestCancelToken.isCancelled) {
-              requestCancelToken.cancel(err.error ?? 'Cancelled');
-            }
-          }));
-        }
         final response = await _dio.getUri<ResponseBody>(
           targetUri,
           cancelToken: requestCancelToken,
@@ -254,6 +288,8 @@ class SourceHttpClient {
             lastError: e,
           );
         }
+      } finally {
+        _detachSubCancelToken(cancelToken, requestCancelToken);
       }
     }
 

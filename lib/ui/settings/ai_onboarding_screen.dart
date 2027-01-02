@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
 import '../../core/ai/ai_error_formatter.dart';
 import '../../core/ai/model_catalog_service.dart';
@@ -440,6 +441,18 @@ class _AiOnboardingScreenState extends ConsumerState<AiOnboardingScreen> {
                               )
                             : const Icon(Icons.folder_zip_outlined, size: 16),
                         label: const Text('Tải gói .ZIP / URL'),
+                      ),
+                      FilledButton.tonalIcon(
+                        onPressed: _importingDict
+                            ? null
+                            : () async {
+                                await context.push('/settings/offline-dict');
+                                if (mounted) {
+                                  await _loadVietPhraseStats();
+                                }
+                              },
+                        icon: const Icon(Icons.edit_note_outlined, size: 16),
+                        label: const Text('Quản lý & Thử dịch'),
                       ),
                       for (final layer in VietPhraseLayer.values)
                         OutlinedButton.icon(

@@ -525,5 +525,47 @@ void main() {
       final singleRule = SourceRule.fromJsonString(singlePageRes.ruleJson!);
       expect(singleRule.chapter.nextPageSelector, isEmpty);
     });
+
+    test('detectExploreSectionFromHtml extracts explore/ranking rules with 0 AI (#2)', () {
+      const listHtml = '''
+      <html><body>
+        <div class="list-truyen">
+          <div class="row">
+            <img data-src="/img/1.jpg" />
+            <h3 class="truyen-title"><a href="/book/1/">Phàm Nhân Tu Tiên</a></h3>
+            <span class="author">Vong Ngữ</span>
+          </div>
+          <div class="row">
+            <img data-src="/img/2.jpg" />
+            <h3 class="truyen-title"><a href="/book/2/">Đấu Phá Thương Khung</a></h3>
+            <span class="author">Thiên Tàm Thổ Đậu</span>
+          </div>
+          <div class="row">
+            <img data-src="/img/3.jpg" />
+            <h3 class="truyen-title"><a href="/book/3/">Thế Giới Hoàn Mỹ</a></h3>
+            <span class="author">Thần Đông</span>
+          </div>
+        </div>
+      </body></html>
+      ''';
+
+      final detected = AiAutoParser.detectExploreSectionFromHtml(
+        listUri: Uri.parse('https://list-fixture.invalid/danh-sach/truyen-hot/'),
+        listHtml: listHtml,
+        sourceId: 'src_list',
+      );
+      expect(detected, isNotNull);
+      expect(detected!.rule.itemSelector, '.list-truyen .row');
+      expect(detected.rule.titleSelector, 'h3 a');
+      expect(detected.rule.authorSelector, '.author');
+      expect(detected.rule.coverSelector, isNotEmpty);
+      expect(detected.sampleItems.length, 3);
+      expect(detected.sampleItems.first.title, 'Phàm Nhân Tu Tiên');
+      expect(detected.sampleItems.first.author, 'Vong Ngữ');
+      expect(
+        detected.sampleItems.first.coverUrl,
+        'https://list-fixture.invalid/img/1.jpg',
+      );
+    });
   });
 }

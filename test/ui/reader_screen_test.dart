@@ -530,10 +530,86 @@ void main() {
     );
     await _waitFor(tester, find.textContaining('Đoạn văn dài số 1:'));
     expect(find.text('0%'), findsOneWidget);
+    expect(find.byType(CustomScrollView), findsOneWidget);
+    expect(find.byType(SliverList), findsOneWidget);
+    expect(find.byType(SingleChildScrollView), findsNothing);
 
-    await tester.drag(find.byType(SingleChildScrollView), const Offset(0, -1200));
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, -1200));
     await tester.pump();
     expect(find.text('0%'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _drainReaderIo(tester);
+  });
+
+  testWidgets(
+      'ReaderScreen virtualizes 400 translated paragraphs with SliverList (PERF-02 / #6)',
+      (tester) async {
+    await tester.runAsync(() async {
+      await repo.upsertBook(
+        const BookRecord(
+          id: 'b_sliver',
+          bookIdentityKey: 'sliver|test',
+          title: 'Truyện Siêu Dài',
+        ),
+      );
+      await repo.upsertChapters('b_sliver', const [
+        ChapterRecord(
+          id: 'ch_sliver',
+          bookId: 'b_sliver',
+          idx: 1,
+          title: 'Chương 1',
+          url: '/sliver/1',
+        ),
+      ]);
+      final rawParas = [
+        for (var i = 1; i <= 400; i++) '第$i段原文内容很长用于测试虚拟列表滚动性能。',
+      ];
+      final trParas = [
+        for (var i = 1; i <= 400; i++)
+          'Đoạn dịch ảo hóa số $i với nội dung đầy đủ để kiểm chứng SliverList chỉ dựng quanh khung nhìn.',
+      ];
+      await repo.saveChapterRaw(
+        chapterId: 'ch_sliver',
+        rawText: rawParas.join('\n'),
+        rawHash: 'hash_sliver',
+      );
+      await repo.saveTranslation(
+        bookId: 'b_sliver',
+        chapterId: 'ch_sliver',
+        result: TranslationResult(
+          translatedTitle: 'Chương 1 (400 đoạn)',
+          paragraphs: trParas,
+          newTerms: const [],
+          summary: '',
+          model: 'vietphrase-offline',
+          tokensIn: 0,
+          tokensOut: 0,
+        ),
+      );
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          appDatabaseProvider.overrideWithValue(appDb),
+          secretStoreProvider.overrideWithValue(InMemorySecretStore()),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.dark(),
+          home: const ReaderScreen(bookId: 'b_sliver', chapterId: 'ch_sliver'),
+        ),
+      ),
+    );
+    await _waitFor(tester, find.textContaining('Đoạn dịch ảo hóa số 1 '));
+    expect(find.byType(CustomScrollView), findsOneWidget);
+    expect(find.byType(SliverList), findsOneWidget);
+    // Không dựng toàn bộ 400 đoạn cùng lúc — đoạn 390 chưa được mount ban đầu.
+    expect(find.textContaining('Đoạn dịch ảo hóa số 390 '), findsNothing);
+    final mountedParas =
+        find.textContaining('Đoạn dịch ảo hóa số ').evaluate().length;
+    expect(mountedParas, greaterThan(0));
+    expect(mountedParas, lessThan(80));
+
     await tester.pumpWidget(const SizedBox.shrink());
     await _drainReaderIo(tester);
   });
