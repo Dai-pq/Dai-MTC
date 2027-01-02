@@ -177,7 +177,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final autoConvertMetadata = ref.watch(autoConvertMetadataProvider);
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Cài Đặt & Bộ lọc dịch')),
+      appBar: AppBar(title: const Text('Cài Đặt & AI')),
       body: ListView(
         children: [
           configAsync.when(

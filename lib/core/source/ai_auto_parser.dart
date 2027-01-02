@@ -402,7 +402,12 @@ class AiAutoParser {
     }
     queryParts.add('${Uri.encodeQueryComponent(queryParam)}={query}');
 
-    final baseWithoutQuery = targetUri.replace(query: '', fragment: '').toString();
+    final baseWithoutQuery = Uri(
+      scheme: targetUri.scheme,
+      host: targetUri.host,
+      port: targetUri.hasPort ? targetUri.port : null,
+      path: targetUri.path,
+    ).toString();
     final urlTemplate = '$baseWithoutQuery?${queryParts.join('&')}';
 
     final charsetHint = doc

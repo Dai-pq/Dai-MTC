@@ -333,12 +333,12 @@ class _SourceManagerScreenState extends ConsumerState<SourceManagerScreen> {
         title: const Text('Kho nguồn truyện (JSON)'),
         actions: [
           IconButton(
-            tooltip: 'Tự lấy nguồn từ 1 link truyện (0 API)',
+            tooltip: 'Tạo nguồn tự động từ URL (Auto-Parser)',
             icon: const Icon(Icons.auto_fix_high),
             onPressed: _busy ? null : _showAutoParserDialog,
           ),
           IconButton(
-            tooltip: 'Thêm nguồn JSON / URL',
+            tooltip: 'Thêm nguồn',
             icon: const Icon(Icons.add),
             onPressed: _busy ? null : _showImportDialog,
           ),
