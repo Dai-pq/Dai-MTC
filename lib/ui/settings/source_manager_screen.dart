@@ -178,51 +178,72 @@ class _SourceManagerScreenState extends ConsumerState<SourceManagerScreen> {
         }
       }
 
-      // Bước 2: Lấy HTML chương mẫu — nếu người dùng để trống, TỰ ĐỘNG rút link chương 1 từ mục lục!
-      Uri? chapterUri;
+      // Bước 2: Lấy tối đa 3 chương mẫu đầu tiên không trùng nhau để kiểm chứng độ ổn định & lọc rác lặp!
+      final targetChapterLinks = <({Uri uri, String title})>[];
+      final seenChapUrls = <String>{};
       final chapUrlRaw = input.chapterUrl.trim();
       if (chapUrlRaw.isNotEmpty) {
         final parsedChap = Uri.tryParse(chapUrlRaw);
         if (parsedChap != null &&
             (parsedChap.scheme == 'http' || parsedChap.scheme == 'https') &&
             parsedChap.host.isNotEmpty) {
-          chapterUri = parsedChap;
+          final key = parsedChap.removeFragment().toString();
+          if (seenChapUrls.add(key)) {
+            targetChapterLinks.add((uri: parsedChap, title: 'Chương mẫu nhập tay'));
+          }
         }
-      } else {
-        chapterUri = AiAutoParser.extractFirstChapterUri(
-          detailUri: resolvedDetailUri,
-          detailHtml: effectiveDetailHtml,
-        );
+      }
+      final autoLinks = AiAutoParser.extractSampleChapterLinks(
+        detailUri: resolvedDetailUri,
+        detailHtml: effectiveDetailHtml,
+        maxCount: 3,
+      );
+      for (final link in autoLinks) {
+        if (targetChapterLinks.length >= 3) break;
+        final key = link.uri.removeFragment().toString();
+        if (seenChapUrls.add(key)) {
+          targetChapterLinks.add(link);
+        }
       }
 
-      String? chapterHtml;
-      if (chapterUri != null) {
-        if (mounted) {
-          setState(
-            () => _statusMessage =
-                'Đang tự lấy chương 1 để kiểm chứng nội dung & lọc rác...',
-          );
-        }
+      final sampleChapters = <SampleChapterPage>[];
+      if (targetChapterLinks.isNotEmpty) {
         final headers = <String, String>{
           if (capturedCookie.isNotEmpty) 'Cookie': capturedCookie,
           if (capturedUa.isNotEmpty) 'User-Agent': capturedUa,
         };
-        try {
-          final chapResp = await httpClient.fetch(
-            SourceEndpointConfig(
-              baseUrl: _originOf(chapterUri),
-              headers: headers,
-            ),
-            chapterUri.toString(),
-          );
-          if (chapResp.isOk &&
-              !AiAutoParser.detectSpaOrEmptyShell(chapResp.html)
-                  .isSpaOrEmptyShell) {
-            chapterUri = chapResp.url;
-            chapterHtml = chapResp.html;
+        for (var i = 0; i < targetChapterLinks.length; i++) {
+          final target = targetChapterLinks[i];
+          if (mounted) {
+            setState(
+              () => _statusMessage =
+                  'Đang tải chương mẫu ${i + 1}/${targetChapterLinks.length} để kiểm chứng độ ổn định & lọc rác...',
+            );
           }
-        } catch (_) {
-          // Nếu chương 1 không tải được tĩnh, vẫn cho phép phân tích phần chi tiết + mục lục.
+          try {
+            final chapResp = await httpClient.fetch(
+              SourceEndpointConfig(
+                baseUrl: _originOf(target.uri),
+                headers: headers,
+              ),
+              target.uri.toString(),
+            );
+            if (chapResp.isOk &&
+                !AiAutoParser.detectSpaOrEmptyShell(chapResp.html)
+                    .isSpaOrEmptyShell) {
+              sampleChapters.add(
+                SampleChapterPage(
+                  uri: chapResp.url,
+                  html: chapResp.html,
+                  title: target.title.isNotEmpty
+                      ? target.title
+                      : 'Chương mẫu ${i + 1}',
+                ),
+              );
+            }
+          } catch (_) {
+            // Bỏ qua chương mẫu lỗi mạng cục bộ, giữ lại các chương mẫu còn lại.
+          }
         }
       }
 
@@ -245,8 +266,7 @@ class _SourceManagerScreenState extends ConsumerState<SourceManagerScreen> {
       final parsed = await AiAutoParser.analyzePages(
         detailUri: resolvedDetailUri,
         detailHtml: effectiveDetailHtml,
-        chapterUri: chapterUri,
-        chapterHtml: chapterHtml,
+        sampleChapters: sampleChapters,
         sourceNameOverride: input.name.trim(),
         aiCaller: aiCaller,
       );
@@ -257,15 +277,14 @@ class _SourceManagerScreenState extends ConsumerState<SourceManagerScreen> {
         return;
       }
 
-      // Bước 3: Mở màn Xem thử & Chỉnh sửa Selector trực quan (chạy thử tức thì 0 mạng, 0 AI).
+      // Bước 3: Mở màn Xem thử (chuyển nhanh tối đa 3 chương mẫu) & Chỉnh sửa Selector trực quan.
       final finalResult = await showDialog<AutoParseResult>(
         context: context,
         builder: (_) => _AutoParserPreviewEditorDialog(
           initialResult: parsed,
           detailUri: resolvedDetailUri,
           detailHtml: effectiveDetailHtml,
-          chapterUri: chapterUri,
-          chapterHtml: chapterHtml,
+          sampleChapters: sampleChapters,
         ),
       );
 
@@ -576,7 +595,7 @@ class _AutoParserDialogState extends State<_AutoParserDialog> {
             children: [
               const Text(
                 'Chỉ cần dán 1 link trang chi tiết truyện: app tự dò tên, tác giả, văn án, mục lục, '
-                'tự lấy chương 1 để đo nội dung & lọc rác, và tự dò ô tìm kiếm (0 đồng API).',
+                'tự tải tối đa 3 chương mẫu đầu để đo độ ổn định & gộp lọc rác lặp lại, và tự dò ô tìm kiếm (0 đồng API).',
                 style: TextStyle(fontSize: 12.5, height: 1.4),
               ),
               const SizedBox(height: 12),
@@ -595,7 +614,7 @@ class _AutoParserDialogState extends State<_AutoParserDialog> {
                 keyboardType: TextInputType.url,
                 decoration: const InputDecoration(
                   labelText:
-                      'Link 1 chương mẫu (tùy chọn — để trống sẽ tự lấy chương 1)',
+                      'Link 1 chương mẫu (tùy chọn — để trống sẽ tự lấy tối đa 3 chương đầu)',
                   hintText: 'https://example.invalid/book/123/ch-1.html',
                   border: OutlineInputBorder(),
                 ),
@@ -655,21 +674,19 @@ class _AutoParserDialogState extends State<_AutoParserDialog> {
   }
 }
 
-/// Màn Xem thử & Chỉnh sửa CSS Selector trực quan (chạy thử tức thì trên HTML đã tải, 0 mạng, 0 AI).
+/// Màn Xem thử (chuyển nhanh tối đa 3 chương mẫu) & Chỉnh sửa CSS Selector trực quan (0 mạng, 0 AI).
 class _AutoParserPreviewEditorDialog extends StatefulWidget {
   const _AutoParserPreviewEditorDialog({
     required this.initialResult,
     required this.detailUri,
     required this.detailHtml,
-    required this.chapterUri,
-    required this.chapterHtml,
+    required this.sampleChapters,
   });
 
   final AutoParseResult initialResult;
   final Uri detailUri;
   final String detailHtml;
-  final Uri? chapterUri;
-  final String? chapterHtml;
+  final List<SampleChapterPage> sampleChapters;
 
   @override
   State<_AutoParserPreviewEditorDialog> createState() =>
@@ -693,6 +710,7 @@ class _AutoParserPreviewEditorDialogState
   late String _lang;
   late String _searchEncoding;
   var _showEditor = false;
+  var _selectedSampleIdx = 0;
 
   @override
   void initState() {
@@ -757,11 +775,14 @@ class _AutoParserPreviewEditorDialogState
     final updated = AiAutoParser.buildAndPreviewFromSelectors(
       detailUri: widget.detailUri,
       detailHtml: widget.detailHtml,
-      chapterUri: widget.chapterUri,
-      chapterHtml: widget.chapterHtml,
+      sampleChapters: widget.sampleChapters,
       selectors: draft,
     );
-    setState(() => _current = updated);
+    setState(() {
+      _current = updated;
+      final count = updated.preview?.chapterPreviews.length ?? 0;
+      if (_selectedSampleIdx >= count) _selectedSampleIdx = 0;
+    });
   }
 
   Widget _field(TextEditingController ctrl, String label, {String? hint}) {
@@ -821,16 +842,106 @@ class _AutoParserPreviewEditorDialogState
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                           ),
-                        if (preview.chapterSample.isNotEmpty)
-                          Text(
-                            '• Mẫu chương (đã lọc rác): ${preview.chapterSample}',
-                            maxLines: 3,
-                            overflow: TextOverflow.ellipsis,
-                          ),
                         if (preview.searchSummary.isNotEmpty)
                           Text(
                             '• Tự dò tìm kiếm: ${preview.searchSummary}',
                             maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        if (preview.chapterPreviews.isNotEmpty) ...[
+                          const Divider(height: 16),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Text(
+                                'Xem thử chương mẫu (${preview.validChapterCount}/${preview.chapterPreviews.length} ổn định):',
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 12.5,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: [
+                              for (var i = 0;
+                                  i < preview.chapterPreviews.length;
+                                  i++)
+                                ChoiceChip(
+                                  avatar: Icon(
+                                    preview.chapterPreviews[i].isValid
+                                        ? Icons.check_circle_outline
+                                        : Icons.warning_amber_rounded,
+                                    size: 16,
+                                    color: preview.chapterPreviews[i].isValid
+                                        ? Colors.green.shade300
+                                        : Colors.amber.shade300,
+                                  ),
+                                  label: Text('Ch. ${i + 1}'),
+                                  selected: _selectedSampleIdx == i,
+                                  onSelected: (_) =>
+                                      setState(() => _selectedSampleIdx = i),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          Builder(
+                            builder: (context) {
+                              final safeIdx = _selectedSampleIdx.clamp(
+                                0,
+                                preview.chapterPreviews.length - 1,
+                              );
+                              final sel = preview.chapterPreviews[safeIdx];
+                              return Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.all(8),
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withValues(alpha: 0.22),
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      '${sel.title} (${sel.charCount} ký tự)',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w600,
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    if (!sel.isValid && sel.error != null)
+                                      Text(
+                                        sel.error!,
+                                        style: TextStyle(
+                                          color: Colors.amber.shade300,
+                                          fontSize: 12,
+                                        ),
+                                      )
+                                    else
+                                      Text(
+                                        sel.sampleText,
+                                        maxLines: 6,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          fontSize: 12,
+                                          height: 1.4,
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              );
+                            },
+                          ),
+                        ] else if (preview.chapterSample.isNotEmpty)
+                          Text(
+                            '• Mẫu chương (đã lọc rác): ${preview.chapterSample}',
+                            maxLines: 3,
                             overflow: TextOverflow.ellipsis,
                           ),
                       ],

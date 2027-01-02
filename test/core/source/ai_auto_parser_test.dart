@@ -351,5 +351,110 @@ void main() {
       expect(good.preview!.chapterSample, isNot(contains('Xóa dòng này')));
       expect(good.detectedSourceId, 'auto_edit_fixture_invalid');
     });
+
+    test('extractSampleChapterUris deduplicates and returns up to 3 unique chapter URLs', () {
+      const html = '''
+      <html><body>
+        <h1>Truyện 3 Chương Mẫu</h1>
+        <ul class="list-chapter">
+          <li><a href="/book/1/ch-1.html">Chương 1</a></li>
+          <li><a href="/book/1/ch-1.html#top">Chương 1 (trùng)</a></li>
+          <li><a href="javascript:void(0)">Bỏ qua JS</a></li>
+          <li><a href="/book/1/ch-2.html">Chương 2</a></li>
+          <li><a href="/book/1/ch-3.html">Chương 3</a></li>
+          <li><a href="/book/1/ch-4.html">Chương 4</a></li>
+        </ul>
+      </body></html>
+      ''';
+
+      final uris = AiAutoParser.extractSampleChapterUris(
+        detailUri: Uri.parse('https://sample3.invalid/book/1/'),
+        detailHtml: html,
+        maxCount: 3,
+      );
+      expect(uris.length, 3);
+      expect(uris[0].path, '/book/1/ch-1.html');
+      expect(uris[1].path, '/book/1/ch-2.html');
+      expect(uris[2].path, '/book/1/ch-3.html');
+    });
+
+    test('3-chapter analysis validates selector stability and removes repeated boilerplate across chapters', () async {
+      final detailHtml = '''
+      <html><body>
+        <h1>Kiếm Đạo Độc Tôn Mẫu</h1>
+        <a itemprop="author">Tác Giả Ba Chương</a>
+        <div id="intro">${'Văn án giới thiệu dài hơn mức tối thiểu để vượt qua kiểm tra SPA. ' * 5}</div>
+        <ul class="list-chapter">
+          <li><a href="/c/1">Chương 1: Khởi đầu</a></li>
+          <li><a href="/c/2">Chương 2: Nhập môn</a></li>
+          <li><a href="/c/3">Chương 3: Đột phá</a></li>
+        </ul>
+      </body></html>
+      ''';
+      final samples = [
+        SampleChapterPage(
+          uri: Uri.parse('https://multi.invalid/c/1'),
+          title: 'Chương 1: Khởi đầu',
+          html: '''
+          <html><body>
+            <div id="content">
+              <div class="site-promo">Đọc bản đầy đủ nhanh nhất tại trang web mẫu này</div>
+              <p>${'Nội dung chương một rất dài về hành trình tu luyện ban đầu. ' * 4}</p>
+            </div>
+          </body></html>
+          ''',
+        ),
+        SampleChapterPage(
+          uri: Uri.parse('https://multi.invalid/c/2'),
+          title: 'Chương 2: Nhập môn',
+          html: '''
+          <html><body>
+            <div id="content">
+              <div class="site-promo">Đọc bản đầy đủ nhanh nhất tại trang web mẫu này</div>
+              <p>${'Nội dung chương hai kể về việc bái nhập tông môn cổ xưa. ' * 4}</p>
+            </div>
+          </body></html>
+          ''',
+        ),
+        SampleChapterPage(
+          uri: Uri.parse('https://multi.invalid/c/3'),
+          title: 'Chương 3: Đột phá',
+          html: '''
+          <html><body>
+            <div id="content">
+              <div class="site-promo">Đọc bản đầy đủ nhanh nhất tại trang web mẫu này</div>
+              <p>${'Nội dung chương ba miêu tả quá trình đột phá cảnh giới mới. ' * 4}</p>
+            </div>
+          </body></html>
+          ''',
+        ),
+      ];
+
+      final res = await AiAutoParser.analyzePages(
+        detailUri: Uri.parse('https://multi.invalid/book/1'),
+        detailHtml: detailHtml,
+        sampleChapters: samples,
+      );
+
+      expect(res.isSuccess, isTrue);
+      expect(res.draftSelectors!.removeSelectors, contains('.site-promo'));
+      expect(res.preview!.chapterPreviews.length, 3);
+      expect(res.preview!.validChapterCount, 3);
+      for (final cp in res.preview!.chapterPreviews) {
+        expect(cp.isValid, isTrue);
+        expect(cp.sampleText, isNot(contains('trang web mẫu này')));
+      }
+
+      // Kiểm chứng buildAndPreviewFromSelectors cập nhật lại cả 3 chương mẫu khi chỉnh selector.
+      final edited = AiAutoParser.buildAndPreviewFromSelectors(
+        detailUri: Uri.parse('https://multi.invalid/book/1'),
+        detailHtml: detailHtml,
+        sampleChapters: samples,
+        selectors: res.draftSelectors!,
+      );
+      expect(edited.isSuccess, isTrue);
+      expect(edited.preview!.chapterPreviews.length, 3);
+      expect(edited.preview!.validChapterCount, 3);
+    });
   });
 }
