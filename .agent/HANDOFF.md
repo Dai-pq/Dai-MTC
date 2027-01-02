@@ -43,4 +43,5 @@
 
 ## 5. Điểm chưa kiểm chứng trên phần cứng thật & Bước kế tiếp
 - `[CHƯA KIỂM CHỨNG trên phần cứng thật]` Doze/OEM WorkManager retry `PERF-13` khi tắt màn hình không cắm sạc, Windows startup 10s/6h cooldown `PERF-01` trên bản Windows EXE thật, `ENOSPC` đĩa vật lý đầy thật cho `VACUUM` `PERF-16`, và đọc liên tục 1–2 giờ đo RSS/PSS.
-- **Bước kế tiếp đề xuất:** Review PR / merge `perf/batch-2` vào `main` (lúc đó input `test_path` trên `workflow_dispatch` cũng sẽ kích hoạt toàn repo từ default branch `main`).
+- **Đánh giá toàn diện tồn đọng & nút thắt CI/Workflow:** Xem chi tiết tại [docs/ISSUES_AND_WORKFLOW_OPTIMIZATION.md](../docs/ISSUES_AND_WORKFLOW_OPTIMIZATION.md).
+- **Bước kế tiếp đề xuất:** Review PR / merge `perf/batch-2` vào `main` (lúc đó input `test_path` trên `workflow_dispatch` cũng sẽ kích hoạt toàn repo từ default branch `main`), sau đó áp dụng gói tối ưu CI (`dart_test.yaml` 60s timeout, Gradle cache, tách artifact `arm64` riêng) và thử mở khóa `dart.exe analyze` cục bộ.

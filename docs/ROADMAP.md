@@ -1,7 +1,7 @@
 # Lộ Trình Phát Triển Theo Giai Đoạn — OpenNovelAI (`Dai-MTC`)
 
 > **Tài liệu theo dõi tổng thể (Single Source of Truth)** cho toàn bộ vòng đời dự án OpenNovelAI (GPL-3.0, Local-First, BYOK, Android & Windows).
-> Cập nhật lần cuối: `2026-12-31`
+> Cập nhật lần cuối: `2027-01-01`
 
 ---
 
@@ -28,7 +28,10 @@
 | **Chặng A** | **Chất lượng dịch (Hán-Việt/Hàn), Sửa giá Catalog & Kiểm tra `finish_reason`** | **`0.2.1 → 0.3.0`** | **ĐÃ XONG CODE** | Chấm mù Bước 1.0 (Mức 2 thắng 2/2, `temp = 0.3` thắng 3/3), A3 kiểm tra thiếu đoạn/`finish_reason`/chữ sót/âm tiết hỏng + dịch lại 1 lần + banner cảnh báo, A2 System Prompt mới tách Trung/Hàn + 3 mức Hán-Việt (mặc định Mức 2), sửa bảng giá chính thức `2026-12-31` trong `assets/model-catalog.json`. |
 | **Chặng B** | **Khám phá, Văn án (PiaoTia + Dịch nhanh) & Giãn dòng Reader** | **`0.3.0`** | **ĐÃ XONG CODE** | B1 vá `_queryText` (`@index` + `<br>`) + tự dò văn án khi selector trúng thẻ rỗng; B2 nút **"Dịch giới thiệu"** theo yêu cầu (cache RAM) + hiện tiêu đề chương đã dịch trên TOC; B3 Khám phá tự tải metadata + lưới bìa 3 cột; B4 thanh kéo `Giãn dòng` trong `ReaderScreen`. |
 | **Chặng C** | **Khóa đại từ nhẹ (0 đổi DB) & Dịch lại 1 đoạn ngay trong Reader** | **`0.3.0`** | **ĐÃ XONG CODE** | C1 truyền 2 đoạn dịch cuối + giữ nhân vật qua ranh giới chunk; C2 mã hóa giới tính trong cột `type` Glossary (`char_m`/`char_f`/`char_n`) + UI thêm/sửa giới tính trên `GlossaryScreen`; C3 **"Dịch lại đoạn này"** (±1 đoạn ngữ cảnh + ghi chú tùy chọn) ngay trong `ReaderScreen`. |
-| **GĐ 16** | Hệ sinh thái OSS, VietPhrase Offline, EPUB, AI Auto-Parser & UX Parity | **`0.4.0+5`** | **CI XANH (`52978959529`) — CHỜ TEST THẬT** | `CONTRIBUTING.md`, Issue/PR templates, `distribution/obtainium.json`, `fastlane/metadata/` (EN/VI); `VietPhraseEngine` offline 0 API Key + `VietPhraseDictionaryStore`; `EpubExporter` thuần Dart (0 dep ngoài, non-destructive); `BookContentSearchScreen`; `Auto-scroll` + **Song ngữ** + Thay chữ/Glossary nhanh trong Reader; Đổi nguồn giữ tiến độ; `BookFilterSheet`; `AiAutoParser` (SPA pre-check + heuristic 0 token + 2 vòng AI tự sửa); WAL checkpoint; Audit UI thực tế Windows EXE (`docs/WINDOWS_UI_AUDIT_0_3_0.md`) + vá bố cục desktop & lint/UX audit (`127/127` tests PASS). |
+| **GĐ 16** | Hệ sinh thái OSS, VietPhrase Offline, EPUB, AI Auto-Parser & UX Parity | **`0.4.0+5`** | **ĐÃ XONG CODE** | `CONTRIBUTING.md`, Issue/PR templates, `distribution/obtainium.json`, `fastlane/metadata/` (EN/VI); `VietPhraseEngine` offline 0 API Key + `VietPhraseDictionaryStore`; `EpubExporter` thuần Dart (0 dep ngoài, non-destructive); `BookContentSearchScreen`; `Auto-scroll` + **Song ngữ** + Thay chữ/Glossary nhanh trong Reader; Đổi nguồn giữ tiến độ; `BookFilterSheet`; `AiAutoParser` (SPA pre-check + heuristic 0 token + 2 vòng AI tự sửa); WAL checkpoint; Audit UI thực tế Windows EXE (`docs/WINDOWS_UI_AUDIT_0_3_0.md`). |
+| **QA Hardening** | Kiểm thử phá vỡ & vá 32/32 mã P0–P3 (`fix/qa-hardening`, PR #1) | **`main` (`10ead16`)** | **ĐÃ MERGE `main`** | Vá toàn bộ 16 P0 + 11 P1 + 5 P2/P3 (`docs/TEST_PLAN.md`): khóa dịch trùng chương, WAL + `busy_timeout`, chống ReDoS, redaction secret, merge backup an toàn, chặn scheme độc hại. |
+| **PERF Đợt 1** | Tối ưu hiệu năng ưu tiên cao (`perf/batch-1`, 6 mục, SQLite `v3`) | **`main` (`a5a66c3`)** | **ĐÃ MERGE `main`** | `PERF-12` (tắt `WakelockPlus` trên Android), `PERF-08` (2 index `download_queue` + bỏ N+1, `schemaVersion = 3`), `PERF-02` (`ValueNotifier` + SSE throttle), `PERF-14` (EPUB Isolate), `PERF-06` (14 dialog controllers + shared `Dio`), `PERF-04`/`05` (`SliverGrid` Khám Phá + cache `_chapters`). CI `53019330721` (`413/413` PASS). |
+| **PERF Đợt 2** | Tối ưu DB/Cache, Mạng, Pagination, Isolate & Tách luồng CI (`perf/batch-2`, 9 mục) | **`perf/batch-2` (`5334a6f`)** | **CI XANH — CHỜ MERGE `main`** | `PERF-09`, `PERF-16`, `PERF-10`, `PERF-03`, `PERF-01`, `PERF-08` (keyset search `27–43 ms`/5k chương), `PERF-15`, `PERF-13`, `PERF-07` nhẹ + tách `ci.yml` fast/full. CI full build `53138918624` (`547/547` PASS) + ADB smoke test thật OK (`1347 ms` cold start, `142.9 MB` PSS). |
 
 ---
 
@@ -79,3 +82,6 @@
 - Báo cáo Synthetic Beta QA (`v0.1.0-beta`): [docs/BETA_FEEDBACK.md](BETA_FEEDBACK.md)
 - Chuẩn cấu trúc nguồn `SourceRule v1`: [docs/SOURCE_RULE_SCHEMA.md](SOURCE_RULE_SCHEMA.md)
 - Hướng dẫn ký bản phát hành Android: [docs/RELEASE_SIGNING.md](RELEASE_SIGNING.md)
+- Đánh giá tồn đọng & tối ưu tốc độ CI/Workflow: [docs/ISSUES_AND_WORKFLOW_OPTIMIZATION.md](ISSUES_AND_WORKFLOW_OPTIMIZATION.md)
+- Thẩm định hiệu năng & benchmark: [docs/PERF_REVIEW.md](PERF_REVIEW.md)
+- Kế hoạch kiểm thử phá vỡ (Adversarial QA): [docs/TEST_PLAN.md](TEST_PLAN.md)
