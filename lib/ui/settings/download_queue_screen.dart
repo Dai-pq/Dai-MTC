@@ -320,7 +320,9 @@ class _DownloadQueueScreenState extends ConsumerState<DownloadQueueScreen> {
                             LinearProgressIndicator(value: chProgress),
                             const SizedBox(height: 10),
                             Text(
-                              'Ngân sách Token: ${s.usedTokens} / ${s.maxTokens}',
+                              s.maxTokens > 0
+                                  ? 'Ngân sách Token: ${s.usedTokens} / ${s.maxTokens}'
+                                  : 'Ngân sách Token: Không giới hạn (Offline 0 đồng)',
                             ),
                             const SizedBox(height: 4),
                             LinearProgressIndicator(value: tokProgress),

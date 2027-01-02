@@ -226,7 +226,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             ),
             value: autoConvertMetadata,
             onChanged: (v) =>
-                ref.read(autoConvertMetadataProvider.notifier).state = v,
+                ref.read(autoConvertMetadataProvider.notifier).setEnabled(v),
           ),
           const Divider(height: 1),
           ListTile(

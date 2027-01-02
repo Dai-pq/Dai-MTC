@@ -541,6 +541,32 @@ void main() {
     expect(summary.totalUsedTokens, 1200);
   });
 
+  test('treats max_tokens == 0 as unlimited (offline 0-token queue)', () async {
+    final chapterIds = await seedChapters(3);
+
+    final worker = DownloadQueueWorker(
+      db: appDb.db,
+      executor: (item) async => const QueueStepResult(tokensUsed: 0),
+      delayFn: (_) async {},
+    );
+
+    final sessionId = await worker.createSession(
+      id: 'qs_offline_unlimited',
+      maxChapters: 10,
+      maxTokens: 0,
+    );
+    await worker.enqueueChapters(
+      sessionId: sessionId,
+      chapterIds: chapterIds,
+      action: 'translate',
+    );
+
+    final summary = await worker.runSession(sessionId);
+    expect(summary.stopReason, QueueStopReason.completed);
+    expect(summary.completedInRun, 3);
+    expect(summary.totalUsedTokens, 0);
+  });
+
   test('retries HTTP 429 with exponential backoff and succeeds', () async {
     final chapterIds = await seedChapters(1);
     final delays = <Duration>[];

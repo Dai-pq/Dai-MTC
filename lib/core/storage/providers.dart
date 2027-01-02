@@ -45,8 +45,50 @@ final vietPhraseDictionaryProvider =
   return TranslationEngineFactory.sharedVietPhraseStore.loadDictionary();
 });
 
+/// Lưu bền vững trạng thái bật/tắt tự động lọc metadata (tên truyện, tác giả,
+/// văn án, mục lục) bằng bộ lọc offline 0 đồng vào `app_settings` (không đổi schema DB).
+class AutoConvertMetadataNotifier extends StateNotifier<bool> {
+  AutoConvertMetadataNotifier([this._repo]) : super(true) {
+    if (_repo != null) {
+      unawaited(_restore());
+    }
+  }
+
+  final BookRepository? _repo;
+
+  static const settingKey = 'reader.auto_convert_metadata';
+
+  Future<void> _restore() async {
+    final repo = _repo;
+    if (repo == null) return;
+    try {
+      final raw = await repo.getSetting(settingKey);
+      if (raw == null || !mounted) return;
+      state = raw != '0';
+    } catch (_) {
+      // Bỏ qua lỗi đọc cài đặt nếu DB chưa sẵn sàng hoặc đã đóng trong test.
+    }
+  }
+
+  void setEnabled(bool enabled) {
+    state = enabled;
+    final repo = _repo;
+    if (repo == null) return;
+    unawaited(repo.setSetting(settingKey, enabled ? '1' : '0').catchError((_) {}));
+  }
+}
+
 /// Bật/tắt tự động lọc metadata (tên truyện, tác giả, văn án, mục lục) bằng bộ lọc offline 0 đồng.
-final autoConvertMetadataProvider = StateProvider<bool>((ref) => true);
+final autoConvertMetadataProvider =
+    StateNotifierProvider<AutoConvertMetadataNotifier, bool>((ref) {
+  BookRepository? repo;
+  try {
+    repo = ref.watch(bookRepositoryProvider);
+  } catch (_) {
+    repo = null;
+  }
+  return AutoConvertMetadataNotifier(repo);
+});
 
 /// Provider cơ sở dữ liệu SQLite (cần override tại `main()` hoặc trong test).
 final appDatabaseProvider = Provider<AppDatabase>((ref) {
