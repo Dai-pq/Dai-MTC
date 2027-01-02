@@ -289,5 +289,33 @@ void main() {
       expect(dictPack.translateText('1234567890'), '1234567890');
       expect(dictPack.translateText('★✦♠❄●'), '★✦♠❄●');
     });
+
+    test('applies expanded starter complex-sentence LuatNhan rules accurately', () {
+      final d = VietPhraseDictionary();
+      expect(
+        d.translateText('虽然实力强大但是他并不骄傲。').toLowerCase(),
+        contains('tuy rằng'),
+      );
+      expect(
+        d.translateText('他不仅修仙而且实力强大。').toLowerCase(),
+        allOf(contains('không chỉ'), contains('mà còn')),
+      );
+      expect(
+        d.translateText('连长老也震惊了。').toLowerCase(),
+        allOf(contains('ngay cả'), contains('cũng')),
+      );
+      expect(
+        d.translateText('他一边修炼一边吸收灵气。').toLowerCase(),
+        contains('vừa'),
+      );
+      expect(
+        d.translateText('他把宝剑丢进空间。').toLowerCase(),
+        allOf(contains('ném'), contains('vào')),
+      );
+      expect(
+        d.translateText('敌人被长老打飞。').toLowerCase(),
+        allOf(contains('bị'), contains('đánh bay')),
+      );
+    });
   });
 }

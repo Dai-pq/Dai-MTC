@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -9,6 +11,7 @@ import '../../core/ai/translation_engine_factory.dart';
 import '../../core/storage/providers.dart';
 import '../../core/translator/vietphrase_dictionary_store.dart';
 import '../../core/translator/vietphrase_engine.dart';
+import 'local_dict_file_picker_dialog.dart';
 
 /// Màn hình thiết lập Bộ lọc dịch Offline (mặc định, 0 đồng API) & AI API (tùy chọn nâng cao).
 class AiOnboardingScreen extends ConsumerStatefulWidget {
@@ -715,12 +718,39 @@ class _ImportVietPhraseDialogState extends State<_ImportVietPhraseDialog> {
               const SizedBox(height: 10),
               TextField(
                 controller: _pathCtrl,
-                decoration: const InputDecoration(
+                decoration: InputDecoration(
                   labelText: 'Hoặc đường dẫn tệp .txt cục bộ',
                   hintText:
                       r'Vd: /sdcard/Download/VietPhrase.txt hoặc E:\Dict\VietPhrase.txt',
-                  border: OutlineInputBorder(),
+                  border: const OutlineInputBorder(),
                   isDense: true,
+                  suffixIcon: IconButton(
+                    tooltip: 'Chọn tệp trên máy',
+                    icon: const Icon(Icons.folder_open_outlined),
+                    onPressed: () async {
+                      Directory? appDictDir;
+                      try {
+                        appDictDir = await TranslationEngineFactory
+                            .sharedVietPhraseStore
+                            .resolveDirectory();
+                      } catch (_) {}
+                      if (!context.mounted) return;
+                      final picked = await showDialog<String>(
+                        context: context,
+                        builder: (_) => LocalDictFilePickerDialog(
+                          allowedExtensions: const ['.txt'],
+                          title: 'Chọn tệp ${widget.layer.fileName}',
+                          initialRoots:
+                              LocalDictFilePickerDialog.defaultCandidateRoots(
+                            appDictDir: appDictDir,
+                          ),
+                        ),
+                      );
+                      if (picked != null && mounted) {
+                        _pathCtrl.text = picked;
+                      }
+                    },
+                  ),
                 ),
               ),
               const SizedBox(height: 10),
@@ -805,11 +835,38 @@ class _ImportZipPackDialogState extends State<_ImportZipPackDialog> {
             const SizedBox(height: 10),
             TextField(
               controller: _pathCtrl,
-              decoration: const InputDecoration(
+              decoration: InputDecoration(
                 labelText: 'Hoặc đường dẫn tệp .zip trên máy',
                 hintText: r'Vd: /sdcard/Download/QuickTranslator.zip',
-                border: OutlineInputBorder(),
+                border: const OutlineInputBorder(),
                 isDense: true,
+                suffixIcon: IconButton(
+                  tooltip: 'Chọn tệp trên máy',
+                  icon: const Icon(Icons.folder_open_outlined),
+                  onPressed: () async {
+                    Directory? appDictDir;
+                    try {
+                      appDictDir = await TranslationEngineFactory
+                          .sharedVietPhraseStore
+                          .resolveDirectory();
+                    } catch (_) {}
+                    if (!context.mounted) return;
+                    final picked = await showDialog<String>(
+                      context: context,
+                      builder: (_) => LocalDictFilePickerDialog(
+                        allowedExtensions: const ['.zip', '.txt'],
+                        title: 'Chọn gói từ điển .ZIP / .TXT',
+                        initialRoots:
+                            LocalDictFilePickerDialog.defaultCandidateRoots(
+                          appDictDir: appDictDir,
+                        ),
+                      ),
+                    );
+                    if (picked != null && mounted) {
+                      _pathCtrl.text = picked;
+                    }
+                  },
+                ),
               ),
             ),
           ],

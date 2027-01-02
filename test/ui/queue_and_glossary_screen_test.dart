@@ -37,6 +37,18 @@ Future<void> _waitFor(WidgetTester tester, Finder finder) async {
   }
 }
 
+/// Gỡ cây widget và xả sạch tác vụ SQLite/Future còn tồn trước khi `tearDown`
+/// đóng `AppDatabase`, tránh deadlock `sqflite_common_ffi` khi chạy song song trên Windows.
+Future<void> _unmountAndDrain(WidgetTester tester) async {
+  await tester.pumpWidget(const SizedBox.shrink());
+  for (var i = 0; i < 4; i++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 25)),
+    );
+    await tester.pump();
+  }
+}
+
 void main() {
   late AppDatabase appDb;
   late BookRepository repo;
@@ -148,7 +160,8 @@ void main() {
         expect(items.single['attempts'], 1);
       });
       expect(tester.takeException(), isNull);
-    });
+      await _unmountAndDrain(tester);
+    }, timeout: const Timeout(Duration(seconds: 45)));
   }
 
   testWidgets('GlossaryScreen lists terms and toggles lock state in SQLite',
@@ -193,7 +206,8 @@ void main() {
     await tester.tap(find.byIcon(Icons.lock_open));
     await _waitFor(tester, find.byIcon(Icons.lock));
     expect(find.byIcon(Icons.lock), findsOneWidget);
-  });
+    await _unmountAndDrain(tester);
+  }, timeout: const Timeout(Duration(seconds: 45)));
 
   testWidgets('DownloadQueueScreen shows session progress and pauses pending items',
       (tester) async {
@@ -243,7 +257,8 @@ void main() {
     await _waitFor(tester, find.text('Tạm dừng: 2'));
     expect(find.text('Tạm dừng: 2'), findsOneWidget);
     expect(find.text('Tiếp tục'), findsOneWidget);
-  });
+    await _unmountAndDrain(tester);
+  }, timeout: const Timeout(Duration(seconds: 45)));
 
   testWidgets('DownloadQueueScreen blocks deleting a fresh running session',
       (tester) async {
@@ -309,7 +324,8 @@ void main() {
       expect(items.single['status'], 'running');
     });
     expect(tester.takeException(), isNull);
-  });
+    await _unmountAndDrain(tester);
+  }, timeout: const Timeout(Duration(seconds: 45)));
 
   testWidgets('DownloadQueueScreen displays "Thử lại lỗi" button for failed items (BUG-FT-9)',
       (tester) async {
@@ -355,5 +371,33 @@ void main() {
     await _waitFor(tester, find.text('Lỗi: 1'));
     expect(find.text('Lỗi: 1'), findsOneWidget);
     expect(find.text('Thử lại lỗi'), findsOneWidget);
+    await _unmountAndDrain(tester);
+  }, timeout: const Timeout(Duration(seconds: 45)));
+
+  test('AutoConvertMetadataNotifier persists toggle state in app_settings',
+      () async {
+    final notifier = AutoConvertMetadataNotifier(repo);
+    expect(notifier.state, isTrue);
+
+    notifier.setEnabled(false);
+    expect(notifier.state, isFalse);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(
+      await repo.getSetting(AutoConvertMetadataNotifier.settingKey),
+      '0',
+    );
+
+    final restored = AutoConvertMetadataNotifier(repo);
+    await restored.restoreFromRepo();
+    expect(restored.state, isFalse);
+
+    restored.setEnabled(true);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(
+      await repo.getSetting(AutoConvertMetadataNotifier.settingKey),
+      '1',
+    );
+    notifier.dispose();
+    restored.dispose();
   });
 }

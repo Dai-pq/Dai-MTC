@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -15,6 +16,7 @@ import '../../core/storage/providers.dart';
 import '../../core/translator/chapter_translation_coordinator.dart';
 import '../../core/translator/translation_pipeline.dart';
 import '../../core/translator/translation_prompt_codec.dart';
+import '../../core/translator/vietphrase_dictionary_store.dart';
 import '../settings/cloudflare_verify_screen.dart';
 import '../theme/app_theme.dart';
 import 'reader_paginator.dart';
@@ -111,7 +113,8 @@ class StreamPreviewThrottler {
   }
 }
 
-class _ReaderScreenState extends ConsumerState<ReaderScreen> {
+class _ReaderScreenState extends ConsumerState<ReaderScreen>
+    with SingleTickerProviderStateMixin {
   late final ReaderSettingsNotifier _readerSettingsNotifier;
   final _scrollController = ScrollController();
   PageController? _pageController;
@@ -148,7 +151,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   bool _translating = false;
   bool _autoScrolling = false;
   double _autoScrollSpeed = 1.0;
-  Timer? _autoScrollTimer;
+  Ticker? _autoScrollTicker;
+  Duration _lastAutoScrollElapsed = Duration.zero;
   final ValueNotifier<double> _progressNotifier = ValueNotifier<double>(0.0);
   DateTime _lastProgressSavedAt = DateTime.fromMillisecondsSinceEpoch(0);
   bool? _lastIsPagedMode;
@@ -173,6 +177,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   void dispose() {
     _readerSettingsNotifier.flushPendingPersistence();
     _stopAutoScroll(updateState: false);
+    _autoScrollTicker?.dispose();
+    _autoScrollTicker = null;
     _streamThrottler.dispose();
     _persistCurrentScroll(force: true, markInHistory: false);
     _scrollController.dispose();
@@ -193,27 +199,42 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   }
 
   void _startAutoScroll() {
-    _autoScrollTimer?.cancel();
+    _autoScrollTicker ??= createTicker(_onAutoScrollTick);
+    _lastAutoScrollElapsed = Duration.zero;
+    if (!_autoScrollTicker!.isActive) {
+      _autoScrollTicker!.start();
+    }
     setState(() => _autoScrolling = true);
-    _autoScrollTimer = Timer.periodic(const Duration(milliseconds: 40), (_) {
-      if (!mounted || !_scrollController.hasClients) {
-        _stopAutoScroll();
-        return;
-      }
-      final pos = _scrollController.position;
-      final next = pos.pixels + (1.4 * _autoScrollSpeed);
-      if (next >= pos.maxScrollExtent) {
-        _scrollController.jumpTo(pos.maxScrollExtent);
-        _stopAutoScroll();
-      } else {
-        _scrollController.jumpTo(next);
-      }
-    });
+  }
+
+  void _onAutoScrollTick(Duration elapsed) {
+    if (!mounted || !_scrollController.hasClients) {
+      _stopAutoScroll();
+      return;
+    }
+    if (_lastAutoScrollElapsed == Duration.zero) {
+      _lastAutoScrollElapsed = elapsed;
+      return;
+    }
+    final rawDt =
+        (elapsed - _lastAutoScrollElapsed).inMicroseconds / 1000000.0;
+    _lastAutoScrollElapsed = elapsed;
+    if (rawDt <= 0) return;
+    // Giới hạn dt <= 0.1s để không nhảy cóc nếu app vừa quay lại từ nền (PERF-02 VSync).
+    final dt = rawDt.clamp(0.0, 0.1);
+    final pos = _scrollController.position;
+    final next = pos.pixels + (35.0 * _autoScrollSpeed * dt);
+    if (next >= pos.maxScrollExtent) {
+      _scrollController.jumpTo(pos.maxScrollExtent);
+      _stopAutoScroll();
+    } else {
+      _scrollController.jumpTo(next);
+    }
   }
 
   void _stopAutoScroll({bool updateState = true}) {
-    _autoScrollTimer?.cancel();
-    _autoScrollTimer = null;
+    _autoScrollTicker?.stop();
+    _lastAutoScrollElapsed = Duration.zero;
     if (updateState && mounted && _autoScrolling) {
       setState(() => _autoScrolling = false);
     } else {
@@ -876,8 +897,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   }
 
   Future<void> _showQuickAddGlossaryDialog() async {
-    final result =
-        await showDialog<({String src, String vi, String type})>(
+    final result = await showDialog<
+        ({String src, String vi, String type, bool saveToOfflineDict})>(
       context: context,
       builder: (_) => const _QuickAddGlossaryDialog(),
     );
@@ -896,11 +917,38 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
             locked: true,
           ),
         );
+
+    var offlineDictNote = '';
+    if (result.saveToOfflineDict) {
+      final targetLayer = const {'char_m', 'char_f', 'char_n', 'org'}
+              .contains(result.type)
+          ? VietPhraseLayer.names
+          : VietPhraseLayer.vietPhrase;
+      try {
+        await TranslationEngineFactory.sharedVietPhraseStore.upsertSingleEntry(
+          targetLayer,
+          src,
+          vi,
+        );
+        ref.invalidate(vietPhraseDictionaryProvider);
+        offlineDictNote = ' + đã lưu vào ${targetLayer.fileName}';
+      } catch (_) {}
+    }
+
+    // Nếu đang ở chế độ Bộ lọc Offline (0 đồng API) -> dịch lại chương ngay lập tức để thấy kết quả.
+    final cfg =
+        await ref.read(secureAiKeyStoreProvider).loadEffectiveConfig();
+    if (mounted &&
+        cfg.providerKind == AiProviderKind.vietphraseOffline &&
+        (_content?.rawText.trim().isNotEmpty ?? false)) {
+      await _translateCurrentChapter();
+    }
+
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            'Đã khóa "$src" → "$vi" (${TranslationPromptCodec.genderDisplayLabel(result.type)}).',
+            'Đã khóa "$src" → "$vi" (${TranslationPromptCodec.genderDisplayLabel(result.type)})$offlineDictNote.',
           ),
         ),
       );
@@ -1974,6 +2022,7 @@ class _QuickAddGlossaryDialogState extends State<_QuickAddGlossaryDialog> {
   final _srcCtrl = TextEditingController();
   final _viCtrl = TextEditingController();
   var _selectedType = 'char_m';
+  var _saveToOfflineDict = true;
 
   @override
   void dispose() {
@@ -1985,53 +2034,69 @@ class _QuickAddGlossaryDialogState extends State<_QuickAddGlossaryDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: const Text('Khóa Glossary / Giới tính nhanh'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          TextField(
-            controller: _srcCtrl,
-            decoration: const InputDecoration(
-              labelText: 'Tên / Từ gốc (Hán/Hàn)',
-              border: OutlineInputBorder(),
+      title: const Text('Khóa Glossary / Từ điển Offline nhanh'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: _srcCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Tên / Từ gốc (Hán/Hàn)',
+                border: OutlineInputBorder(),
+              ),
             ),
-          ),
-          const SizedBox(height: 10),
-          TextField(
-            controller: _viCtrl,
-            decoration: const InputDecoration(
-              labelText: 'Tên tiếng Việt cố định',
-              border: OutlineInputBorder(),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _viCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Tên tiếng Việt cố định',
+                border: OutlineInputBorder(),
+              ),
             ),
-          ),
-          const SizedBox(height: 10),
-          DropdownButtonFormField<String>(
-            initialValue: _selectedType,
-            decoration: const InputDecoration(
-              labelText: 'Phân loại & Đại từ',
-              border: OutlineInputBorder(),
+            const SizedBox(height: 10),
+            DropdownButtonFormField<String>(
+              initialValue: _selectedType,
+              decoration: const InputDecoration(
+                labelText: 'Phân loại & Đại từ',
+                border: OutlineInputBorder(),
+              ),
+              items: const [
+                'char_m',
+                'char_f',
+                'char_n',
+                'skill',
+                'org',
+                'realm',
+                'term',
+              ]
+                  .map(
+                    (t) => DropdownMenuItem(
+                      value: t,
+                      child: Text(TranslationPromptCodec.genderDisplayLabel(t)),
+                    ),
+                  )
+                  .toList(),
+              onChanged: (v) {
+                if (v != null) setState(() => _selectedType = v);
+              },
             ),
-            items: const [
-              'char_m',
-              'char_f',
-              'char_n',
-              'skill',
-              'org',
-              'realm',
-              'term',
-            ]
-                .map(
-                  (t) => DropdownMenuItem(
-                    value: t,
-                    child: Text(TranslationPromptCodec.genderDisplayLabel(t)),
-                  ),
-                )
-                .toList(),
-            onChanged: (v) {
-              if (v != null) setState(() => _selectedType = v);
-            },
-          ),
-        ],
+            const SizedBox(height: 8),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text(
+                'Lưu thêm vào Từ điển Offline toàn cục',
+                style: TextStyle(fontSize: 13),
+              ),
+              subtitle: const Text(
+                'Tự ghi vào Names.txt / VietPhrase.txt để áp dụng cho mọi truyện (0 đồng API)',
+                style: TextStyle(fontSize: 11.5),
+              ),
+              value: _saveToOfflineDict,
+              onChanged: (v) => setState(() => _saveToOfflineDict = v),
+            ),
+          ],
+        ),
       ),
       actions: [
         TextButton(
@@ -2043,6 +2108,7 @@ class _QuickAddGlossaryDialogState extends State<_QuickAddGlossaryDialog> {
             src: _srcCtrl.text,
             vi: _viCtrl.text,
             type: _selectedType,
+            saveToOfflineDict: _saveToOfflineDict,
           )),
           child: const Text('Khóa lại'),
         ),

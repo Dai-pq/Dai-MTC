@@ -6,6 +6,7 @@ import 'package:go_router/go_router.dart';
 
 import 'core/diagnostics/app_error_buffer.dart';
 import 'core/storage/app_database.dart';
+import 'core/storage/book_repository.dart';
 import 'core/storage/providers.dart';
 import 'ui/router/app_router.dart';
 import 'ui/theme/app_theme.dart';
@@ -15,6 +16,14 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   installGlobalErrorHandlers();
   final database = await AppDatabase.openDefault();
+  var savedAutoConvertMetadata = true;
+  try {
+    final raw = await BookRepository(database.db)
+        .getSetting(AutoConvertMetadataNotifier.settingKey);
+    if (raw != null) {
+      savedAutoConvertMetadata = raw != '0';
+    }
+  } catch (_) {}
   // Khởi tạo thông báo cục bộ & lịch kiểm tra chương mới không chặn UI.
   unawaited(
     NewChapterBackgroundScheduler.initializeOnStartup(database)
@@ -22,7 +31,11 @@ Future<void> main() async {
   );
   runApp(
     ProviderScope(
-      overrides: [appDatabaseProvider.overrideWithValue(database)],
+      overrides: [
+        appDatabaseProvider.overrideWithValue(database),
+        autoConvertMetadataInitialProvider
+            .overrideWithValue(savedAutoConvertMetadata),
+      ],
       child: const OpenNovelAiApp(),
     ),
   );

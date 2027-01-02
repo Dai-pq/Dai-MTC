@@ -110,6 +110,9 @@ class VietPhraseDictionaryStore {
     return dir;
   }
 
+  /// Trả về thư mục lưu bộ từ điển cục bộ của ứng dụng (tạo nếu chưa tồn tại).
+  Future<Directory> resolveDirectory() => _resolveDir();
+
   /// Xóa bộ nhớ đệm Trie trong RAM của thư mục hiện tại (hoặc toàn bộ nếu chưa gắn thư mục).
   Future<void> invalidateCache() async {
     final dir = await _resolveDir();
@@ -172,6 +175,77 @@ class VietPhraseDictionaryStore {
     return Isolate.run(
       () => VietPhraseDictionary.parseKeyValueText(rawText).length,
     );
+  }
+
+  /// Thêm hoặc cập nhật nhanh 1 mục `key=value` vào tệp từ điển cục bộ mà bảo toàn
+  /// toàn bộ các dòng và chú thích hiện có, đồng thời xóa cache Trie trong RAM.
+  Future<void> upsertSingleEntry(
+    VietPhraseLayer layer,
+    String rawKey,
+    String rawValue,
+  ) async {
+    final key = rawKey.trim();
+    final value = rawValue.trim();
+    if (key.isEmpty ||
+        key.contains('\n') ||
+        key.contains('\r') ||
+        key.contains('=')) {
+      throw const FormatException(
+        'Từ gốc không hợp lệ (không được rỗng hoặc chứa "=" / xuống dòng).',
+      );
+    }
+    if (value.isEmpty || value.contains('\n') || value.contains('\r')) {
+      throw const FormatException(
+        'Nghĩa tiếng Việt không hợp lệ (không được rỗng hoặc chứa xuống dòng).',
+      );
+    }
+    if (layer == VietPhraseLayer.luatNhan &&
+        LuatNhanRule.tryParse(key, value) == null) {
+      throw const FormatException(
+        'Mẫu Luật Nhân phải chứa ít nhất 1 biến {0}..{2} kèm chữ cố định.',
+      );
+    }
+
+    final dir = await _resolveDir();
+    final file = File(p.join(dir.path, layer.fileName));
+    var existing = '';
+    if (await file.exists()) {
+      existing = await file.readAsString();
+    }
+    final hadBom = existing.startsWith('\uFEFF');
+    final body = hadBom ? existing.substring(1) : existing;
+    final lines = body.isEmpty ? <String>[] : body.split(RegExp(r'\r?\n'));
+    // Xóa dòng rỗng cuối thừa do split để không tăng dòng trống sau nhiều lần thêm.
+    while (lines.isNotEmpty && lines.last.isEmpty) {
+      lines.removeLast();
+    }
+
+    var replaced = false;
+    for (var i = 0; i < lines.length; i++) {
+      final trimmed = lines[i].trim();
+      if (trimmed.isEmpty ||
+          trimmed.startsWith('#') ||
+          trimmed.startsWith('//')) {
+        continue;
+      }
+      final eq = trimmed.indexOf('=');
+      if (eq > 0 && trimmed.substring(0, eq).trim() == key) {
+        lines[i] = '$key=$value';
+        replaced = true;
+        break;
+      }
+    }
+    if (!replaced) {
+      lines.add('$key=$value');
+    }
+
+    final updated = '${hadBom ? '\uFEFF' : ''}${lines.join('\n')}\n';
+    if (utf8.encode(updated).length > maxFileBytes) {
+      final limitMb = (maxFileBytes / (1024 * 1024)).toStringAsFixed(0);
+      throw FormatException('Nội dung từ điển vượt quá giới hạn $limitMb MB.');
+    }
+    await file.writeAsString(updated);
+    _ramCache.remove(dir.path);
   }
 
   /// Giải nén gói `.zip` từ bytes (trên Isolate riêng) và tự nhận diện 4 lớp từ điển chuẩn.

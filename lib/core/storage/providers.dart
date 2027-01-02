@@ -17,6 +17,7 @@ import '../translator/chapter_translation_coordinator.dart';
 import '../translator/vietphrase_engine.dart';
 import 'app_database.dart';
 import 'book_repository.dart';
+import 'cover_disk_cache.dart';
 import 'secure_ai_key_store.dart';
 import 'secure_source_cookie_store.dart';
 
@@ -45,8 +46,52 @@ final vietPhraseDictionaryProvider =
   return TranslationEngineFactory.sharedVietPhraseStore.loadDictionary();
 });
 
+/// Giá trị khởi tạo đã nạp sẵn lúc mở app cho [autoConvertMetadataProvider]
+/// (tránh bắn query SQLite đồng thời ngay trong frame `build()` đầu tiên).
+final autoConvertMetadataInitialProvider = Provider<bool>((ref) => true);
+
+/// Lưu bền vững trạng thái bật/tắt tự động lọc metadata (tên truyện, tác giả,
+/// văn án, mục lục) bằng bộ lọc offline 0 đồng vào `app_settings` (không đổi schema DB).
+class AutoConvertMetadataNotifier extends StateNotifier<bool> {
+  AutoConvertMetadataNotifier([this._repo, bool initialValue = true])
+      : super(initialValue);
+
+  final BookRepository? _repo;
+
+  static const settingKey = 'reader.auto_convert_metadata';
+
+  Future<void> restoreFromRepo() async {
+    final repo = _repo;
+    if (repo == null) return;
+    try {
+      final raw = await repo.getSetting(settingKey);
+      if (raw == null || !mounted) return;
+      state = raw != '0';
+    } catch (_) {
+      // Bỏ qua lỗi đọc cài đặt nếu DB chưa sẵn sàng hoặc đã đóng trong test.
+    }
+  }
+
+  void setEnabled(bool enabled) {
+    state = enabled;
+    final repo = _repo;
+    if (repo == null) return;
+    unawaited(repo.setSetting(settingKey, enabled ? '1' : '0').catchError((_) {}));
+  }
+}
+
 /// Bật/tắt tự động lọc metadata (tên truyện, tác giả, văn án, mục lục) bằng bộ lọc offline 0 đồng.
-final autoConvertMetadataProvider = StateProvider<bool>((ref) => true);
+final autoConvertMetadataProvider =
+    StateNotifierProvider<AutoConvertMetadataNotifier, bool>((ref) {
+  BookRepository? repo;
+  try {
+    repo = ref.watch(bookRepositoryProvider);
+  } catch (_) {
+    repo = null;
+  }
+  final initial = ref.watch(autoConvertMetadataInitialProvider);
+  return AutoConvertMetadataNotifier(repo, initial);
+});
 
 /// Provider cơ sở dữ liệu SQLite (cần override tại `main()` hoặc trong test).
 final appDatabaseProvider = Provider<AppDatabase>((ref) {
@@ -71,6 +116,11 @@ final aiDioProvider = Provider<Dio>((ref) {
   final dio = Dio();
   ref.onDispose(dio.close);
   return dio;
+});
+
+/// Bộ nhớ đệm đĩa cục bộ cho ảnh bìa (trần 50 MB LRU, 0 thư viện ngoài, PERF-07).
+final coverDiskCacheProvider = Provider<CoverDiskCache>((ref) {
+  return CoverDiskCache(dio: ref.watch(aiDioProvider));
 });
 
 final sourceHttpClientProvider = Provider<SourceHttpClient>((ref) {

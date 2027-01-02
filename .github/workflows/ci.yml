@@ -96,7 +96,7 @@ jobs:
           fi
       - run: flutter pub get
       - name: Build arm64-v8a release APK
-        run: flutter build apk --release --split-per-abi --target-platform android-arm64
+        run: flutter build apk --release --split-per-abi --target-platform android-arm64 --split-debug-info=build/debug-info/arm64
       - name: Stage arm64 artifact & SHA256
         run: |
           mkdir -p dist/android-arm64
@@ -107,9 +107,13 @@ jobs:
         with:
           name: open-novel-ai-android-arm64
           path: dist/android-arm64/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: open-novel-ai-android-symbols
+          path: build/debug-info/
       - name: Build universal release APK (tags or [universal])
         if: startsWith(github.ref, 'refs/tags/v') || contains(github.event.head_commit.message, '[universal]')
-        run: flutter build apk --release
+        run: flutter build apk --release --split-debug-info=build/debug-info/universal
       - name: Stage universal artifact & SHA256
         if: startsWith(github.ref, 'refs/tags/v') || contains(github.event.head_commit.message, '[universal]')
         run: |

@@ -375,4 +375,99 @@ void main() {
     },
     timeout: const Timeout(Duration(seconds: 90)),
   );
+
+  test(
+    'Benchmark 100,000-entry VietPhrase dictionary: cold load, RAM cache hit, and 50-chapter throughput',
+    () async {
+      final tempDir = await Directory.systemTemp.createTemp('opennovel_100k_');
+      addTearDown(() async {
+        VietPhraseDictionaryStore.clearGlobalRamCache();
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      // Tạo 100.000 mục từ điển chuẩn QuickTranslator:
+      // 10.000 Names + 80.000 VietPhrase + 10.000 HanViet.
+      final namesBuf = StringBuffer()
+        ..writeln('韩立=Hàn Lập')
+        ..writeln('墨大夫=Mặc Đại Phu')
+        ..writeln('青元门=Thanh Nguyên Môn');
+      for (var i = 0; i < 9997; i++) {
+        final c1 = String.fromCharCode(0x4E00 + (i % 100));
+        final c2 = String.fromCharCode(0x5000 + ((i ~/ 100) % 100));
+        final c3 = String.fromCharCode(0x6000 + (i % 50));
+        namesBuf.writeln('$c1$c2$c3=Nhân Vật $i');
+      }
+
+      final vpBuf = StringBuffer()
+        ..writeln('筑基期=Trúc Cơ kỳ/Trúc Cơ giai đoạn')
+        ..writeln('金丹期=Kim Đan kỳ')
+        ..writeln('青竹蜂云剑=Thanh Trúc Phong Vân Kiếm')
+        ..writeln('长剑=trường kiếm')
+        ..writeln('秘境=bí cảnh')
+        ..writeln('灵气=linh khí');
+      for (var i = 0; i < 79994; i++) {
+        final c1 = String.fromCharCode(0x5100 + (i % 200));
+        final c2 = String.fromCharCode(0x5400 + ((i ~/ 200) % 200));
+        final c3 = String.fromCharCode(0x5800 + ((i ~/ 40000) % 10));
+        final c4 = String.fromCharCode(0x5900 + (i % 40));
+        vpBuf.writeln('$c1$c2$c3$c4=cụm từ số $i');
+      }
+
+      final hvBuf = StringBuffer();
+      for (var i = 0; i < 10000; i++) {
+        final c = String.fromCharCode(0x4E00 + i);
+        hvBuf.writeln('$c=hv$i');
+      }
+
+      final store = VietPhraseDictionaryStore(customDirectory: tempDir);
+      await store.saveLayerText(VietPhraseLayer.names, namesBuf.toString());
+      await store.saveLayerText(VietPhraseLayer.vietPhrase, vpBuf.toString());
+      await store.saveLayerText(VietPhraseLayer.hanViet, hvBuf.toString());
+
+      // 1) Cold load từ đĩa (Isolate.run + build Trie 100k mục).
+      VietPhraseDictionaryStore.clearGlobalRamCache();
+      final swCold = Stopwatch()..start();
+      final dict = await store.loadDictionary();
+      swCold.stop();
+      expect(dict.totalUserEntries, greaterThanOrEqualTo(99000));
+
+      // 2) RAM cache hit theo (mtime, size).
+      final swHit = Stopwatch()..start();
+      final dictCached = await store.loadDictionary();
+      swHit.stop();
+      expect(identical(dict, dictCached), isTrue);
+
+      // 3) Dịch 50 chương mẫu (~1.400 chữ Hán/chương) qua Trie 100k mục.
+      final sampleChapter = List<String>.filled(
+        25,
+        '韩立冷哼一声，挥动青竹蜂云剑在秘境之中运转灵气，虽然敌人强大但是他毫不畏惧，不仅突破筑基期而且直逼金丹期。',
+      ).join('\n');
+      final swTrans50 = Stopwatch()..start();
+      String lastOut = '';
+      for (var i = 0; i < 50; i++) {
+        lastOut = dict.translateText(sampleChapter);
+      }
+      swTrans50.stop();
+
+      expect(lastOut, contains('Hàn Lập'));
+      expect(lastOut, contains('Thanh Trúc Phong Vân Kiếm'));
+      expect(lastOut, contains('Trúc Cơ kỳ'));
+      expect(lastOut, contains('Kim Đan kỳ'));
+      expect(swCold.elapsedMilliseconds, lessThan(15000));
+      expect(swHit.elapsedMilliseconds, lessThan(200));
+      expect(swTrans50.elapsedMilliseconds, lessThan(10000));
+
+      debugPrint(
+        '[DICT 100K BENCHMARK]\n'
+        '  Entries loaded           : ${dict.totalUserEntries}\n'
+        '  Cold load + Trie build   : ${swCold.elapsedMilliseconds} ms\n'
+        '  RAM cache hit            : ${swHit.elapsedMilliseconds} ms\n'
+        '  50 chapters (~1.4k ch/ea): ${swTrans50.elapsedMilliseconds} ms '
+        '(${(swTrans50.elapsedMilliseconds / 50).toStringAsFixed(2)} ms/ch)',
+      );
+    },
+    timeout: const Timeout(Duration(seconds: 60)),
+  );
 }

@@ -422,7 +422,9 @@ class DownloadQueueWorker {
               doneCount: doneCount,
             );
           }
-          if (latestUsedTokens >= maxTokens) {
+          // maxTokens <= 0 được hiểu là không giới hạn ngân sách token
+          // (phù hợp chế độ Offline VietPhrase 0 token).
+          if (maxTokens > 0 && latestUsedTokens >= maxTokens) {
             return (
               item: null,
               stopReason: QueueStopReason.tokenBudgetReached,
