@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/ai/translation_engine_factory.dart';
@@ -170,12 +171,58 @@ class _OfflineDictManagerScreenState
     };
   }
 
+  Future<void> _exportDictZip() async {
+    try {
+      final exported = await _store.exportZipToFile();
+      if (!mounted) return;
+      final kb = (exported.byteLength / 1024).toStringAsFixed(1);
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Đã xuất gói Từ điển (.ZIP)'),
+          content: SelectableText(
+            'Đã đóng gói ${exported.fileCount} tệp từ điển ($kb KB).\n\n'
+            'Đường dẫn tệp:\n${exported.filePath}\n\n'
+            'Bạn có thể chép tệp .zip này sang điện thoại hoặc máy tính khác rồi bấm "Tải gói .ZIP / URL" để nạp lại 1 chạm.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                Clipboard.setData(ClipboardData(text: exported.filePath));
+                Navigator.pop(ctx);
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Đã sao chép đường dẫn gói .ZIP.')),
+                );
+              },
+              child: const Text('Sao chép đường dẫn'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Đóng'),
+            ),
+          ],
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Không xuất được gói .ZIP: $e')),
+        );
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Quản lý Từ điển Offline'),
         actions: [
+          IconButton(
+            tooltip: 'Xuất gói từ điển .ZIP',
+            icon: const Icon(Icons.archive_outlined),
+            onPressed: _loading ? null : _exportDictZip,
+          ),
           IconButton(
             tooltip: 'Thử dịch trực tiếp',
             icon: Icon(

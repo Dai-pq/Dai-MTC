@@ -550,4 +550,81 @@ class VietPhraseDictionaryStore {
     }
     _ramCache.remove(dir.path);
   }
+
+  static String _standardExportName(VietPhraseLayer layer) {
+    return switch (layer) {
+      VietPhraseLayer.names => 'Names.txt',
+      VietPhraseLayer.luatNhan => 'LuatNhan.txt',
+      VietPhraseLayer.vietPhrase => 'VietPhrase.txt',
+      VietPhraseLayer.hanViet => 'ChinesePhienAmWords.txt',
+    };
+  }
+
+  /// Đóng gói toàn bộ bộ từ điển cá nhân hiện có thành mảng byte `.zip` chuẩn QuickTranslator
+  /// (chạy nén trên `Isolate.run` khi tổng dữ liệu >= 64 KB).
+  Future<({Uint8List bytes, int fileCount})> exportZipBytes() async {
+    final files = <String, Uint8List>{};
+    var totalBytes = 0;
+    for (final layer in VietPhraseLayer.values) {
+      final raw = await readLayerText(layer);
+      if (raw.trim().isEmpty) continue;
+      final encoded = Uint8List.fromList(utf8.encode(raw));
+      files[_standardExportName(layer)] = encoded;
+      totalBytes += encoded.length;
+    }
+    if (files.isEmpty) {
+      throw StateError(
+        'Chưa có tệp từ điển cá nhân nào để xuất. Hãy thêm hoặc nạp ít nhất 1 mục trước.',
+      );
+    }
+    final zipBytes = totalBytes >= 64 * 1024
+        ? await Isolate.run(() => SimpleZipReader.encodeFiles(files))
+        : SimpleZipReader.encodeFiles(files);
+    return (bytes: zipBytes, fileCount: files.length);
+  }
+
+  /// Xuất gói từ điển cá nhân thành tệp `.zip` cục bộ (atomic `.tmp` -> rename)
+  /// để chép giữa Windows ↔ Android và nạp lại 1 chạm.
+  Future<({String filePath, int fileCount, int byteLength})> exportZipToFile({
+    Directory? outputDir,
+  }) async {
+    final built = await exportZipBytes();
+    final Directory targetDir;
+    if (outputDir != null) {
+      targetDir = outputDir;
+    } else {
+      final base = await _resolveDir();
+      targetDir = Directory(p.join(base.path, 'exports'));
+    }
+    if (!await targetDir.exists()) {
+      await targetDir.create(recursive: true);
+    }
+
+    final now = DateTime.now();
+    final stamp =
+        '${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}_'
+        '${now.hour.toString().padLeft(2, '0')}${now.minute.toString().padLeft(2, '0')}${now.second.toString().padLeft(2, '0')}';
+    final outFile = File(p.join(targetDir.path, 'OpenNovelAI-DictPack-$stamp.zip'));
+    final tmpFile =
+        File('${outFile.path}.tmp_${DateTime.now().microsecondsSinceEpoch}');
+    try {
+      await tmpFile.writeAsBytes(built.bytes, flush: true);
+      try {
+        await tmpFile.rename(outFile.path);
+      } on FileSystemException {
+        if (await outFile.exists()) await outFile.delete();
+        await tmpFile.rename(outFile.path);
+      }
+      return (
+        filePath: outFile.path,
+        fileCount: built.fileCount,
+        byteLength: built.bytes.length,
+      );
+    } catch (_) {
+      try {
+        if (await tmpFile.exists()) await tmpFile.delete();
+      } catch (_) {}
+      rethrow;
+    }
+  }
 }

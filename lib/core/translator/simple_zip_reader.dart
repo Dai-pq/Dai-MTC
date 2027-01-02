@@ -190,4 +190,92 @@ class SimpleZipReader {
     }
     return normalized;
   }
+
+  /// Nén `Map<entryName, Uint8List>` thành gói `.zip` hợp lệ (STORED hoặc DEFLATE raw)
+  /// thuần Dart 0 thư viện ngoài — đọc lại trực tiếp bằng [extractFiles].
+  static Uint8List encodeFiles(
+    Map<String, Uint8List> files, {
+    bool deflate = true,
+  }) {
+    final out = BytesBuilder(copy: false);
+    final centralDir = BytesBuilder(copy: false);
+    var entryCount = 0;
+
+    for (final entry in files.entries) {
+      final safeName = _validateAndNormalizeEntryName(entry.key);
+      if (safeName.isEmpty || safeName.endsWith('/')) continue;
+      final nameBytes = Uint8List.fromList(utf8.encode(safeName));
+      final raw = entry.value;
+      final crc = _crc32(raw);
+      final compressed = deflate
+          ? Uint8List.fromList(ZLibCodec(raw: true).encode(raw))
+          : raw;
+      final method = deflate ? 8 : 0;
+      final localOffset = out.length;
+
+      final local = ByteData(30);
+      local.setUint32(0, _sigLocalFileHeader, Endian.little);
+      local.setUint16(4, 20, Endian.little);
+      local.setUint16(6, 0x0800, Endian.little); // UTF-8 filename flag
+      local.setUint16(8, method, Endian.little);
+      local.setUint32(14, crc, Endian.little);
+      local.setUint32(18, compressed.length, Endian.little);
+      local.setUint32(22, raw.length, Endian.little);
+      local.setUint16(26, nameBytes.length, Endian.little);
+      out.add(local.buffer.asUint8List());
+      out.add(nameBytes);
+      out.add(compressed);
+
+      final cd = ByteData(46);
+      cd.setUint32(0, _sigCentralDirectory, Endian.little);
+      cd.setUint16(4, 20, Endian.little);
+      cd.setUint16(6, 20, Endian.little);
+      cd.setUint16(8, 0x0800, Endian.little);
+      cd.setUint16(10, method, Endian.little);
+      cd.setUint32(16, crc, Endian.little);
+      cd.setUint32(20, compressed.length, Endian.little);
+      cd.setUint32(24, raw.length, Endian.little);
+      cd.setUint16(28, nameBytes.length, Endian.little);
+      cd.setUint32(42, localOffset, Endian.little);
+      centralDir.add(cd.buffer.asUint8List());
+      centralDir.add(nameBytes);
+      entryCount++;
+    }
+
+    final cdOffset = out.length;
+    final cdBytes = centralDir.takeBytes();
+    out.add(cdBytes);
+
+    final eocd = ByteData(22);
+    eocd.setUint32(0, _sigEndOfCentralDir, Endian.little);
+    eocd.setUint16(8, entryCount, Endian.little);
+    eocd.setUint16(10, entryCount, Endian.little);
+    eocd.setUint32(12, cdBytes.length, Endian.little);
+    eocd.setUint32(16, cdOffset, Endian.little);
+    out.add(eocd.buffer.asUint8List());
+
+    return out.takeBytes();
+  }
+
+  static final Uint32List _crcTable = _buildCrcTable();
+
+  static Uint32List _buildCrcTable() {
+    final table = Uint32List(256);
+    for (var n = 0; n < 256; n++) {
+      var c = n;
+      for (var k = 0; k < 8; k++) {
+        c = (c & 1) != 0 ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+      }
+      table[n] = c;
+    }
+    return table;
+  }
+
+  static int _crc32(Uint8List bytes) {
+    var crc = 0xFFFFFFFF;
+    for (final b in bytes) {
+      crc = _crcTable[(crc ^ b) & 0xFF] ^ (crc >>> 8);
+    }
+    return (crc ^ 0xFFFFFFFF) & 0xFFFFFFFF;
+  }
 }
