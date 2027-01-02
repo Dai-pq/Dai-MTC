@@ -6,8 +6,9 @@ import '../../core/ai/translation_engine_factory.dart';
 import '../../core/parser/source_http_client.dart';
 import '../../core/source/ai_auto_parser.dart';
 import '../../core/storage/providers.dart';
+import 'webview_capture_screen.dart';
 
-/// Màn hình quản lý Remote Source Index & nguồn truyện JSON (không hardcode domain).
+/// Màn hình quản lý Remote Source Index & tự lấy nguồn truyện 0-API (không hardcode domain).
 class SourceManagerScreen extends ConsumerStatefulWidget {
   const SourceManagerScreen({super.key});
 
@@ -62,6 +63,12 @@ class _SourceManagerScreenState extends ConsumerState<SourceManagerScreen> {
     }
   }
 
+  static String _originOf(Uri uri) {
+    final defaultPort = uri.scheme.toLowerCase() == 'https' ? 443 : 80;
+    final port = (uri.hasPort && uri.port != defaultPort) ? ':${uri.port}' : '';
+    return '${uri.scheme}://${uri.host}$port';
+  }
+
   Future<void> _showAutoParserDialog() async {
     final input = await showDialog<
         ({
@@ -69,6 +76,7 @@ class _SourceManagerScreenState extends ConsumerState<SourceManagerScreen> {
           String chapterUrl,
           String name,
           bool allowAiFallback,
+          bool startWithWebView,
         })>(
       context: context,
       builder: (_) => const _AutoParserDialog(),
@@ -76,65 +84,152 @@ class _SourceManagerScreenState extends ConsumerState<SourceManagerScreen> {
 
     if (input == null || !mounted) return;
     final detailUri = Uri.tryParse(input.detailUrl.trim());
-    if (detailUri == null || !detailUri.hasScheme || detailUri.host.isEmpty) {
-      setState(() => _statusMessage = 'URL trang chi tiết không hợp lệ.');
+    if (detailUri == null ||
+        (detailUri.scheme != 'http' && detailUri.scheme != 'https') ||
+        detailUri.host.isEmpty) {
+      setState(() => _statusMessage = 'URL trang chi tiết không hợp lệ (cần http:// hoặc https://).');
       return;
     }
 
     setState(() {
       _busy = true;
-      _statusMessage = 'Đang tải trang mẫu & chạy Auto-Parser...';
+      _statusMessage = 'Đang tải trang truyện & tự dò cấu trúc (0 phí API)...';
     });
 
     try {
       final httpClient = ref.read(sourceHttpClientProvider);
-      final detailPort = detailUri.hasPort &&
-              detailUri.port !=
-                  (detailUri.scheme.toLowerCase() == 'https' ? 443 : 80)
-          ? ':${detailUri.port}'
-          : '';
-      final baseOrigin = '${detailUri.scheme}://${detailUri.host}$detailPort';
-      final detailResp = await httpClient.fetch(
-        SourceEndpointConfig(baseUrl: baseOrigin),
-        detailUri.toString(),
-      );
-      if (detailResp.isCloudflareBlocked) {
+      var resolvedDetailUri = detailUri;
+      final String detailHtml;
+      var capturedCookie = '';
+      var capturedUa = SourceHttpClient.defaultUserAgent;
+
+      if (input.startWithWebView) {
+        final captured = await WebViewCaptureScreen.open(
+          context,
+          url: detailUri.toString(),
+          title: 'Lấy trang truyện qua WebView',
+        );
+        if (!mounted) return;
+        if (captured == null) {
+          setState(() => _statusMessage = 'Đã hủy lấy trang qua WebView.');
+          return;
+        }
+        resolvedDetailUri = captured.url;
+        detailHtml = captured.html;
+        capturedCookie = captured.cookie;
+        capturedUa = captured.userAgent;
+      } else {
+        final detailResp = await httpClient.fetch(
+          SourceEndpointConfig(baseUrl: _originOf(detailUri)),
+          detailUri.toString(),
+        );
+        if (detailResp.isCloudflareBlocked) {
+          if (!mounted) return;
+          final useWebView = await _confirmWebViewFallback(
+            'Trang bị Cloudflare/chặn tải tĩnh (HTTP ${detailResp.statusCode}). '
+            'Bạn có muốn mở WebView để xem/xác minh và tự lấy HTML + Cookie không?',
+          );
+          if (!useWebView || !mounted) {
+            setState(
+              () => _statusMessage =
+                  'Trang bị Cloudflare chặn (HTTP ${detailResp.statusCode}).',
+            );
+            return;
+          }
+          final captured = await WebViewCaptureScreen.open(
+            context,
+            url: detailUri.toString(),
+            title: 'Xác minh & lấy trang truyện',
+          );
+          if (!mounted || captured == null) return;
+          resolvedDetailUri = captured.url;
+          detailHtml = captured.html;
+          capturedCookie = captured.cookie;
+          capturedUa = captured.userAgent;
+        } else {
+          resolvedDetailUri = detailResp.url;
+          detailHtml = detailResp.html;
+        }
+      }
+
+      var effectiveDetailHtml = detailHtml;
+      // Nếu HTML tĩnh là khung SPA JS rỗng -> gợi ý chuyển ngay sang WebView lấy DOM sau render.
+      if (!input.startWithWebView &&
+          AiAutoParser.detectSpaOrEmptyShell(effectiveDetailHtml)
+              .isSpaOrEmptyShell) {
+        if (!mounted) return;
+        final useWebView = await _confirmWebViewFallback(
+          'Trang này render bằng JavaScript (SPA) nên HTML tĩnh bị rỗng. '
+          'Mở WebView để đợi trang tải xong rồi lấy HTML phân tích 0-AI?',
+        );
+        if (useWebView && mounted) {
+          final captured = await WebViewCaptureScreen.open(
+            context,
+            url: resolvedDetailUri.toString(),
+            title: 'Render JS & lấy trang truyện',
+          );
+          if (!mounted) return;
+          if (captured != null) {
+            resolvedDetailUri = captured.url;
+            effectiveDetailHtml = captured.html;
+            capturedCookie = captured.cookie;
+            capturedUa = captured.userAgent;
+          }
+        }
+      }
+
+      // Bước 2: Lấy HTML chương mẫu — nếu người dùng để trống, TỰ ĐỘNG rút link chương 1 từ mục lục!
+      Uri? chapterUri;
+      final chapUrlRaw = input.chapterUrl.trim();
+      if (chapUrlRaw.isNotEmpty) {
+        final parsedChap = Uri.tryParse(chapUrlRaw);
+        if (parsedChap != null &&
+            (parsedChap.scheme == 'http' || parsedChap.scheme == 'https') &&
+            parsedChap.host.isNotEmpty) {
+          chapterUri = parsedChap;
+        }
+      } else {
+        chapterUri = AiAutoParser.extractFirstChapterUri(
+          detailUri: resolvedDetailUri,
+          detailHtml: effectiveDetailHtml,
+        );
+      }
+
+      String? chapterHtml;
+      if (chapterUri != null) {
         if (mounted) {
           setState(
             () => _statusMessage =
-                'Trang đang bị Cloudflare chặn (HTTP ${detailResp.statusCode}), chưa thể tự phân tích HTML tĩnh.',
+                'Đang tự lấy chương 1 để kiểm chứng nội dung & lọc rác...',
           );
         }
-        return;
-      }
-
-      Uri? chapterUri;
-      String? chapterHtml;
-      final chapUrlRaw = input.chapterUrl.trim();
-      if (chapUrlRaw.isNotEmpty) {
-        chapterUri = Uri.tryParse(chapUrlRaw);
-        if (chapterUri != null && chapterUri.hasScheme && chapterUri.host.isNotEmpty) {
-          final chapPort = chapterUri.hasPort &&
-                  chapterUri.port !=
-                      (chapterUri.scheme.toLowerCase() == 'https' ? 443 : 80)
-              ? ':${chapterUri.port}'
-              : '';
-          final chapOrigin =
-              '${chapterUri.scheme}://${chapterUri.host}$chapPort';
+        final headers = <String, String>{
+          if (capturedCookie.isNotEmpty) 'Cookie': capturedCookie,
+          if (capturedUa.isNotEmpty) 'User-Agent': capturedUa,
+        };
+        try {
           final chapResp = await httpClient.fetch(
-            SourceEndpointConfig(baseUrl: chapOrigin),
+            SourceEndpointConfig(
+              baseUrl: _originOf(chapterUri),
+              extraHeaders: headers,
+            ),
             chapterUri.toString(),
           );
-          if (chapResp.isOk) {
+          if (chapResp.isOk &&
+              !AiAutoParser.detectSpaOrEmptyShell(chapResp.html)
+                  .isSpaOrEmptyShell) {
+            chapterUri = chapResp.url;
             chapterHtml = chapResp.html;
           }
+        } catch (_) {
+          // Nếu chương 1 không tải được tĩnh, vẫn cho phép phân tích phần chi tiết + mục lục.
         }
       }
 
       AutoParserAiCaller? aiCaller;
       if (input.allowAiFallback) {
         final cfg =
-            await ref.read(secureAiKeyStoreProvider).loadActiveConfig();
+            await ref.read(secureAiKeyStoreProvider).loadEffectiveConfig();
         if (cfg.hasApiKey ||
             !TranslationEngineFactory.requiresApiKeyFor(cfg.providerKind)) {
           if (cfg.baseUrl.startsWith('http')) {
@@ -148,8 +243,8 @@ class _SourceManagerScreenState extends ConsumerState<SourceManagerScreen> {
       }
 
       final parsed = await AiAutoParser.analyzePages(
-        detailUri: detailResp.url,
-        detailHtml: detailResp.html,
+        detailUri: resolvedDetailUri,
+        detailHtml: effectiveDetailHtml,
         chapterUri: chapterUri,
         chapterHtml: chapterHtml,
         sourceNameOverride: input.name.trim(),
@@ -157,60 +252,43 @@ class _SourceManagerScreenState extends ConsumerState<SourceManagerScreen> {
       );
 
       if (!mounted) return;
-      if (!parsed.isSuccess || parsed.sourceJson == null) {
+      if (parsed.draftSelectors == null && !parsed.isSuccess) {
         setState(() => _statusMessage = parsed.message);
         return;
       }
 
-      final saveConfirmed = await showDialog<bool>(
+      // Bước 3: Mở màn Xem thử & Chỉnh sửa Selector trực quan (chạy thử tức thì 0 mạng, 0 AI).
+      final finalResult = await showDialog<AutoParseResult>(
         context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Kết quả Auto-Parser'),
-          content: SizedBox(
-            width: 440,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(parsed.message),
-                  if (parsed.preview != null) ...[
-                    const SizedBox(height: 10),
-                    Text('• Tên truyện: ${parsed.preview!.bookTitle}'),
-                    if (parsed.preview!.author.isNotEmpty)
-                      Text('• Tác giả: ${parsed.preview!.author}'),
-                    Text('• Số chương phát hiện: ${parsed.preview!.tocCount}'),
-                    if (parsed.preview!.chapterSample.isNotEmpty)
-                      Text(
-                        '• Mẫu chương: ${parsed.preview!.chapterSample}',
-                        maxLines: 3,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('Hủy'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text('Lưu vào Kho nguồn'),
-            ),
-          ],
+        builder: (_) => _AutoParserPreviewEditorDialog(
+          initialResult: parsed,
+          detailUri: resolvedDetailUri,
+          detailHtml: effectiveDetailHtml,
+          chapterUri: chapterUri,
+          chapterHtml: chapterHtml,
         ),
       );
 
-      if (saveConfirmed == true && mounted) {
+      if (finalResult != null &&
+          finalResult.isSuccess &&
+          finalResult.sourceJson != null &&
+          mounted) {
         final manager = ref.read(sourceRepoManagerProvider);
-        await manager.importFromJsonString(parsed.sourceJson!);
+        await manager.importFromJsonString(finalResult.sourceJson!);
+        if (capturedCookie.isNotEmpty &&
+            finalResult.detectedSourceId != null &&
+            finalResult.detectedSourceId!.isNotEmpty) {
+          await ref.read(secureSourceCookieStoreProvider).saveSession(
+                sourceId: finalResult.detectedSourceId!,
+                cookie: capturedCookie,
+                userAgent: capturedUa,
+              );
+        }
         ref.invalidate(allSourcesProvider);
         ref.invalidate(enabledSourcesProvider);
         setState(() {
-          _statusMessage = 'Đã lưu nguồn mới từ Auto-Parser: ${parsed.message}';
+          _statusMessage =
+              'Đã lưu nguồn mới (0 phí API): ${finalResult.message}';
         });
       }
     } catch (e) {
@@ -224,6 +302,28 @@ class _SourceManagerScreenState extends ConsumerState<SourceManagerScreen> {
     }
   }
 
+  Future<bool> _confirmWebViewFallback(String message) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Cần mở WebView để lấy trang'),
+        content: Text(message),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Hủy'),
+          ),
+          FilledButton.icon(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            icon: const Icon(Icons.public, size: 16),
+            label: const Text('Mở WebView'),
+          ),
+        ],
+      ),
+    );
+    return ok == true;
+  }
+
   @override
   Widget build(BuildContext context) {
     final sourcesAsync = ref.watch(allSourcesProvider);
@@ -233,12 +333,12 @@ class _SourceManagerScreenState extends ConsumerState<SourceManagerScreen> {
         title: const Text('Kho nguồn truyện (JSON)'),
         actions: [
           IconButton(
-            tooltip: 'Tạo nguồn tự động từ URL (Auto-Parser)',
+            tooltip: 'Tự lấy nguồn từ 1 link truyện (0 API)',
             icon: const Icon(Icons.auto_fix_high),
             onPressed: _busy ? null : _showAutoParserDialog,
           ),
           IconButton(
-            tooltip: 'Thêm nguồn',
+            tooltip: 'Thêm nguồn JSON / URL',
             icon: const Icon(Icons.add),
             onPressed: _busy ? null : _showImportDialog,
           ),
@@ -282,20 +382,21 @@ class _SourceManagerScreenState extends ConsumerState<SourceManagerScreen> {
                             const SizedBox(height: 8),
                             const Text(
                               'OpenNovelAI không tích hợp sẵn tên miền web truyện. '
-                              'Hãy dán JSON, nhập URL Remote Source Index hoặc dùng Auto-Parser từ URL mẫu.',
+                              'Bạn chỉ cần dán 1 link truyện bất kỳ để app tự dò nguồn (0 API), '
+                              'hoặc nhập file/URL JSON nguồn ngoài.',
                               textAlign: TextAlign.center,
                             ),
                             const SizedBox(height: 16),
                             FilledButton.icon(
-                              onPressed: _busy ? null : _showImportDialog,
-                              icon: const Icon(Icons.add),
-                              label: const Text('Thêm nguồn JSON'),
+                              onPressed: _busy ? null : _showAutoParserDialog,
+                              icon: const Icon(Icons.auto_fix_high),
+                              label: const Text('Tự lấy nguồn từ 1 link truyện'),
                             ),
                             const SizedBox(height: 10),
                             OutlinedButton.icon(
-                              onPressed: _busy ? null : _showAutoParserDialog,
-                              icon: const Icon(Icons.auto_fix_high),
-                              label: const Text('Tạo nguồn tự động từ URL'),
+                              onPressed: _busy ? null : _showImportDialog,
+                              icon: const Icon(Icons.add),
+                              label: const Text('Thêm nguồn JSON / Legado'),
                             ),
                           ],
                         ),
@@ -416,7 +517,7 @@ class _SourceImportDialogState extends State<_SourceImportDialog> {
                 enableSuggestions: false,
                 decoration: const InputDecoration(
                   labelText: 'URL file JSON kho nguồn',
-                  hintText: 'https://example.com/sources.json',
+                  hintText: 'https://example.invalid/sources.json',
                   border: OutlineInputBorder(),
                 ),
               ),
@@ -452,7 +553,7 @@ class _AutoParserDialogState extends State<_AutoParserDialog> {
   final _detailUrlCtrl = TextEditingController();
   final _chapterUrlCtrl = TextEditingController();
   final _nameCtrl = TextEditingController();
-  var _allowAiFallback = true;
+  var _allowAiFallback = false;
 
   @override
   void dispose() {
@@ -465,17 +566,17 @@ class _AutoParserDialogState extends State<_AutoParserDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: const Text('Tạo nguồn tự động từ URL (Auto-Parser)'),
+      title: const Text('Tự lấy nguồn truyện (0 phí API)'),
       content: SizedBox(
-        width: 440,
+        width: 450,
         child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const Text(
-                'Ưu tiên Readability Heuristic (0 token AI) + tiền kiểm SPA. '
-                'Chỉ gửi khung DOM rút gọn cho AI (tối đa 2 vòng tự sửa) nếu heuristic không tách được.',
+                'Chỉ cần dán 1 link trang chi tiết truyện: app tự dò tên, tác giả, văn án, mục lục, '
+                'tự lấy chương 1 để đo nội dung & lọc rác, và tự dò ô tìm kiếm (0 đồng API).',
                 style: TextStyle(fontSize: 12.5, height: 1.4),
               ),
               const SizedBox(height: 12),
@@ -483,7 +584,7 @@ class _AutoParserDialogState extends State<_AutoParserDialog> {
                 controller: _detailUrlCtrl,
                 keyboardType: TextInputType.url,
                 decoration: const InputDecoration(
-                  labelText: 'URL trang chi tiết truyện (bắt buộc)',
+                  labelText: 'Link trang chi tiết truyện (bắt buộc)',
                   hintText: 'https://example.invalid/book/123/',
                   border: OutlineInputBorder(),
                 ),
@@ -494,7 +595,7 @@ class _AutoParserDialogState extends State<_AutoParserDialog> {
                 keyboardType: TextInputType.url,
                 decoration: const InputDecoration(
                   labelText:
-                      'URL 1 chương mẫu (tùy chọn — giúp đo selector chính xác)',
+                      'Link 1 chương mẫu (tùy chọn — để trống sẽ tự lấy chương 1)',
                   hintText: 'https://example.invalid/book/123/ch-1.html',
                   border: OutlineInputBorder(),
                 ),
@@ -510,7 +611,11 @@ class _AutoParserDialogState extends State<_AutoParserDialog> {
               const SizedBox(height: 6),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('Dùng AI nếu Heuristic (0 token) thất bại'),
+                title: const Text('Cho phép AI hỗ trợ nếu dò 0-API thất bại'),
+                subtitle: const Text(
+                  'Tắt mặc định để đảm bảo 0 tốn phí API',
+                  style: TextStyle(fontSize: 11.5),
+                ),
                 value: _allowAiFallback,
                 onChanged: (v) => setState(() => _allowAiFallback = v),
               ),
@@ -523,15 +628,291 @@ class _AutoParserDialogState extends State<_AutoParserDialog> {
           onPressed: () => Navigator.of(context).pop(),
           child: const Text('Hủy'),
         ),
+        OutlinedButton.icon(
+          onPressed: () => Navigator.of(context).pop((
+            detailUrl: _detailUrlCtrl.text,
+            chapterUrl: _chapterUrlCtrl.text,
+            name: _nameCtrl.text,
+            allowAiFallback: _allowAiFallback,
+            startWithWebView: true,
+          )),
+          icon: const Icon(Icons.public, size: 16),
+          label: const Text('Mở WebView'),
+        ),
         FilledButton.icon(
           onPressed: () => Navigator.of(context).pop((
             detailUrl: _detailUrlCtrl.text,
             chapterUrl: _chapterUrlCtrl.text,
             name: _nameCtrl.text,
             allowAiFallback: _allowAiFallback,
+            startWithWebView: false,
           )),
           icon: const Icon(Icons.auto_fix_high, size: 16),
-          label: const Text('Phân tích'),
+          label: const Text('Tự phân tích'),
+        ),
+      ],
+    );
+  }
+}
+
+/// Màn Xem thử & Chỉnh sửa CSS Selector trực quan (chạy thử tức thì trên HTML đã tải, 0 mạng, 0 AI).
+class _AutoParserPreviewEditorDialog extends StatefulWidget {
+  const _AutoParserPreviewEditorDialog({
+    required this.initialResult,
+    required this.detailUri,
+    required this.detailHtml,
+    required this.chapterUri,
+    required this.chapterHtml,
+  });
+
+  final AutoParseResult initialResult;
+  final Uri detailUri;
+  final String detailHtml;
+  final Uri? chapterUri;
+  final String? chapterHtml;
+
+  @override
+  State<_AutoParserPreviewEditorDialog> createState() =>
+      _AutoParserPreviewEditorDialogState();
+}
+
+class _AutoParserPreviewEditorDialogState
+    extends State<_AutoParserPreviewEditorDialog> {
+  late AutoParseResult _current;
+  late final TextEditingController _nameCtrl;
+  late final TextEditingController _titleSelCtrl;
+  late final TextEditingController _authorSelCtrl;
+  late final TextEditingController _introSelCtrl;
+  late final TextEditingController _coverSelCtrl;
+  late final TextEditingController _tocSelCtrl;
+  late final TextEditingController _contentSelCtrl;
+  late final TextEditingController _removeSelCtrl;
+  late final TextEditingController _searchUrlCtrl;
+  late final TextEditingController _searchItemCtrl;
+  late final TextEditingController _searchTitleCtrl;
+  late String _lang;
+  late String _searchEncoding;
+  var _showEditor = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _current = widget.initialResult;
+    final d = widget.initialResult.draftSelectors;
+    _lang = d?.lang ?? 'zh';
+    _searchEncoding = d?.searchQueryEncoding ?? 'utf-8';
+    _nameCtrl = TextEditingController(text: d?.sourceName ?? widget.detailUri.host);
+    _titleSelCtrl = TextEditingController(text: d?.titleSelector ?? '');
+    _authorSelCtrl = TextEditingController(text: d?.authorSelector ?? '');
+    _introSelCtrl = TextEditingController(text: d?.introSelector ?? '');
+    _coverSelCtrl = TextEditingController(text: d?.coverSelector ?? '');
+    _tocSelCtrl = TextEditingController(text: d?.tocSelector ?? '');
+    _contentSelCtrl = TextEditingController(text: d?.contentSelector ?? '#content');
+    _removeSelCtrl = TextEditingController(
+      text: (d?.removeSelectors ?? const []).join(', '),
+    );
+    _searchUrlCtrl = TextEditingController(text: d?.searchUrlTemplate ?? '');
+    _searchItemCtrl = TextEditingController(text: d?.searchItemSelector ?? '');
+    _searchTitleCtrl = TextEditingController(text: d?.searchTitleSelector ?? '');
+    _showEditor = !_current.isSuccess;
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _titleSelCtrl.dispose();
+    _authorSelCtrl.dispose();
+    _introSelCtrl.dispose();
+    _coverSelCtrl.dispose();
+    _tocSelCtrl.dispose();
+    _contentSelCtrl.dispose();
+    _removeSelCtrl.dispose();
+    _searchUrlCtrl.dispose();
+    _searchItemCtrl.dispose();
+    _searchTitleCtrl.dispose();
+    super.dispose();
+  }
+
+  void _retestSelectors() {
+    final removeList = _removeSelCtrl.text
+        .split(',')
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+    final draft = AutoParseDraftSelectors(
+      sourceName: _nameCtrl.text.trim(),
+      lang: _lang,
+      titleSelector: _titleSelCtrl.text.trim(),
+      authorSelector: _authorSelCtrl.text.trim(),
+      introSelector: _introSelCtrl.text.trim(),
+      coverSelector: _coverSelCtrl.text.trim(),
+      tocSelector: _tocSelCtrl.text.trim(),
+      contentSelector: _contentSelCtrl.text.trim(),
+      removeSelectors: removeList,
+      searchUrlTemplate: _searchUrlCtrl.text.trim(),
+      searchQueryEncoding: _searchEncoding,
+      searchItemSelector: _searchItemCtrl.text.trim(),
+      searchTitleSelector: _searchTitleCtrl.text.trim(),
+    );
+    final updated = AiAutoParser.buildAndPreviewFromSelectors(
+      detailUri: widget.detailUri,
+      detailHtml: widget.detailHtml,
+      chapterUri: widget.chapterUri,
+      chapterHtml: widget.chapterHtml,
+      selectors: draft,
+    );
+    setState(() => _current = updated);
+  }
+
+  Widget _field(TextEditingController ctrl, String label, {String? hint}) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: TextField(
+        controller: ctrl,
+        autocorrect: false,
+        enableSuggestions: false,
+        decoration: InputDecoration(
+          labelText: label,
+          hintText: hint,
+          isDense: true,
+          border: const OutlineInputBorder(),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final preview = _current.preview;
+    return AlertDialog(
+      title: const Text('Xem thử & Chỉnh sửa nguồn (0 AI)'),
+      content: SizedBox(
+        width: 480,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                _current.message,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  color: _current.isSuccess
+                      ? Colors.green.shade300
+                      : Colors.amber.shade300,
+                ),
+              ),
+              if (preview != null) ...[
+                const SizedBox(height: 10),
+                Card(
+                  margin: EdgeInsets.zero,
+                  child: Padding(
+                    padding: const EdgeInsets.all(10),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('• Tên truyện: ${preview.bookTitle}'),
+                        if (preview.author.isNotEmpty)
+                          Text('• Tác giả: ${preview.author}'),
+                        Text('• Số chương phát hiện: ${preview.tocCount}'),
+                        if (preview.introSnippet.isNotEmpty)
+                          Text(
+                            '• Văn án: ${preview.introSnippet}',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        if (preview.chapterSample.isNotEmpty)
+                          Text(
+                            '• Mẫu chương (đã lọc rác): ${preview.chapterSample}',
+                            maxLines: 3,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        if (preview.searchSummary.isNotEmpty)
+                          Text(
+                            '• Tự dò tìm kiếm: ${preview.searchSummary}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 10),
+              TextButton.icon(
+                onPressed: () => setState(() => _showEditor = !_showEditor),
+                icon: Icon(
+                  _showEditor ? Icons.expand_less : Icons.tune,
+                  size: 18,
+                ),
+                label: Text(
+                  _showEditor
+                      ? 'Thu gọn bộ chỉnh CSS Selector'
+                      : 'Chỉnh sửa CSS Selector & lọc rác',
+                ),
+              ),
+              if (_showEditor) ...[
+                _field(_nameCtrl, 'Tên nguồn'),
+                const SizedBox(height: 8),
+                DropdownButtonFormField<String>(
+                  initialValue: _lang,
+                  decoration: const InputDecoration(
+                    labelText: 'Ngôn ngữ nguồn',
+                    isDense: true,
+                    border: OutlineInputBorder(),
+                  ),
+                  items: const [
+                    DropdownMenuItem(value: 'zh', child: Text('Tiếng Trung (zh)')),
+                    DropdownMenuItem(value: 'vi', child: Text('Tiếng Việt (vi)')),
+                    DropdownMenuItem(value: 'ko', child: Text('Tiếng Hàn (ko)')),
+                    DropdownMenuItem(value: 'en', child: Text('Tiếng Anh (en)')),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setState(() => _lang = v);
+                  },
+                ),
+                _field(_titleSelCtrl, 'Selector tiêu đề (title_selector)'),
+                _field(_authorSelCtrl, 'Selector tác giả (author_selector)'),
+                _field(_introSelCtrl, 'Selector văn án (intro_selector)'),
+                _field(_coverSelCtrl, 'Selector ảnh bìa (cover_selector)'),
+                _field(_tocSelCtrl, 'Selector mục lục thẻ <a> (toc_item_selector)'),
+                _field(_contentSelCtrl, 'Selector nội dung chương (content_selector)'),
+                _field(
+                  _removeSelCtrl,
+                  'Selector xóa rác (phân cách bằng dấu phẩy)',
+                  hintText: 'script, style, .ads, .chapter-tips',
+                ),
+                _field(
+                  _searchUrlCtrl,
+                  'URL tìm kiếm chứa {query} (tùy chọn)',
+                  hintText: 'https://example.invalid/search?keyword={query}',
+                ),
+                _field(_searchItemCtrl, 'Selector mục kết quả tìm kiếm'),
+                _field(_searchTitleCtrl, 'Selector tiêu đề kết quả tìm kiếm'),
+                const SizedBox(height: 10),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: FilledButton.tonalIcon(
+                    onPressed: _retestSelectors,
+                    icon: const Icon(Icons.play_arrow, size: 18),
+                    label: const Text('Chạy thử selector ngay'),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Hủy'),
+        ),
+        FilledButton(
+          onPressed: _current.isSuccess
+              ? () => Navigator.of(context).pop(_current)
+              : null,
+          child: const Text('Lưu vào Kho nguồn'),
         ),
       ],
     );

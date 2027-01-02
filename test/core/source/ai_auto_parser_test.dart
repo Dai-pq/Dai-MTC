@@ -221,5 +221,135 @@ void main() {
       expect(res.preview?.bookTitle, 'Đạo Kiếm Khởi Nguyên');
       expect(res.preview?.tocCount, 2);
     });
+
+    test('extractFirstChapterUri resolves chapter 1 from detail HTML (1-URL flow)', () {
+      final detailHtml =
+          File('test/fixtures/vn_truyenfull_style/detail_and_toc.html')
+              .readAsStringSync();
+      final ch1 = AiAutoParser.extractFirstChapterUri(
+        detailUri: Uri.parse('https://vn-fixture.invalid/truyen-mau/'),
+        detailHtml: detailHtml,
+      );
+      expect(ch1, isNotNull);
+      expect(ch1!.scheme, 'https');
+      expect(ch1.host, 'vn-fixture.invalid');
+      expect(ch1.path, isNotEmpty);
+    });
+
+    test('detectSearchRule & detectChapterNoiseSelectors work with 0 AI and pass validator', () async {
+      final detailHtml = '''
+      <!DOCTYPE html>
+      <html>
+        <head><meta charset="gbk"><title>Test</title></head>
+        <body>
+          <form action="/modules/article/search.php" method="get">
+            <input type="hidden" name="type" value="articlename" />
+            <input type="search" name="searchkey" placeholder="搜索书名" />
+          </form>
+          <div class="book-info">
+            <h1>沧澜剑尊</h1>
+            <a itemprop="author">测试作者</a>
+            <div id="intro">${'这是一段足够长的简介内容，用于测试自动解析和搜索表单检测。' * 4}</div>
+          </div>
+          <div id="list">
+            <dd><a href="/book/1/101.html">第一章 启程</a></dd>
+            <dd><a href="/book/1/102.html">第二章 突破</a></dd>
+          </div>
+        </body>
+      </html>
+      ''';
+      final chapterHtml = '''
+      <html><body>
+        <div id="content">
+          <div class="read-notice">Quảng cáo rác cần xóa</div>
+          <p>${'林远运转灵力，剑气纵横大殿之中。' * 6}</p>
+          <div class="chapter-tips">Theo dõi trang web để đọc nhanh hơn</div>
+        </div>
+      </body></html>
+      ''';
+
+      final res = await AiAutoParser.analyzePages(
+        detailUri: Uri.parse('https://cn-fixture.invalid/book/1/'),
+        detailHtml: detailHtml,
+        chapterUri: Uri.parse('https://cn-fixture.invalid/book/1/101.html'),
+        chapterHtml: chapterHtml,
+      );
+
+      expect(res.method, AutoParseMethod.heuristicZeroToken);
+      expect(res.isSuccess, isTrue);
+      expect(res.draftSelectors, isNotNull);
+      expect(
+        res.draftSelectors!.searchUrlTemplate,
+        'https://cn-fixture.invalid/modules/article/search.php?type=articlename&searchkey={query}',
+      );
+      expect(res.draftSelectors!.searchQueryEncoding, 'gbk');
+      expect(res.draftSelectors!.removeSelectors, contains('.read-notice'));
+      expect(res.draftSelectors!.removeSelectors, contains('.chapter-tips'));
+      expect(res.preview!.chapterSample, isNot(contains('Quảng cáo rác')));
+      expect(res.preview!.chapterSample, isNot(contains('Theo dõi trang web')));
+
+      final rule = SourceRule.fromJsonString(res.ruleJson!);
+      expect(rule.search, isNotNull);
+      expect(rule.search!.queryEncoding, 'gbk');
+      expect(rule.chapter.removeSelectors, contains('.read-notice'));
+      expect(SourceRuleValidator.validate(rule).isValid, isTrue);
+    });
+
+    test('buildAndPreviewFromSelectors re-tests user-edited selectors live with 0 AI', () {
+      const html = '''
+      <html><body>
+        <span class="custom-name">Truyện Tự Chỉnh</span>
+        <span class="custom-author">Tác Giả A</span>
+        <div class="custom-toc">
+          <a href="/c/1">Chương 1</a>
+          <a href="/c/2">Chương 2</a>
+        </div>
+      </body></html>
+      ''';
+      final chapHtml = '''
+      <html><body>
+        <div class="custom-body">
+          <span class="junk-banner">Xóa dòng này</span>
+          <p>${'Nội dung chương thử nghiệm đủ dài để xác thực bộ lọc rác. ' * 3}</p>
+        </div>
+      </body></html>
+      ''';
+
+      final bad = AiAutoParser.buildAndPreviewFromSelectors(
+        detailUri: Uri.parse('https://edit-fixture.invalid/book/9'),
+        detailHtml: html,
+        chapterUri: Uri.parse('https://edit-fixture.invalid/c/1'),
+        chapterHtml: chapHtml,
+        selectors: const AutoParseDraftSelectors(
+          sourceName: 'Nguồn Chỉnh Tay',
+          lang: 'vi',
+          titleSelector: '.khong-ton-tai',
+          tocSelector: '.custom-toc a',
+          contentSelector: '.custom-body',
+        ),
+      );
+      expect(bad.isSuccess, isFalse);
+
+      final good = AiAutoParser.buildAndPreviewFromSelectors(
+        detailUri: Uri.parse('https://edit-fixture.invalid/book/9'),
+        detailHtml: html,
+        chapterUri: Uri.parse('https://edit-fixture.invalid/c/1'),
+        chapterHtml: chapHtml,
+        selectors: const AutoParseDraftSelectors(
+          sourceName: 'Nguồn Chỉnh Tay',
+          lang: 'vi',
+          titleSelector: '.custom-name',
+          authorSelector: '.custom-author',
+          tocSelector: '.custom-toc a',
+          contentSelector: '.custom-body',
+          removeSelectors: ['.junk-banner'],
+        ),
+      );
+      expect(good.isSuccess, isTrue);
+      expect(good.preview!.bookTitle, 'Truyện Tự Chỉnh');
+      expect(good.preview!.author, 'Tác Giả A');
+      expect(good.preview!.chapterSample, isNot(contains('Xóa dòng này')));
+      expect(good.detectedSourceId, 'auto_edit_fixture_invalid');
+    });
   });
 }
