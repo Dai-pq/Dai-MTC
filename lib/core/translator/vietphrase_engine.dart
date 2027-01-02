@@ -757,10 +757,24 @@ class VietPhraseDictionary {
       return '$renderedNoun của $lowerPronoun';
     });
 
-    // 2) Lược "rồi" / "của" lặp thừa cạnh dấu câu hoặc lặp đôi.
+    // 2) Lược "rồi" / "của" lặp thừa cạnh dấu câu hoặc lặp đôi (dùng ranh giới Unicode tiếng Việt).
     text = text
-        .replaceAll(RegExp(r'\brồi\s+rồi\b', caseSensitive: false), 'rồi')
-        .replaceAll(RegExp(r'\bcủa\s+của\b', caseSensitive: false), 'của')
+        .replaceAll(
+          RegExp(
+            r'(?<![\p{L}\p{N}_])rồi\s+rồi(?![\p{L}\p{N}_])',
+            unicode: true,
+            caseSensitive: false,
+          ),
+          'rồi',
+        )
+        .replaceAll(
+          RegExp(
+            r'(?<![\p{L}\p{N}_])của\s+của(?![\p{L}\p{N}_])',
+            unicode: true,
+            caseSensitive: false,
+          ),
+          'của',
+        )
         .replaceAll(RegExp(r'[ \t]{2,}'), ' ')
         .replaceAllMapped(RegExp(r'\s+([,.;:!?])'), (m) => m.group(1)!)
         .trim();
@@ -782,7 +796,7 @@ class VietPhraseDictionary {
   }
 
   static final RegExp _pronounPossessiveRegex = RegExp(
-    r'(?<![\p{L}\p{N}_])(Hắn|hắn|Nàng|nàng|Ta|ta|Ngươi|ngươi|Nó|nó)\s+của\s+([\p{L}\p{N}]+(?:\s+[\p{L}\p{N}]+){0,2})(?=\s*(?:[,.;:!?"\)]|$|\b(?:là|ở|đến|đi|có|không|đang|đã|bị|lại|liền|vừa|rất|cũng|mà|nên|rồi)\b))',
+    r'(?<![\p{L}\p{N}_])(Hắn|hắn|Nàng|nàng|Ta|ta|Ngươi|ngươi|Nó|nó)\s+của\s+([\p{L}\p{N}]+(?:\s+[\p{L}\p{N}]+){0,2})(?=\s*(?:[,.;:!?"\)]|$)|\s+(?:là|ở|đến|đi|có|không|đang|đã|bị|lại|liền|vừa|rất|cũng|mà|nên|rồi)(?![\p{L}\p{N}_]))',
     unicode: true,
   );
 

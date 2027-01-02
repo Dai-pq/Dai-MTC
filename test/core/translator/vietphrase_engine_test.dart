@@ -236,6 +236,11 @@ void main() {
       final dict = VietPhraseDictionary();
       expect(dict.translateText('他的长剑'), 'Trường kiếm của hắn');
       expect(dict.translateText('我的丹田'), 'Đan điền của ta');
+      // Ranh giới từ Unicode tiếng Việt với từ có dấu ("đã", "đang", "ở", "là").
+      expect(
+        dict.translateText('他的长剑已经突破'),
+        'Trường kiếm của hắn đã đột phá',
+      );
 
       // styleLevel 1 thuần Việt hơn ở các cụm Hán-Việt cơ bản.
       expect(dict.translateText('雷之力', styleLevel: 1), 'Sức mạnh lôi');
