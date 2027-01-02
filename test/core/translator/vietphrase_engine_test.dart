@@ -352,5 +352,50 @@ void main() {
       expect(dict.translateText('韩立'), 'Hàn Lập');
       expect(dict.translateText('以灵力御剑'), 'Lấy linh lực ngự kiếm');
     });
+
+    test('upsertSingleEntry appends, updates in-place preserving comments, and invalidates RAM cache',
+        () async {
+      final tempDir = await Directory.systemTemp.createTemp('vp_upsert_test_');
+      addTearDown(() async {
+        VietPhraseDictionaryStore.clearGlobalRamCache();
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      final store = VietPhraseDictionaryStore(customDirectory: tempDir);
+      await store.saveLayerText(
+        VietPhraseLayer.names,
+        '# Header comment\n韩立=Hàn Lập Cũ\n墨大夫=Mặc Đại Phu\n',
+      );
+      final before = await store.loadDictionary();
+      expect(before.translateText('韩立'), 'Hàn Lập Cũ');
+
+      // Cập nhật đè đúng dòng trùng key và thêm 1 dòng mới.
+      await store.upsertSingleEntry(VietPhraseLayer.names, '韩立', 'Hàn Lập');
+      await store.upsertSingleEntry(VietPhraseLayer.names, '南宫婉', 'Nam Cung Uyển');
+
+      final rawFile = File('${tempDir.path}${Platform.pathSeparator}names.txt');
+      final content = await rawFile.readAsString();
+      expect(content, contains('# Header comment'));
+      expect(content, contains('墨大夫=Mặc Đại Phu'));
+      expect(content, isNot(contains('Hàn Lập Cũ')));
+      expect(RegExp(r'^韩立=', multiLine: true).allMatches(content).length, 1);
+
+      final after = await store.loadDictionary();
+      expect(identical(before, after), isFalse);
+      expect(after.translateText('韩立与南宫婉'), contains('Hàn Lập'));
+      expect(after.translateText('韩立与南宫婉'), contains('Nam Cung Uyển'));
+
+      // Chặn ký tự nguy hiểm & Luật Nhân sai cú pháp.
+      await expectLater(
+        () => store.upsertSingleEntry(VietPhraseLayer.names, 'a=b', 'x'),
+        throwsA(isA<FormatException>()),
+      );
+      await expectLater(
+        () => store.upsertSingleEntry(VietPhraseLayer.luatNhan, '没有变量', 'không có biến'),
+        throwsA(isA<FormatException>()),
+      );
+    });
   });
 }
