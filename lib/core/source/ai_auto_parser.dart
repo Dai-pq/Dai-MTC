@@ -92,7 +92,9 @@ class AutoParseDraftSelectors {
     this.introSelector = '',
     this.coverSelector = '',
     required this.tocSelector,
+    this.tocNextPageSelector = '',
     required this.contentSelector,
+    this.chapterNextPageSelector = '',
     this.removeSelectors = const [],
     this.searchUrlTemplate = '',
     this.searchQueryEncoding = 'utf-8',
@@ -108,7 +110,9 @@ class AutoParseDraftSelectors {
   final String introSelector;
   final String coverSelector;
   final String tocSelector;
+  final String tocNextPageSelector;
   final String contentSelector;
+  final String chapterNextPageSelector;
   final List<String> removeSelectors;
   final String searchUrlTemplate;
   final String searchQueryEncoding;
@@ -124,7 +128,9 @@ class AutoParseDraftSelectors {
     String? introSelector,
     String? coverSelector,
     String? tocSelector,
+    String? tocNextPageSelector,
     String? contentSelector,
+    String? chapterNextPageSelector,
     List<String>? removeSelectors,
     String? searchUrlTemplate,
     String? searchQueryEncoding,
@@ -140,7 +146,10 @@ class AutoParseDraftSelectors {
       introSelector: introSelector ?? this.introSelector,
       coverSelector: coverSelector ?? this.coverSelector,
       tocSelector: tocSelector ?? this.tocSelector,
+      tocNextPageSelector: tocNextPageSelector ?? this.tocNextPageSelector,
       contentSelector: contentSelector ?? this.contentSelector,
+      chapterNextPageSelector:
+          chapterNextPageSelector ?? this.chapterNextPageSelector,
       removeSelectors: removeSelectors ?? this.removeSelectors,
       searchUrlTemplate: searchUrlTemplate ?? this.searchUrlTemplate,
       searchQueryEncoding: searchQueryEncoding ?? this.searchQueryEncoding,
@@ -402,6 +411,205 @@ class AiAutoParser {
       maxCount: 1,
     );
     return uris.isEmpty ? null : uris.first;
+  }
+
+  static bool _isValidNavHref(String? rawHref) {
+    final href = (rawHref ?? '').trim();
+    if (href.isEmpty || href == '#') return false;
+    final lower = href.toLowerCase();
+    return !lower.startsWith('javascript:') && !lower.startsWith('mailto:');
+  }
+
+  static String _buildUniqueAnchorSelector(Document doc, Element anchor) {
+    final id = (anchor.attributes['id'] ?? '').trim();
+    if (id.isNotEmpty && !RegExp(r'\s').hasMatch(id)) {
+      final sel = '#$id';
+      try {
+        if (doc.querySelector(sel) == anchor) return sel;
+      } catch (_) {}
+    }
+
+    final rel = (anchor.attributes['rel'] ?? '').trim().toLowerCase();
+    if (rel == 'next') {
+      const sel = 'a[rel="next"]';
+      try {
+        if (doc.querySelector(sel) == anchor) return sel;
+      } catch (_) {}
+    }
+
+    final classes = (anchor.attributes['class'] ?? '')
+        .trim()
+        .split(RegExp(r'\s+'))
+        .where((c) => c.isNotEmpty && !RegExp(r'[^a-zA-Z0-9_-]').hasMatch(c))
+        .toList();
+    for (final cls in classes) {
+      final sel = 'a.$cls';
+      try {
+        if (doc.querySelector(sel) == anchor) return sel;
+      } catch (_) {}
+    }
+
+    final parent = anchor.parent;
+    if (parent != null) {
+      final pId = (parent.attributes['id'] ?? '').trim();
+      final pClasses = (parent.attributes['class'] ?? '')
+          .trim()
+          .split(RegExp(r'\s+'))
+          .where((c) => c.isNotEmpty && !RegExp(r'[^a-zA-Z0-9_-]').hasMatch(c))
+          .toList();
+      if (pId.isNotEmpty && !RegExp(r'\s').hasMatch(pId)) {
+        for (final cls in classes) {
+          final sel = '#$pId a.$cls';
+          try {
+            if (doc.querySelector(sel) == anchor) return sel;
+          } catch (_) {}
+        }
+        final sel = '#$pId a';
+        try {
+          if (doc.querySelector(sel) == anchor) return sel;
+        } catch (_) {}
+      }
+      if (pClasses.isNotEmpty) {
+        final pCls = pClasses.first;
+        for (final cls in classes) {
+          final sel = '.$pCls a.$cls';
+          try {
+            if (doc.querySelector(sel) == anchor) return sel;
+          } catch (_) {}
+        }
+        final sel = '.$pCls a';
+        try {
+          if (doc.querySelector(sel) == anchor) return sel;
+        } catch (_) {}
+      }
+    }
+    return '';
+  }
+
+  /// Tự dò nút phân trang mục lục (`toc.next_page_selector`, 0 API).
+  static String detectTocNextPageSelector(Document detailDoc) {
+    const directCandidates = [
+      '.pagination a[rel="next"]',
+      'ul.pagination li.active + li a',
+      '.pagination a.next',
+      '.paging a.next',
+      '.page a.next',
+      'a.next-page',
+      'a.nextpage',
+      '#next_page',
+      'a[rel="next"]',
+    ];
+    for (final sel in directCandidates) {
+      try {
+        final el = detailDoc.querySelector(sel);
+        if (el != null && _isValidNavHref(el.attributes['href'])) {
+          return sel;
+        }
+      } catch (_) {}
+    }
+
+    const tocNextLabels = [
+      '下一页',
+      '下一頁',
+      '下页',
+      'trang sau',
+      'trang tiếp',
+      'next page',
+      'next',
+      '»',
+    ];
+    for (final a in detailDoc.querySelectorAll('a')) {
+      if (!_isValidNavHref(a.attributes['href'])) continue;
+      final label = a.text.replaceAll(RegExp(r'\s+'), ' ').trim().toLowerCase();
+      final titleAttr = (a.attributes['title'] ?? '').trim().toLowerCase();
+      final combined = '$label $titleAttr';
+      if (label.length > 24) continue;
+      final matches = tocNextLabels.any(
+        (token) => label == token || combined.contains(token),
+      );
+      if (!matches) continue;
+      final built = _buildUniqueAnchorSelector(detailDoc, a);
+      if (built.isNotEmpty) return built;
+    }
+    return '';
+  }
+
+  /// Tự dò nút phân trang NỘI BỘ trong cùng 1 chương (`chapter.next_page_selector`, 0 API).
+  /// Tránh bắt nhầm nút chuyển sang chương tiếp theo (`下一章`, `Chương sau`, `Next chapter`).
+  static String detectChapterNextPageSelector(Document chapterDoc) {
+    bool isNextChapterLink(Element a) {
+      final label = a.text.replaceAll(RegExp(r'\s+'), ' ').trim().toLowerCase();
+      final titleAttr = (a.attributes['title'] ?? '').trim().toLowerCase();
+      final combined = '$label $titleAttr';
+      const chapterTokens = [
+        '下一章',
+        '下一節',
+        '下一节',
+        'chương sau',
+        'chương tiếp',
+        'next chapter',
+      ];
+      return chapterTokens.any(combined.contains);
+    }
+
+    bool looksLikeSubPageLink(Element a) {
+      if (isNextChapterLink(a)) return false;
+      final label = a.text.replaceAll(RegExp(r'\s+'), ' ').trim().toLowerCase();
+      final titleAttr = (a.attributes['title'] ?? '').trim().toLowerCase();
+      final href = (a.attributes['href'] ?? '').trim().toLowerCase();
+      final combined = '$label $titleAttr';
+      const pageTokens = [
+        '下一页',
+        '下一頁',
+        '下页',
+        'trang sau',
+        'trang tiếp',
+        'phần tiếp',
+        'next page',
+      ];
+      if (pageTokens.any(combined.contains)) return true;
+      // Hỗ trợ trang kiểu Biquge dùng URL phân trang `_2.html` hoặc `page=2`.
+      return RegExp(r'(_[2-9]\.html?|[?&]page=[2-9]|/[2-9]\.html?)$')
+          .hasMatch(href);
+    }
+
+    const directCandidates = [
+      'a#next_page',
+      'a#pb_next',
+      'a.nextpage',
+      'a.next-page',
+      '.chapter-pager a.next',
+      '.page a.next',
+      'a[rel="next"]',
+    ];
+    for (final sel in directCandidates) {
+      try {
+        final el = chapterDoc.querySelector(sel);
+        if (el != null &&
+            _isValidNavHref(el.attributes['href']) &&
+            looksLikeSubPageLink(el)) {
+          return sel;
+        }
+      } catch (_) {}
+    }
+
+    for (final a in chapterDoc.querySelectorAll('a')) {
+      if (!_isValidNavHref(a.attributes['href'])) continue;
+      final label = a.text.replaceAll(RegExp(r'\s+'), ' ').trim();
+      if (label.isEmpty || label.length > 24) continue;
+      if (!looksLikeSubPageLink(a)) continue;
+      final built = _buildUniqueAnchorSelector(chapterDoc, a);
+      if (built.isNotEmpty) return built;
+    }
+    return '';
+  }
+
+  static String _detectChapterNextAcrossDocs(List<Document> chapterDocs) {
+    for (final doc in chapterDocs) {
+      final sel = detectChapterNextPageSelector(doc);
+      if (sel.isNotEmpty) return sel;
+    }
+    return '';
   }
 
   /// Tự dò `<form>` tìm kiếm GET trên trang web (0 API) để tạo sẵn khối `search` trong `SourceRule v1`.
@@ -902,9 +1110,11 @@ class AiAutoParser {
     final hIntro = _pickFirstMatchingSelector(detailDoc, _introCandidates);
     final hCover = _pickCoverSelector(detailDoc);
     final hToc = _pickTocSelector(detailDoc);
+    final hTocNext = detectTocNextPageSelector(detailDoc);
     final hContent = chapterDocs.isNotEmpty
         ? _pickStableChapterContentSelector(chapterDocs)
         : '#content';
+    final hChapterNext = _detectChapterNextAcrossDocs(chapterDocs);
     final hRemove = chapterDocs.isNotEmpty
         ? detectChapterNoiseSelectorsAcrossChapters(chapterDocs, hContent)
         : _defaultNoiseSelectors;
@@ -939,7 +1149,9 @@ class AiAutoParser {
         introSelector: hIntro,
         coverSelector: hCover,
         tocSelector: hToc,
+        tocNextPageSelector: hTocNext,
         contentSelector: hContent,
+        chapterNextPageSelector: hChapterNext,
         removeSelectors: hRemove,
         searchUrlTemplate: detectedSearch?.urlTemplate ?? '',
         searchQueryEncoding: detectedSearch?.queryEncoding ?? 'utf-8',
@@ -1568,6 +1780,8 @@ class AiAutoParser {
     final chapterMap = <String, Object?>{
       'content_selector': selectors.contentSelector.trim(),
       'max_pages': 3,
+      if (selectors.chapterNextPageSelector.trim().isNotEmpty)
+        'next_page_selector': selectors.chapterNextPageSelector.trim(),
       if (selectors.removeSelectors.isNotEmpty)
         'remove_selectors': selectors.removeSelectors,
     };
@@ -1578,6 +1792,8 @@ class AiAutoParser {
       'toc': {
         'item_selector': selectors.tocSelector.trim(),
         'max_pages': 5,
+        if (selectors.tocNextPageSelector.trim().isNotEmpty)
+          'next_page_selector': selectors.tocNextPageSelector.trim(),
       },
       'chapter': chapterMap,
     };

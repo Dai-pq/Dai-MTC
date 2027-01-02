@@ -456,5 +456,74 @@ void main() {
       expect(edited.preview!.chapterPreviews.length, 3);
       expect(edited.preview!.validChapterCount, 3);
     });
+
+    test('auto-detects paginated TOC and chapter next_page_selector without mistaking next-chapter',
+        () async {
+      final paginatedDetailHtml = '''
+      <html><body>
+        <div class="book-info">
+          <h1>Phân Trang Tiên Lộ</h1>
+          <a itemprop="author">Tác Giả Mẫu</a>
+          <div id="intro">${'Văn án đủ dài để vượt qua kiểm tra trang rỗng SPA. ' * 6}</div>
+        </div>
+        <div id="list">
+          <dd><a href="/book/9/101.html">第一章 启程</a></dd>
+          <dd><a href="/book/9/102.html">第二章 修行</a></dd>
+        </div>
+        <div class="pagination">
+          <a class="prev" href="#">上一页</a>
+          <a class="next" href="/book/9/index_2.html">下一页</a>
+        </div>
+      </body></html>
+      ''';
+
+      final subPagedChapterHtml = '''
+      <html><body>
+        <div id="content">
+          <p>${'Nội dung phần một của chương có phân trang con kiểu Biquge rất dài để kiểm chứng. ' * 4}</p>
+        </div>
+        <div class="bottem">
+          <a id="pb_prev" href="/book/9/100.html">上一章</a>
+          <a id="pb_next" href="/book/9/101_2.html">下一页</a>
+        </div>
+      </body></html>
+      ''';
+
+      final normalNextChapterHtml = '''
+      <html><body>
+        <div id="content">
+          <p>${'Nội dung chương chỉ có nút sang chương kế tiếp chứ không chia nhiều trang con. ' * 4}</p>
+        </div>
+        <div class="bottem">
+          <a id="pb_next" href="/book/9/102.html">下一章</a>
+        </div>
+      </body></html>
+      ''';
+
+      final paginatedRes = await AiAutoParser.analyzePages(
+        detailUri: Uri.parse('https://paged.invalid/book/9/'),
+        detailHtml: paginatedDetailHtml,
+        chapterUri: Uri.parse('https://paged.invalid/book/9/101.html'),
+        chapterHtml: subPagedChapterHtml,
+      );
+      expect(paginatedRes.isSuccess, isTrue);
+      expect(paginatedRes.draftSelectors!.tocNextPageSelector, '.pagination a.next');
+      expect(paginatedRes.draftSelectors!.chapterNextPageSelector, 'a#pb_next');
+      final rule = SourceRule.fromJsonString(paginatedRes.ruleJson!);
+      expect(rule.toc.nextPageSelector, '.pagination a.next');
+      expect(rule.chapter.nextPageSelector, 'a#pb_next');
+
+      // Không được nhận nhầm nút "下一章" (chương kế tiếp) thành chapter.next_page_selector!
+      final singlePageRes = await AiAutoParser.analyzePages(
+        detailUri: Uri.parse('https://paged.invalid/book/9/'),
+        detailHtml: paginatedDetailHtml,
+        chapterUri: Uri.parse('https://paged.invalid/book/9/101.html'),
+        chapterHtml: normalNextChapterHtml,
+      );
+      expect(singlePageRes.isSuccess, isTrue);
+      expect(singlePageRes.draftSelectors!.chapterNextPageSelector, isEmpty);
+      final singleRule = SourceRule.fromJsonString(singlePageRes.ruleJson!);
+      expect(singleRule.chapter.nextPageSelector, isEmpty);
+    });
   });
 }

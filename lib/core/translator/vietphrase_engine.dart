@@ -1032,8 +1032,14 @@ class VietPhraseDictionary {
     '揮': '挥', '徹': '彻', '靜': '静', '遠': '远', '蹤': '踪',
   };
 
-  /// Bộ Luật Nhân khởi đầu (~30 mẫu ngữ pháp Trung -> Việt phổ biến, tự biên soạn GPL-3.0).
+  /// Bộ Luật Nhân khởi đầu (~36 mẫu ngữ pháp Trung -> Việt phổ biến, tự biên soạn GPL-3.0).
   static const Map<String, String> _starterLuatNhan = {
+    '虽然{0}但是': 'tuy rằng {0} nhưng',
+    '不仅{0}而且': 'không chỉ {0} mà còn',
+    '连{0}也': 'ngay cả {0} cũng',
+    '一边{0}一边': 'vừa {0} vừa',
+    '把{0}丢进': 'ném {0} vào',
+    '被{0}打飞': 'bị {0} đánh bay',
     '最{0}的': '{0} nhất',
     '越{0}越{1}': 'càng {0} càng {1}',
     '不{0}不{1}': 'không {0} không {1}',

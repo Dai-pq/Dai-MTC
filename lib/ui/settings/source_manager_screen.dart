@@ -702,7 +702,9 @@ class _AutoParserPreviewEditorDialogState
   late final TextEditingController _introSelCtrl;
   late final TextEditingController _coverSelCtrl;
   late final TextEditingController _tocSelCtrl;
+  late final TextEditingController _tocNextSelCtrl;
   late final TextEditingController _contentSelCtrl;
+  late final TextEditingController _chapterNextSelCtrl;
   late final TextEditingController _removeSelCtrl;
   late final TextEditingController _searchUrlCtrl;
   late final TextEditingController _searchItemCtrl;
@@ -725,7 +727,10 @@ class _AutoParserPreviewEditorDialogState
     _introSelCtrl = TextEditingController(text: d?.introSelector ?? '');
     _coverSelCtrl = TextEditingController(text: d?.coverSelector ?? '');
     _tocSelCtrl = TextEditingController(text: d?.tocSelector ?? '');
+    _tocNextSelCtrl = TextEditingController(text: d?.tocNextPageSelector ?? '');
     _contentSelCtrl = TextEditingController(text: d?.contentSelector ?? '#content');
+    _chapterNextSelCtrl =
+        TextEditingController(text: d?.chapterNextPageSelector ?? '');
     _removeSelCtrl = TextEditingController(
       text: (d?.removeSelectors ?? const []).join(', '),
     );
@@ -743,7 +748,9 @@ class _AutoParserPreviewEditorDialogState
     _introSelCtrl.dispose();
     _coverSelCtrl.dispose();
     _tocSelCtrl.dispose();
+    _tocNextSelCtrl.dispose();
     _contentSelCtrl.dispose();
+    _chapterNextSelCtrl.dispose();
     _removeSelCtrl.dispose();
     _searchUrlCtrl.dispose();
     _searchItemCtrl.dispose();
@@ -765,7 +772,9 @@ class _AutoParserPreviewEditorDialogState
       introSelector: _introSelCtrl.text.trim(),
       coverSelector: _coverSelCtrl.text.trim(),
       tocSelector: _tocSelCtrl.text.trim(),
+      tocNextPageSelector: _tocNextSelCtrl.text.trim(),
       contentSelector: _contentSelCtrl.text.trim(),
+      chapterNextPageSelector: _chapterNextSelCtrl.text.trim(),
       removeSelectors: removeList,
       searchUrlTemplate: _searchUrlCtrl.text.trim(),
       searchQueryEncoding: _searchEncoding,
@@ -987,7 +996,17 @@ class _AutoParserPreviewEditorDialogState
                 _field(_introSelCtrl, 'Selector văn án (intro_selector)'),
                 _field(_coverSelCtrl, 'Selector ảnh bìa (cover_selector)'),
                 _field(_tocSelCtrl, 'Selector mục lục thẻ <a> (toc_item_selector)'),
+                _field(
+                  _tocNextSelCtrl,
+                  'Selector trang tiếp mục lục (toc.next_page_selector)',
+                  hint: '.pagination a[rel="next"], a.next-page',
+                ),
                 _field(_contentSelCtrl, 'Selector nội dung chương (content_selector)'),
+                _field(
+                  _chapterNextSelCtrl,
+                  'Selector trang tiếp trong chương (chapter.next_page_selector)',
+                  hint: 'a#pb_next, a.nextpage (bỏ trống nếu không chia trang)',
+                ),
                 _field(
                   _removeSelCtrl,
                   'Selector xóa rác (phân cách bằng dấu phẩy)',
