@@ -19,11 +19,16 @@ on:
         required: false
         default: ""
         type: string
-      run_full_build:
-        description: "Chạy build Windows EXE & Android Release APK (tự tắt khi có test_path)"
+      build_target:
+        description: "Chọn bản build cần xuất (tự bỏ qua khi có test_path)"
         required: false
-        default: true
-        type: boolean
+        default: "both"
+        type: choice
+        options:
+          - both
+          - android
+          - windows
+          - none
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -50,9 +55,9 @@ jobs:
           if [ -n "$TEST_PATH" ]; then
             echo "Running targeted tests: $TEST_PATH"
             read -r -a test_paths <<< "$TEST_PATH"
-            flutter test --reporter compact -- "${test_paths[@]}"
+            flutter test --reporter compact --concurrency=4 --timeout 60s -- "${test_paths[@]}"
           else
-            flutter test --reporter compact
+            flutter test --reporter compact --concurrency=4 --timeout 60s
           fi
 
   build_android:
@@ -61,7 +66,7 @@ jobs:
     if: >-
       startsWith(github.ref, 'refs/tags/v') ||
       (github.event_name == 'push' && (github.ref == 'refs/heads/main' || contains(github.event.head_commit.message, '[full-build]'))) ||
-      (github.event_name == 'workflow_dispatch' && inputs.run_full_build != false && inputs.run_full_build != 'false' && inputs.test_path == '')
+      (github.event_name == 'workflow_dispatch' && inputs.test_path == '' && (inputs.build_target == 'both' || inputs.build_target == 'android'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -69,6 +74,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -89,21 +95,33 @@ jobs:
             echo "::warning::No release keystore secrets configured; falling back to debug signing."
           fi
       - run: flutter pub get
-      - name: Build universal release APK
-        run: flutter build apk --release
-      - name: Build split-per-abi release APKs
-        run: flutter build apk --release --split-per-abi
-      - name: Stage Android artifacts & SHA256 checksums
+      - name: Build arm64-v8a release APK
+        run: flutter build apk --release --split-per-abi --target-platform android-arm64
+      - name: Stage arm64 artifact & SHA256
         run: |
-          mkdir -p dist/android
-          cp build/app/outputs/flutter-apk/app-release.apk dist/android/OpenNovelAI-android-universal.apk
-          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk dist/android/OpenNovelAI-android-arm64-v8a.apk
-          (cd dist/android && sha256sum OpenNovelAI-android-*.apk > SHA256SUMS-android.txt)
-          cat dist/android/SHA256SUMS-android.txt
+          mkdir -p dist/android-arm64
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk dist/android-arm64/OpenNovelAI-android-arm64-v8a.apk
+          (cd dist/android-arm64 && sha256sum OpenNovelAI-android-arm64-v8a.apk > SHA256SUMS-android-arm64.txt)
+          cat dist/android-arm64/SHA256SUMS-android-arm64.txt
       - uses: actions/upload-artifact@v7
         with:
-          name: open-novel-ai-android-apk
-          path: dist/android/
+          name: open-novel-ai-android-arm64
+          path: dist/android-arm64/
+      - name: Build universal release APK (tags or [universal])
+        if: startsWith(github.ref, 'refs/tags/v') || contains(github.event.head_commit.message, '[universal]')
+        run: flutter build apk --release
+      - name: Stage universal artifact & SHA256
+        if: startsWith(github.ref, 'refs/tags/v') || contains(github.event.head_commit.message, '[universal]')
+        run: |
+          mkdir -p dist/android-universal
+          cp build/app/outputs/flutter-apk/app-release.apk dist/android-universal/OpenNovelAI-android-universal.apk
+          (cd dist/android-universal && sha256sum OpenNovelAI-android-universal.apk > SHA256SUMS-android-universal.txt)
+          cat dist/android-universal/SHA256SUMS-android-universal.txt
+      - uses: actions/upload-artifact@v7
+        if: startsWith(github.ref, 'refs/tags/v') || contains(github.event.head_commit.message, '[universal]')
+        with:
+          name: open-novel-ai-android-universal
+          path: dist/android-universal/
 
   build_windows:
     name: Build Windows EXE
@@ -111,7 +129,7 @@ jobs:
     if: >-
       startsWith(github.ref, 'refs/tags/v') ||
       (github.event_name == 'push' && (github.ref == 'refs/heads/main' || contains(github.event.head_commit.message, '[full-build]'))) ||
-      (github.event_name == 'workflow_dispatch' && inputs.run_full_build != false && inputs.run_full_build != 'false' && inputs.test_path == '')
+      (github.event_name == 'workflow_dispatch' && inputs.test_path == '' && (inputs.build_target == 'both' || inputs.build_target == 'windows'))
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -152,12 +170,14 @@ jobs:
           merge-multiple: true
       - name: Combine SHA256SUMS
         run: |
-          cat release-assets/SHA256SUMS-android.txt > release-assets/SHA256SUMS.txt
+          cat release-assets/SHA256SUMS-android-arm64.txt > release-assets/SHA256SUMS.txt
+          echo "" >> release-assets/SHA256SUMS.txt
+          cat release-assets/SHA256SUMS-android-universal.txt >> release-assets/SHA256SUMS.txt
           echo "" >> release-assets/SHA256SUMS.txt
           cat release-assets/SHA256SUMS-windows.txt >> release-assets/SHA256SUMS.txt
           echo "" >> release-assets/SHA256SUMS.txt
           sed -i '/^$/d' release-assets/SHA256SUMS.txt
-          rm -f release-assets/SHA256SUMS-android.txt release-assets/SHA256SUMS-windows.txt
+          rm -f release-assets/SHA256SUMS-android-arm64.txt release-assets/SHA256SUMS-android-universal.txt release-assets/SHA256SUMS-windows.txt
           ls -lh release-assets/
           cat release-assets/SHA256SUMS.txt
       - uses: softprops/action-gh-release@v3
@@ -172,8 +192,8 @@ jobs:
             - Kiểm tra toàn vẹn tệp bằng `SHA256SUMS.txt`.
 
             ## Thiết lập lần đầu (2 bước)
-            1. Mở **Cài Đặt → Quản lý kho nguồn truyện (JSON)** để nhập URL hoặc dán JSON kho nguồn ngoài (hỗ trợ cả `SourceRule v1` & tập con Legado).
-            2. *(Nếu đọc truyện ngoại ngữ)* Mở **Cài Đặt → AI Dịch thuật**, dán API Key từ [Google AI Studio](https://aistudio.google.com/apikey) (`gemini-3.5-flash`), DeepSeek hoặc Ollama cục bộ rồi bấm **Kiểm tra kết nối**.
+            1. Mở **Cài Đặt → Quản lý kho nguồn truyện (JSON)** để nhập URL, dán 1 link truyện tự phân tích, hoặc dán JSON kho nguồn ngoài (hỗ trợ cả `SourceRule v1` & tập con Legado).
+            2. *(Tùy chọn)* Dịch truyện offline **miễn phí 0 đồng API** bằng bộ lọc riêng (VietPhrase/Luật Nhân) ngay lập tức, hoặc gắn API Key ở mục **Cài Đặt → Dịch thuật & Bộ lọc** nếu muốn dùng AI.
 
             ---
           files: |

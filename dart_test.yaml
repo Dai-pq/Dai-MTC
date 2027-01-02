@@ -1,0 +1,3 @@
+# Ngăn 1 bài test deadlock đốt 10 phút mặc định trên CI (giảm 10x thời gian chờ lỗi).
+# Các bài test benchmark nặng có thể tự ghi đè cục bộ bằng Timeout(...).
+timeout: 60s
