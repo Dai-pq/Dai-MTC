@@ -456,14 +456,23 @@ class _ExploreSourceBodyState extends ConsumerState<_ExploreSourceBody> {
   }
 }
 
-class _ExploreCoverCard extends StatelessWidget {
+class _ExploreCoverCard extends ConsumerWidget {
   const _ExploreCoverCard({required this.item, required this.onTap});
 
   final ExploreBookItem item;
   final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final autoConvert = ref.watch(autoConvertMetadataProvider);
+    final dict = autoConvert
+        ? ref.watch(vietPhraseDictionaryProvider).valueOrNull
+        : null;
+    final displayTitle =
+        dict != null ? dict.translateMetadata(item.title) : item.title;
+    final displayAuthor = dict != null && item.author.isNotEmpty
+        ? dict.translateMetadata(item.author)
+        : item.author;
     final badgeText = item.rating > 0
         ? item.rating.toStringAsFixed(1)
         : (item.status == 'completed' ? 'Full' : null);
@@ -516,7 +525,7 @@ class _ExploreCoverCard extends StatelessWidget {
           ),
           const SizedBox(height: 6),
           Text(
-            item.title,
+            displayTitle,
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(
@@ -525,10 +534,10 @@ class _ExploreCoverCard extends StatelessWidget {
               height: 1.25,
             ),
           ),
-          if (item.author.isNotEmpty) ...[
+          if (displayAuthor.isNotEmpty) ...[
             const SizedBox(height: 2),
             Text(
-              item.author,
+              displayAuthor,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(

@@ -14,6 +14,7 @@ import '../../core/source/source_service.dart';
 import '../../core/storage/book_repository.dart';
 import '../../core/storage/providers.dart';
 import '../../core/translator/translation_pipeline.dart';
+import '../../core/translator/vietphrase_engine.dart';
 import '../settings/cloudflare_verify_screen.dart';
 import '../widgets/book_cover_image.dart';
 
@@ -27,8 +28,17 @@ class BookDetailScreen extends ConsumerStatefulWidget {
 }
 
 class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
-  /// Cache RAM cho bản dịch văn án theo yêu cầu (Chặng B2, 0 đổi DB, 0 đốt token khi mở lại).
+  /// Cache RAM giới hạn LRU (100 mục, PERF-06) cho bản dịch văn án (0 đổi DB, 0 đốt token khi mở lại).
+  static const int _maxIntroCacheEntries = 100;
   static final Map<String, String> _introTranslationCache = {};
+
+  static void _putIntroCache(String key, String value) {
+    _introTranslationCache.remove(key);
+    _introTranslationCache[key] = value;
+    while (_introTranslationCache.length > _maxIntroCacheEntries) {
+      _introTranslationCache.remove(_introTranslationCache.keys.first);
+    }
+  }
 
   BookRecord? _book;
   List<ChapterRecord> _chapters = const [];
@@ -133,7 +143,8 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
 
     try {
       setState(() => _translatingIntro = true);
-      final aiConfig = await ref.read(secureAiKeyStoreProvider).loadActiveConfig();
+      final aiConfig =
+          await ref.read(secureAiKeyStoreProvider).loadEffectiveConfig();
       if (!mounted) return;
       if (!aiConfig.hasApiKey &&
           TranslationEngineFactory.requiresApiKeyFor(aiConfig.providerKind)) {
@@ -172,7 +183,7 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
       final translated = res.paragraphs.join('\n\n').trim();
       if (translated.isNotEmpty && mounted) {
         setState(() {
-          _introTranslationCache[cacheKey] = translated;
+          _putIntroCache(cacheKey, translated);
           _showTranslatedIntro = true;
         });
       }
@@ -378,6 +389,9 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
       return;
     }
 
+    final aiCfg = ref.read(savedAiConfigProvider).valueOrNull;
+    final isOfflineFilter = aiCfg == null ||
+        aiCfg.providerKind == AiProviderKind.vietphraseOffline;
     var selectedLimit = 20;
     final confirmed = await showDialog<bool>(
       context: context,
@@ -389,7 +403,11 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
           final estOut = selectedLimit * avgOutPerCh;
           final estTotal = estIn + estOut;
           return AlertDialog(
-            title: const Text('Xác nhận tải & dịch AI'),
+            title: Text(
+              isOfflineFilter
+                  ? 'Xác nhận tải & lọc Offline'
+                  : 'Xác nhận tải & dịch AI',
+            ),
             content: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -407,18 +425,27 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
                       setDialogState(() => selectedLimit = s.first),
                 ),
                 const SizedBox(height: 14),
-                Text(
-                  'Ước tính (~3.000 chữ Hán/chương):\n'
-                  '• Input: ~${(estIn / 1000).round()}k token\n'
-                  '• Output: ~${(estOut / 1000).round()}k token\n'
-                  '• Tổng: ~${(estTotal / 1000).round()}k token',
-                  style: const TextStyle(fontSize: 13, height: 1.45),
-                ),
-                const SizedBox(height: 10),
-                Text(
-                  'Lưu ý: Gói miễn phí Gemini có giới hạn lượt/phút (có thể gặp HTTP 429 khi dịch nhiều chương liên tục).',
-                  style: TextStyle(fontSize: 12, color: Colors.amber.shade300),
-                ),
+                if (isOfflineFilter)
+                  const Text(
+                    'Chế độ Bộ lọc dịch Offline (VietPhrase / Luật Nhân):\n'
+                    '• Chi phí API: 0 đồng (0 token)\n'
+                    '• Không giới hạn tốc độ RPM hay lỗi HTTP 429 từ AI.',
+                    style: TextStyle(fontSize: 13, height: 1.45),
+                  )
+                else ...[
+                  Text(
+                    'Ước tính (~3.000 chữ Hán/chương):\n'
+                    '• Input: ~${(estIn / 1000).round()}k token\n'
+                    '• Output: ~${(estOut / 1000).round()}k token\n'
+                    '• Tổng: ~${(estTotal / 1000).round()}k token',
+                    style: const TextStyle(fontSize: 13, height: 1.45),
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    'Lưu ý: Gói miễn phí Gemini có giới hạn lượt/phút (có thể gặp HTTP 429 khi dịch nhiều chương liên tục).',
+                    style: TextStyle(fontSize: 12, color: Colors.amber.shade300),
+                  ),
+                ],
               ],
             ),
             actions: [
@@ -534,6 +561,32 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
       );
     }
 
+    final autoConvert = ref.watch(autoConvertMetadataProvider);
+    final offlineDict = autoConvert
+        ? ref.watch(vietPhraseDictionaryProvider).valueOrNull
+        : null;
+    final displayBookTitle =
+        offlineDict != null ? offlineDict.translateMetadata(book.title) : book.title;
+    final displayAuthor = offlineDict != null && book.author.isNotEmpty
+        ? offlineDict.translateMetadata(book.author)
+        : book.author;
+    final hasCjkIntro =
+        book.intro.trim().isNotEmpty && VietPhraseDictionary.containsCjk(book.intro);
+    final offlineConvertedIntro = (offlineDict != null && hasCjkIntro)
+        ? book.intro
+            .split(RegExp(r'\r?\n+'))
+            .where((p) => p.trim().isNotEmpty)
+            .map((p) => offlineDict.translateMetadata(p))
+            .join('\n\n')
+        : null;
+    final cachedIntro = _introTranslationCache[_introCacheKey(book)];
+    final effectiveTranslatedIntro = cachedIntro ?? offlineConvertedIntro;
+    final aiCfg = ref.watch(savedAiConfigProvider).valueOrNull;
+    final canRunAiIntro = aiCfg != null &&
+        aiCfg.providerKind != AiProviderKind.vietphraseOffline &&
+        (aiCfg.hasApiKey ||
+            !TranslationEngineFactory.requiresApiKeyFor(aiCfg.providerKind));
+
     return DefaultTabController(
       length: 3,
       child: Scaffold(
@@ -542,7 +595,11 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
             SliverAppBar(
               expandedHeight: 228,
               pinned: true,
-              title: Text(book.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+              title: Text(
+                displayBookTitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
               actions: [
                 IconButton(
                   tooltip: 'Tìm trong truyện',
@@ -601,7 +658,7 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              book.title,
+                              displayBookTitle,
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
                               style: Theme.of(context)
@@ -611,8 +668,8 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
                             ),
                             const SizedBox(height: 6),
                             Text(
-                              book.author.isNotEmpty
-                                  ? 'Tác giả: ${book.author}'
+                              displayAuthor.isNotEmpty
+                                  ? 'Tác giả: $displayAuthor'
                                   : 'Tác giả: Chưa rõ',
                               style: TextStyle(
                                 color: Colors.grey.shade400,
@@ -669,63 +726,66 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
                       ),
                     ),
                   const SizedBox(height: 8),
-                  if (_sourceLang != 'vi' && book.intro.trim().isNotEmpty) ...[
-                    Builder(
-                      builder: (context) {
-                        final cached = _introTranslationCache[_introCacheKey(book)];
-                        return Padding(
-                          padding: const EdgeInsets.only(bottom: 10),
-                          child: Row(
-                            children: [
-                              if (cached == null)
-                                FilledButton.tonalIcon(
-                                  onPressed: _translatingIntro
-                                      ? null
-                                      : _translateIntroOnDemand,
-                                  icon: _translatingIntro
-                                      ? const SizedBox(
-                                          width: 14,
-                                          height: 14,
-                                          child: CircularProgressIndicator(
-                                            strokeWidth: 2,
-                                          ),
-                                        )
-                                      : const Icon(Icons.translate, size: 16),
+                  if ((_sourceLang != 'vi' || hasCjkIntro) &&
+                      book.intro.trim().isNotEmpty) ...[
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          if (effectiveTranslatedIntro != null)
+                            SegmentedButton<bool>(
+                              segments: [
+                                ButtonSegment(
+                                  value: true,
                                   label: Text(
-                                    _translatingIntro
-                                        ? 'Đang dịch giới thiệu...'
-                                        : 'Dịch giới thiệu',
-                                  ),
-                                )
-                              else
-                                SegmentedButton<bool>(
-                                  segments: const [
-                                    ButtonSegment(
-                                      value: true,
-                                      label: Text('Bản dịch'),
-                                    ),
-                                    ButtonSegment(
-                                      value: false,
-                                      label: Text('Bản gốc'),
-                                    ),
-                                  ],
-                                  selected: {_showTranslatedIntro},
-                                  onSelectionChanged: (s) => setState(
-                                    () => _showTranslatedIntro = s.first,
+                                    cachedIntro != null ? 'Bản dịch' : 'Đã lọc (0đ)',
                                   ),
                                 ),
-                            ],
-                          ),
-                        );
-                      },
+                                const ButtonSegment(
+                                  value: false,
+                                  label: Text('Bản gốc'),
+                                ),
+                              ],
+                              selected: {_showTranslatedIntro},
+                              onSelectionChanged: (s) => setState(
+                                () => _showTranslatedIntro = s.first,
+                              ),
+                            ),
+                          if (cachedIntro == null &&
+                              (effectiveTranslatedIntro == null || canRunAiIntro))
+                            FilledButton.tonalIcon(
+                              onPressed: _translatingIntro
+                                  ? null
+                                  : _translateIntroOnDemand,
+                              icon: _translatingIntro
+                                  ? const SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : const Icon(Icons.translate, size: 16),
+                              label: Text(
+                                _translatingIntro
+                                    ? 'Đang dịch giới thiệu...'
+                                    : (effectiveTranslatedIntro != null
+                                        ? 'Dịch lại bằng AI'
+                                        : 'Dịch giới thiệu'),
+                              ),
+                            ),
+                        ],
+                      ),
                     ),
                   ],
                   Text(
                     book.intro.isNotEmpty
                         ? ((_showTranslatedIntro &&
-                                _introTranslationCache
-                                    .containsKey(_introCacheKey(book)))
-                            ? _introTranslationCache[_introCacheKey(book)]!
+                                effectiveTranslatedIntro != null)
+                            ? effectiveTranslatedIntro
                             : book.intro)
                         : 'Chưa có mô tả cho truyện này.',
                     style: const TextStyle(height: 1.6),
@@ -809,8 +869,10 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
                                   _reverseToc ? _chapters.length - 1 - i : i];
                               final isCurrent =
                                   ch.idx == book.lastReadChapterIdx;
-                              final displayTitle =
-                                  _translatedTitles[ch.id] ?? ch.title;
+                              final displayTitle = _translatedTitles[ch.id] ??
+                                  (offlineDict != null
+                                      ? offlineDict.translateMetadata(ch.title)
+                                      : ch.title);
                               return ListTile(
                                 dense: true,
                                 title: Text(

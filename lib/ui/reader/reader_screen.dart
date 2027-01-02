@@ -566,7 +566,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       }
 
       if (!mounted) return;
-      final aiConfig = await ref.read(secureAiKeyStoreProvider).loadActiveConfig();
+      final aiConfig =
+          await ref.read(secureAiKeyStoreProvider).loadEffectiveConfig();
       if (!mounted) return;
       if (!aiConfig.hasApiKey &&
           TranslationEngineFactory.requiresApiKeyFor(aiConfig.providerKind)) {
@@ -1003,7 +1004,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
         _translatingChapterId = targetChapterId;
         _translationStatusText = 'Đang dịch lại đoạn [${paragraphIndex + 1}]...';
       });
-      final aiConfig = await ref.read(secureAiKeyStoreProvider).loadActiveConfig();
+      final aiConfig =
+          await ref.read(secureAiKeyStoreProvider).loadEffectiveConfig();
       if (!mounted) return;
       if (!aiConfig.hasApiKey &&
           TranslationEngineFactory.requiresApiKeyFor(aiConfig.providerKind)) {

@@ -62,7 +62,46 @@ void main() {
       () => Future<void>.delayed(const Duration(milliseconds: 120)),
     );
     await tester.pump();
+
+    // Mặc định người dùng mới dùng Bộ lọc dịch Offline (0 API Key) chạy được ngay.
     final testButton = find.text('Kiểm tra kết nối');
+    await tester.scrollUntilVisible(
+      testButton,
+      300,
+      scrollable: find
+          .descendant(
+            of: find.byType(ListView),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    await tester.tap(testButton);
+    await tester.pump();
+    await _waitFor(tester, find.textContaining('Bộ lọc dịch Offline sẵn sàng'));
+    expect(
+      find.textContaining('Bộ lọc dịch Offline sẵn sàng'),
+      findsOneWidget,
+    );
+
+    // Khi mở mục AI nâng cao và chọn Gemini không nhập key -> báo hướng dẫn tiếng Việt thân thiện.
+    final advancedTile =
+        find.text('Tùy chọn nâng cao: Dịch bằng AI API (BYOK / Ollama)');
+    await tester.scrollUntilVisible(
+      advancedTile,
+      -300,
+      scrollable: find
+          .descendant(
+            of: find.byType(ListView),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    await tester.tap(advancedTile);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Google Gemini (Mặc định)'));
+    await tester.pump();
+
     await tester.scrollUntilVisible(
       testButton,
       300,

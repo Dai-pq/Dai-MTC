@@ -28,6 +28,38 @@ class SpaDetectionResult {
   final String reason;
 }
 
+class SampleChapterPage {
+  const SampleChapterPage({
+    required this.uri,
+    required this.html,
+    this.title = '',
+  });
+
+  final Uri uri;
+  final String html;
+  final String title;
+}
+
+class SampleChapterPreview {
+  const SampleChapterPreview({
+    required this.index,
+    required this.uri,
+    required this.title,
+    required this.sampleText,
+    required this.charCount,
+    required this.isValid,
+    this.error,
+  });
+
+  final int index;
+  final Uri uri;
+  final String title;
+  final String sampleText;
+  final int charCount;
+  final bool isValid;
+  final String? error;
+}
+
 class AutoParsePreview {
   const AutoParsePreview({
     required this.bookTitle,
@@ -35,6 +67,8 @@ class AutoParsePreview {
     required this.introSnippet,
     required this.tocCount,
     required this.chapterSample,
+    this.searchSummary = '',
+    this.chapterPreviews = const [],
   });
 
   final String bookTitle;
@@ -42,6 +76,79 @@ class AutoParsePreview {
   final String introSnippet;
   final int tocCount;
   final String chapterSample;
+  final String searchSummary;
+  final List<SampleChapterPreview> chapterPreviews;
+
+  int get validChapterCount => chapterPreviews.where((c) => c.isValid).length;
+}
+
+/// Tập selector có thể chỉnh sửa trực tiếp trong màn Xem thử / Chỉnh sửa nguồn (0 AI).
+class AutoParseDraftSelectors {
+  const AutoParseDraftSelectors({
+    required this.sourceName,
+    required this.lang,
+    required this.titleSelector,
+    this.authorSelector = '',
+    this.introSelector = '',
+    this.coverSelector = '',
+    required this.tocSelector,
+    required this.contentSelector,
+    this.removeSelectors = const [],
+    this.searchUrlTemplate = '',
+    this.searchQueryEncoding = 'utf-8',
+    this.searchItemSelector = '',
+    this.searchTitleSelector = '',
+    this.searchAuthorSelector = '',
+  });
+
+  final String sourceName;
+  final String lang;
+  final String titleSelector;
+  final String authorSelector;
+  final String introSelector;
+  final String coverSelector;
+  final String tocSelector;
+  final String contentSelector;
+  final List<String> removeSelectors;
+  final String searchUrlTemplate;
+  final String searchQueryEncoding;
+  final String searchItemSelector;
+  final String searchTitleSelector;
+  final String searchAuthorSelector;
+
+  AutoParseDraftSelectors copyWith({
+    String? sourceName,
+    String? lang,
+    String? titleSelector,
+    String? authorSelector,
+    String? introSelector,
+    String? coverSelector,
+    String? tocSelector,
+    String? contentSelector,
+    List<String>? removeSelectors,
+    String? searchUrlTemplate,
+    String? searchQueryEncoding,
+    String? searchItemSelector,
+    String? searchTitleSelector,
+    String? searchAuthorSelector,
+  }) {
+    return AutoParseDraftSelectors(
+      sourceName: sourceName ?? this.sourceName,
+      lang: lang ?? this.lang,
+      titleSelector: titleSelector ?? this.titleSelector,
+      authorSelector: authorSelector ?? this.authorSelector,
+      introSelector: introSelector ?? this.introSelector,
+      coverSelector: coverSelector ?? this.coverSelector,
+      tocSelector: tocSelector ?? this.tocSelector,
+      contentSelector: contentSelector ?? this.contentSelector,
+      removeSelectors: removeSelectors ?? this.removeSelectors,
+      searchUrlTemplate: searchUrlTemplate ?? this.searchUrlTemplate,
+      searchQueryEncoding: searchQueryEncoding ?? this.searchQueryEncoding,
+      searchItemSelector: searchItemSelector ?? this.searchItemSelector,
+      searchTitleSelector: searchTitleSelector ?? this.searchTitleSelector,
+      searchAuthorSelector: searchAuthorSelector ?? this.searchAuthorSelector,
+    );
+  }
 }
 
 class AutoParseResult {
@@ -51,6 +158,8 @@ class AutoParseResult {
     this.sourceJson,
     this.ruleJson,
     this.preview,
+    this.draftSelectors,
+    this.detectedSourceId,
     this.aiRoundsUsed = 0,
     this.tokensIn = 0,
     this.tokensOut = 0,
@@ -65,6 +174,8 @@ class AutoParseResult {
   /// Riêng khối `SourceRule v1` đã qua `SourceRuleValidator`.
   final String? ruleJson;
   final AutoParsePreview? preview;
+  final AutoParseDraftSelectors? draftSelectors;
+  final String? detectedSourceId;
   final int aiRoundsUsed;
   final int tokensIn;
   final int tokensOut;
@@ -79,11 +190,12 @@ class AutoParseResult {
 typedef AutoParserAiCaller = Future<({String content, int tokensIn, int tokensOut})>
     Function(String systemPrompt, String userPrompt);
 
-/// Bộ tự động phân tích & tạo `SourceRule v1` từ HTML trang truyện (SPEC.md 2.1 / P1-4):
-/// 1) Tiền kiểm SPA / trang rỗng JS (`#__next`, `#__nuxt`, `#root`, body < 300 ký tự) -> dừng sớm (0 token).
-/// 2) Readability Heuristic (0 token): dò selector tiêu đề, tác giả, văn án, mục lục & nội dung chương.
-/// 3) Chỉ khi Heuristic thất bại mới rút gọn DOM (`extractDomSkeleton`) và gọi AI tối đa 2 vòng tự sửa,
-///    luôn tự chạy thử selector trên HTML thật trước khi chấp nhận.
+/// Bộ tự động phân tích & tạo `SourceRule v1` từ HTML trang truyện (ưu tiên 0-API):
+/// 1) Tiền kiểm SPA / trang rỗng JS (`#__next`, `#__nuxt`, `#root`, body < 300 ký tự) -> gợi ý WebView.
+/// 2) Readability Heuristic (0 token): dò tiêu đề, tác giả, văn án, ảnh bìa, mục lục,
+///    tự rút link chương 1, dò nội dung chương, lọc rác (`remove_selectors`) và `<form>` tìm kiếm.
+/// 3) Hỗ trợ xem trước & chỉnh sửa selector trực tiếp trên HTML đã tải (0 mạng, 0 AI).
+/// 4) Chỉ khi người dùng chủ động bật AI fallback mới gửi DOM rút gọn tối đa 2 vòng tự sửa.
 class AiAutoParser {
   static const int maxAiRepairRounds = 2;
 
@@ -118,6 +230,17 @@ class AiAutoParser {
     '[itemprop="description"]',
   ];
 
+  static const List<String> _coverCandidates = [
+    '.book img',
+    '.books img',
+    '#fmimg img',
+    '.book-img img',
+    '.book-cover img',
+    '.cover img',
+    '.info img',
+    'img[itemprop="image"]',
+  ];
+
   static const List<String> _tocCandidates = [
     'ul.list-chapter li a',
     '#list dd a',
@@ -139,6 +262,28 @@ class AiAutoParser {
     '#chaptercontent',
     'article',
   ];
+
+  static const List<String> _defaultNoiseSelectors = [
+    'script',
+    'style',
+    'ins',
+    'iframe',
+    '.ads',
+    '.advertisement',
+  ];
+
+  static const Set<String> _preferredSearchInputNames = {
+    'q',
+    's',
+    'key',
+    'keyword',
+    'searchkey',
+    'search',
+    'wd',
+    'word',
+    'tukhoa',
+    'query',
+  };
 
   /// Bước 1: Tiền kiểm SPA / trang rỗng yêu cầu render JS (P1-4).
   static SpaDetectionResult detectSpaOrEmptyShell(String html) {
@@ -165,7 +310,7 @@ class AiAutoParser {
         visibleTextLength: len,
         reason:
             'Phát hiện khung SPA (#__next/#__nuxt/#root/#app) nhưng chỉ có $len ký tự văn bản tĩnh (< 300). '
-            'Trang này cần render JavaScript bằng WebView nên không thể cào HTML tĩnh.',
+            'Hãy dùng nút "Mở WebView lấy trang" để trang render JS trước khi phân tích.',
       );
     }
     if (asksJs && len < 250) {
@@ -173,7 +318,8 @@ class AiAutoParser {
         isSpaOrEmptyShell: true,
         visibleTextLength: len,
         reason:
-            'Trang yêu cầu bật JavaScript và nội dung tĩnh quá ngắn ($len ký tự).',
+            'Trang yêu cầu bật JavaScript và nội dung tĩnh quá ngắn ($len ký tự). '
+            'Hãy dùng chế độ WebView để lấy HTML sau khi trang tải xong.',
       );
     }
     if (len < 60) {
@@ -188,6 +334,321 @@ class AiAutoParser {
       isSpaOrEmptyShell: false,
       visibleTextLength: len,
     );
+  }
+
+  /// Tự rút tối đa [maxCount] liên kết chương đầu tiên (không trùng nhau) từ mục lục (0 API).
+  static List<({Uri uri, String title})> extractSampleChapterLinks({
+    required Uri detailUri,
+    required String detailHtml,
+    String? tocSelectorHint,
+    int maxCount = 3,
+  }) {
+    if (maxCount <= 0) return const [];
+    final doc = html_parser.parse(detailHtml);
+    final selector = (tocSelectorHint != null && tocSelectorHint.trim().isNotEmpty)
+        ? tocSelectorHint.trim()
+        : _pickTocSelector(doc);
+    if (selector.isEmpty) return const [];
+
+    final links = doc.querySelectorAll(selector);
+    final seen = <String>{};
+    final out = <({Uri uri, String title})>[];
+    for (final a in links) {
+      final rawHref = a.attributes['href']?.trim() ?? '';
+      if (rawHref.isEmpty ||
+          rawHref.startsWith('#') ||
+          rawHref.toLowerCase().startsWith('javascript:') ||
+          rawHref.toLowerCase().startsWith('mailto:')) {
+        continue;
+      }
+      final resolved = detailUri.resolve(rawHref);
+      if ((resolved.scheme != 'http' && resolved.scheme != 'https') ||
+          resolved.host.isEmpty) {
+        continue;
+      }
+      final key = resolved.removeFragment().toString();
+      if (!seen.add(key)) continue;
+      out.add((uri: resolved, title: a.text.trim()));
+      if (out.length >= maxCount) break;
+    }
+    return out;
+  }
+
+  /// Tự rút tối đa [maxCount] URL chương đầu không trùng nhau từ HTML trang chi tiết (0 API).
+  static List<Uri> extractSampleChapterUris({
+    required Uri detailUri,
+    required String detailHtml,
+    String? tocSelectorHint,
+    int maxCount = 3,
+  }) {
+    return extractSampleChapterLinks(
+      detailUri: detailUri,
+      detailHtml: detailHtml,
+      tocSelectorHint: tocSelectorHint,
+      maxCount: maxCount,
+    ).map((e) => e.uri).toList();
+  }
+
+  /// Tự rút URL chương đầu tiên từ HTML trang chi tiết (giữ tương thích ngược).
+  static Uri? extractFirstChapterUri({
+    required Uri detailUri,
+    required String detailHtml,
+    String? tocSelectorHint,
+  }) {
+    final uris = extractSampleChapterUris(
+      detailUri: detailUri,
+      detailHtml: detailHtml,
+      tocSelectorHint: tocSelectorHint,
+      maxCount: 1,
+    );
+    return uris.isEmpty ? null : uris.first;
+  }
+
+  /// Tự dò `<form>` tìm kiếm GET trên trang web (0 API) để tạo sẵn khối `search` trong `SourceRule v1`.
+  static SearchRule? detectSearchRule(Document doc, Uri pageUri) {
+    final forms = doc.querySelectorAll('form');
+    if (forms.isEmpty) return null;
+
+    Element? bestForm;
+    Element? bestInput;
+    var bestScore = -1;
+
+    for (final form in forms) {
+      final method = (form.attributes['method'] ?? 'get').trim().toLowerCase();
+      if (method.isNotEmpty && method != 'get') continue;
+
+      final action = (form.attributes['action'] ?? '').trim();
+      if (action.toLowerCase().startsWith('javascript:')) continue;
+
+      for (final input in form.querySelectorAll('input')) {
+        final type = (input.attributes['type'] ?? 'text').trim().toLowerCase();
+        if (type != 'text' && type != 'search' && type.isNotEmpty) continue;
+        final name = (input.attributes['name'] ?? '').trim();
+        if (name.isEmpty) continue;
+
+        var score = 1;
+        final lowerName = name.toLowerCase();
+        final lowerAction = action.toLowerCase();
+        final lowerPlaceholder =
+            (input.attributes['placeholder'] ?? '').toLowerCase();
+        if (_preferredSearchInputNames.contains(lowerName)) score += 5;
+        if (type == 'search') score += 4;
+        if (lowerAction.contains('search') ||
+            lowerAction.contains('tim-kiem') ||
+            lowerAction.contains('so') ||
+            lowerAction.contains('find')) {
+          score += 4;
+        }
+        if (lowerPlaceholder.contains('tìm') ||
+            lowerPlaceholder.contains('search') ||
+            lowerPlaceholder.contains('搜索') ||
+            lowerPlaceholder.contains('书名')) {
+          score += 2;
+        }
+        if (score > bestScore) {
+          bestScore = score;
+          bestForm = form;
+          bestInput = input;
+        }
+      }
+    }
+
+    if (bestForm == null || bestInput == null || bestScore < 4) return null;
+
+    final rawAction = (bestForm.attributes['action'] ?? '').trim();
+    final targetUri = rawAction.isNotEmpty
+        ? pageUri.resolve(rawAction)
+        : pageUri.replace(path: '/search', query: '');
+    if (targetUri.scheme != 'http' && targetUri.scheme != 'https') {
+      return null;
+    }
+
+    final queryParam = bestInput.attributes['name']!.trim();
+    final queryParts = <String>[];
+    for (final hidden in bestForm.querySelectorAll('input[type="hidden"]')) {
+      final hName = (hidden.attributes['name'] ?? '').trim();
+      final hVal = (hidden.attributes['value'] ?? '').trim();
+      if (hName.isNotEmpty && hName != queryParam) {
+        queryParts.add(
+          '${Uri.encodeQueryComponent(hName)}=${Uri.encodeQueryComponent(hVal)}',
+        );
+      }
+    }
+    queryParts.add('${Uri.encodeQueryComponent(queryParam)}={query}');
+
+    final baseWithoutQuery = Uri(
+      scheme: targetUri.scheme,
+      host: targetUri.host,
+      port: targetUri.hasPort ? targetUri.port : null,
+      path: targetUri.path,
+    ).toString();
+    final urlTemplate = '$baseWithoutQuery?${queryParts.join('&')}';
+
+    final charsetHint = doc
+        .querySelectorAll('meta[charset], meta[http-equiv]')
+        .map((m) =>
+            '${m.attributes['charset'] ?? ''} ${m.attributes['content'] ?? ''}')
+        .join(' ')
+        .toLowerCase();
+    final queryEncoding = (charsetHint.contains('gbk') ||
+            charsetHint.contains('gb2312') ||
+            charsetHint.contains('gb18030'))
+        ? 'gbk'
+        : 'utf-8';
+
+    return SearchRule(
+      urlTemplate: urlTemplate,
+      method: 'GET',
+      queryEncoding: queryEncoding,
+      listRule: const BookListSectionRule(
+        itemSelector:
+            '.list-truyen .row, .result-item, .search-list li, .grid tr, ul.list li',
+        titleSelector: 'h3 a, .truyen-title a, .bookname a, a',
+        authorSelector: '.author, .s4',
+      ),
+    );
+  }
+
+  /// Tự dò các node rác / quảng cáo nằm trong vùng nội dung chương (0 API).
+  static List<String> detectChapterNoiseSelectors(
+    Document chapterDoc,
+    String contentSelector,
+  ) {
+    final result = <String>[..._defaultNoiseSelectors];
+    final seen = result.toSet();
+    if (contentSelector.trim().isEmpty) return result;
+
+    Element? container;
+    try {
+      container = chapterDoc.querySelector(contentSelector);
+    } catch (_) {
+      return result;
+    }
+    if (container == null) return result;
+
+    const noiseTokens = [
+      'ads',
+      'advert',
+      'banner',
+      'tips',
+      'notice',
+      'chapter-nav',
+      'bottem',
+      'recommend',
+      'report',
+      'read-notice',
+    ];
+
+    for (final child in container.querySelectorAll('div, p, span, section, a')) {
+      final id = (child.attributes['id'] ?? '').trim();
+      final classes = (child.attributes['class'] ?? '')
+          .trim()
+          .split(RegExp(r'\s+'))
+          .where((c) => c.isNotEmpty)
+          .toList();
+      final lowerId = id.toLowerCase();
+      if (id.isNotEmpty && noiseTokens.any(lowerId.contains)) {
+        final sel = '#$id';
+        if (seen.add(sel)) result.add(sel);
+      }
+      for (final cls in classes) {
+        final lowerCls = cls.toLowerCase();
+        if (noiseTokens.any(lowerCls.contains)) {
+          final sel = '.$cls';
+          if (seen.add(sel)) result.add(sel);
+        }
+      }
+    }
+    return result;
+  }
+
+  static const Set<String> _genericContainerTokens = {
+    'content',
+    'chapter',
+    'chapter-c',
+    'chapter-content',
+    'text',
+    'body',
+    'main',
+    'article',
+    'row',
+    'col',
+    'container',
+    'wrapper',
+    'paragraph',
+  };
+
+  /// Gộp bộ lọc rác từ nhiều chương mẫu (tối đa 3 chương):
+  /// 1) Gộp toàn bộ node rác đặc trưng của từng chương (`detectChapterNoiseSelectors`).
+  /// 2) Khi có >= 2 chương: phát hiện thêm khối văn bản lặp lại giống hệt nhau giữa >= 2 chương
+  ///    (watermark web, lời nhắc theo dõi, chân trang quảng cáo) nằm trong thẻ có `#id`/`.class`.
+  static List<String> detectChapterNoiseSelectorsAcrossChapters(
+    List<Document> chapterDocs,
+    String contentSelector,
+  ) {
+    final result = <String>[..._defaultNoiseSelectors];
+    final seen = result.toSet();
+    if (chapterDocs.isEmpty || contentSelector.trim().isEmpty) {
+      return result;
+    }
+
+    for (final doc in chapterDocs) {
+      for (final sel in detectChapterNoiseSelectors(doc, contentSelector)) {
+        if (seen.add(sel)) result.add(sel);
+      }
+    }
+
+    if (chapterDocs.length >= 2) {
+      // Bản đồ `(selector, normalizedText) -> tập chỉ số chương xuất hiện`.
+      final textHitsBySelector = <String, Map<String, Set<int>>>{};
+      for (var docIdx = 0; docIdx < chapterDocs.length; docIdx++) {
+        Element? container;
+        try {
+          container = chapterDocs[docIdx].querySelector(contentSelector);
+        } catch (_) {
+          continue;
+        }
+        if (container == null) continue;
+
+        for (final child in container.querySelectorAll('div, p, span, section, a')) {
+          final text = child.text.replaceAll(RegExp(r'\s+'), ' ').trim();
+          if (text.length < 8 || text.length > 220) continue;
+
+          final candidates = <String>[];
+          final id = (child.attributes['id'] ?? '').trim();
+          if (id.isNotEmpty && !_genericContainerTokens.contains(id.toLowerCase())) {
+            candidates.add('#$id');
+          }
+          final classes = (child.attributes['class'] ?? '')
+              .trim()
+              .split(RegExp(r'\s+'))
+              .where((c) =>
+                  c.isNotEmpty &&
+                  !_genericContainerTokens.contains(c.toLowerCase()))
+              .toList();
+          for (final cls in classes) {
+            candidates.add('.$cls');
+          }
+
+          for (final sel in candidates) {
+            textHitsBySelector
+                .putIfAbsent(sel, () => <String, Set<int>>{})
+                .putIfAbsent(text, () => <int>{})
+                .add(docIdx);
+          }
+        }
+      }
+
+      for (final entry in textHitsBySelector.entries) {
+        final repeatedAcrossChapters =
+            entry.value.values.any((chapterSet) => chapterSet.length >= 2);
+        if (repeatedAcrossChapters && seen.add(entry.key)) {
+          result.add(entry.key);
+        }
+      }
+    }
+
+    return result;
   }
 
   /// Bước 2: Rút gọn HTML thành khung DOM nhẹ để gửi AI khi heuristic thất bại (tiết kiệm >90% token).
@@ -298,12 +759,105 @@ class AiAutoParser {
     return 'en';
   }
 
-  /// Phân tích hoàn chỉnh: SPA pre-check -> Heuristic 0 token -> AI tối đa 2 vòng tự sửa.
+  static List<SampleChapterPage> _normalizeSampleChapters({
+    required Uri detailUri,
+    Uri? chapterUri,
+    String? chapterHtml,
+    List<SampleChapterPage> sampleChapters = const [],
+  }) {
+    if (sampleChapters.isNotEmpty) {
+      return sampleChapters
+          .where((c) => c.html.trim().isNotEmpty)
+          .take(3)
+          .toList();
+    }
+    if (chapterHtml != null && chapterHtml.trim().isNotEmpty) {
+      return [
+        SampleChapterPage(
+          uri: chapterUri ?? detailUri,
+          html: chapterHtml,
+          title: 'Chương 1',
+        ),
+      ];
+    }
+    return const [];
+  }
+
+  /// Chạy thử & tạo lại `SourceRule v1` trực tiếp từ bộ selector người dùng chỉnh trên UI (0 mạng, 0 AI).
+  static AutoParseResult buildAndPreviewFromSelectors({
+    required Uri detailUri,
+    required String detailHtml,
+    Uri? chapterUri,
+    String? chapterHtml,
+    List<SampleChapterPage> sampleChapters = const [],
+    required AutoParseDraftSelectors selectors,
+  }) {
+    final detailDoc = html_parser.parse(detailHtml);
+    final chapters = _normalizeSampleChapters(
+      detailUri: detailUri,
+      chapterUri: chapterUri,
+      chapterHtml: chapterHtml,
+      sampleChapters: sampleChapters,
+    );
+
+    final check = _verifySelectors(
+      detailDoc: detailDoc,
+      detailUri: detailUri,
+      sampleChapters: chapters,
+      titleSelector: selectors.titleSelector.trim(),
+      authorSelector: selectors.authorSelector.trim(),
+      introSelector: selectors.introSelector.trim(),
+      tocSelector: selectors.tocSelector.trim(),
+      contentSelector: selectors.contentSelector.trim(),
+      removeSelectors: selectors.removeSelectors,
+      searchUrlTemplate: selectors.searchUrlTemplate.trim(),
+    );
+
+    if (!check.isValid) {
+      return AutoParseResult(
+        method: AutoParseMethod.failed,
+        message: 'Selector chưa hợp lệ: ${check.errors.join('; ')}',
+        preview: check.preview,
+        draftSelectors: selectors,
+      );
+    }
+
+    try {
+      final built = _buildSourceAndRuleJson(
+        detailUri: detailUri,
+        selectors: selectors,
+      );
+      final stabilityNote = chapters.isNotEmpty
+          ? ' • ${check.preview!.validChapterCount}/${chapters.length} chương mẫu ổn định'
+          : '';
+      return AutoParseResult(
+        method: AutoParseMethod.heuristicZeroToken,
+        message:
+            'Kiểm thử selector thành công (0 AI): "${check.preview!.bookTitle}" '
+            '(${check.preview!.tocCount} chương$stabilityNote).',
+        sourceJson: built.sourceJson,
+        ruleJson: built.ruleJson,
+        preview: check.preview,
+        draftSelectors: selectors,
+        detectedSourceId: built.sourceId,
+      );
+    } on FormatException catch (e) {
+      return AutoParseResult(
+        method: AutoParseMethod.failed,
+        message: e.message,
+        preview: check.preview,
+        draftSelectors: selectors,
+      );
+    }
+  }
+
+  /// Phân tích hoàn chỉnh: SPA pre-check -> Heuristic 0 token trên tối đa 3 chương mẫu -> AI tối đa 2 vòng (nếu bật).
   static Future<AutoParseResult> analyzePages({
     required Uri detailUri,
     required String detailHtml,
     Uri? chapterUri,
     String? chapterHtml,
+    List<SampleChapterPage> sampleChapters = const [],
     String? sourceNameOverride,
     AutoParserAiCaller? aiCaller,
   }) async {
@@ -314,82 +868,138 @@ class AiAutoParser {
         message: spaDetail.reason,
       );
     }
-    if (chapterHtml != null && chapterHtml.trim().isNotEmpty) {
-      final spaChap = detectSpaOrEmptyShell(chapterHtml);
+
+    final rawChapters = _normalizeSampleChapters(
+      detailUri: detailUri,
+      chapterUri: chapterUri,
+      chapterHtml: chapterHtml,
+      sampleChapters: sampleChapters,
+    );
+    final validRawChapters = <SampleChapterPage>[];
+    SpaDetectionResult? firstChapSpa;
+    for (final ch in rawChapters) {
+      final spaChap = detectSpaOrEmptyShell(ch.html);
       if (spaChap.isSpaOrEmptyShell) {
-        return AutoParseResult(
-          method: AutoParseMethod.spaBlocked,
-          message: 'Trang chương bị chặn hoặc là SPA JS: ${spaChap.reason}',
-        );
+        firstChapSpa ??= spaChap;
+      } else {
+        validRawChapters.add(ch);
       }
     }
+    if (rawChapters.isNotEmpty && validRawChapters.isEmpty && firstChapSpa != null) {
+      return AutoParseResult(
+        method: AutoParseMethod.spaBlocked,
+        message: 'Trang chương bị chặn hoặc là SPA JS: ${firstChapSpa.reason}',
+      );
+    }
 
-    // 1) Thử Readability Heuristic trước (0 token AI).
+    // 1) Thử Readability Heuristic trước (0 token AI) trên tất cả chương mẫu tải được.
     final detailDoc = html_parser.parse(detailHtml);
-    final chapterDoc =
-        (chapterHtml != null && chapterHtml.trim().isNotEmpty)
-            ? html_parser.parse(chapterHtml)
-            : null;
+    final chapterDocs =
+        validRawChapters.map((c) => html_parser.parse(c.html)).toList();
 
     final hTitle = _pickFirstMatchingSelector(detailDoc, _titleCandidates);
     final hAuthor = _pickFirstMatchingSelector(detailDoc, _authorCandidates);
     final hIntro = _pickFirstMatchingSelector(detailDoc, _introCandidates);
+    final hCover = _pickCoverSelector(detailDoc);
     final hToc = _pickTocSelector(detailDoc);
-    final hContent = chapterDoc != null
-        ? _pickChapterContentSelector(chapterDoc)
+    final hContent = chapterDocs.isNotEmpty
+        ? _pickStableChapterContentSelector(chapterDocs)
         : '#content';
+    final hRemove = chapterDocs.isNotEmpty
+        ? detectChapterNoiseSelectorsAcrossChapters(chapterDocs, hContent)
+        : _defaultNoiseSelectors;
+    final detectedSearch = detectSearchRule(detailDoc, detailUri);
+    final resolvedName =
+        (sourceNameOverride != null && sourceNameOverride.trim().isNotEmpty)
+            ? sourceNameOverride.trim()
+            : detailUri.host;
 
     final heuristicValidation = _verifySelectors(
       detailDoc: detailDoc,
       detailUri: detailUri,
-      chapterDoc: chapterDoc,
-      chapterHtml: chapterHtml,
-      chapterUri: chapterUri,
+      sampleChapters: validRawChapters,
       titleSelector: hTitle,
       authorSelector: hAuthor,
       introSelector: hIntro,
       tocSelector: hToc,
       contentSelector: hContent,
+      removeSelectors: hRemove,
+      searchUrlTemplate: detectedSearch?.urlTemplate ?? '',
     );
 
     if (heuristicValidation.isValid) {
-      final built = _buildSourceAndRuleJson(
-        detailUri: detailUri,
-        sourceNameOverride: sourceNameOverride,
-        lang: detectLanguage(
-          '${heuristicValidation.preview!.bookTitle} ${heuristicValidation.preview!.introSnippet} ${heuristicValidation.preview!.chapterSample}',
-        ),
+      final lang = detectLanguage(
+        '${heuristicValidation.preview!.bookTitle} ${heuristicValidation.preview!.introSnippet} ${heuristicValidation.preview!.chapterSample}',
+      );
+      final draft = AutoParseDraftSelectors(
+        sourceName: resolvedName,
+        lang: lang,
         titleSelector: hTitle,
         authorSelector: hAuthor,
         introSelector: hIntro,
+        coverSelector: hCover,
         tocSelector: hToc,
         contentSelector: hContent,
+        removeSelectors: hRemove,
+        searchUrlTemplate: detectedSearch?.urlTemplate ?? '',
+        searchQueryEncoding: detectedSearch?.queryEncoding ?? 'utf-8',
+        searchItemSelector: detectedSearch?.listRule.itemSelector ?? '',
+        searchTitleSelector: detectedSearch?.listRule.titleSelector ?? '',
+        searchAuthorSelector: detectedSearch?.listRule.authorSelector ?? '',
       );
+      final built = _buildSourceAndRuleJson(
+        detailUri: detailUri,
+        selectors: draft,
+      );
+      final stabilityNote = validRawChapters.isNotEmpty
+          ? ', ${heuristicValidation.preview!.validChapterCount}/${validRawChapters.length} chương mẫu ổn định'
+          : '';
       return AutoParseResult(
         method: AutoParseMethod.heuristicZeroToken,
         message:
             'Phân tích thành công bằng Readability Heuristic (0 token AI): '
-            '"${heuristicValidation.preview!.bookTitle}" (${heuristicValidation.preview!.tocCount} chương).',
+            '"${heuristicValidation.preview!.bookTitle}" (${heuristicValidation.preview!.tocCount} chương$stabilityNote).',
         sourceJson: built.sourceJson,
         ruleJson: built.ruleJson,
         preview: heuristicValidation.preview,
+        draftSelectors: draft,
+        detectedSourceId: built.sourceId,
       );
     }
 
-    // 2) Nếu heuristic chưa đủ điều kiện và không có AI caller -> trả lý do rõ ràng.
+    // 2) Nếu heuristic chưa đủ điều kiện và không có AI caller -> trả bản nháp để chỉnh tay trực quan.
+    final fallbackDraft = AutoParseDraftSelectors(
+      sourceName: resolvedName,
+      lang: detectLanguage(detailDoc.body?.text ?? ''),
+      titleSelector: hTitle,
+      authorSelector: hAuthor,
+      introSelector: hIntro,
+      coverSelector: hCover,
+      tocSelector: hToc,
+      contentSelector: hContent,
+      removeSelectors: hRemove,
+      searchUrlTemplate: detectedSearch?.urlTemplate ?? '',
+      searchQueryEncoding: detectedSearch?.queryEncoding ?? 'utf-8',
+      searchItemSelector: detectedSearch?.listRule.itemSelector ?? '',
+      searchTitleSelector: detectedSearch?.listRule.titleSelector ?? '',
+      searchAuthorSelector: detectedSearch?.listRule.authorSelector ?? '',
+    );
+
     if (aiCaller == null) {
       return AutoParseResult(
         method: AutoParseMethod.failed,
         message:
             'Heuristic (0 token) chưa tách đủ selector (${heuristicValidation.errors.join('; ')}). '
-            'Hãy bật hỗ trợ AI (cần API Key) hoặc nhập SourceRule JSON thủ công.',
+            'Bạn có thể chỉnh trực tiếp CSS selector trong trình xem thử hoặc dùng WebView.',
+        preview: heuristicValidation.preview,
+        draftSelectors: fallbackDraft,
       );
     }
 
     // 3) Gửi DOM skeleton rút gọn cho AI tối đa 2 vòng tự sửa + tự chạy thử selector trên HTML thật.
     final detailSkeleton = extractDomSkeleton(detailHtml, maxChars: 4200);
-    final chapterSkeleton = chapterHtml != null
-        ? extractDomSkeleton(chapterHtml, maxChars: 2400)
+    final chapterSkeleton = validRawChapters.isNotEmpty
+        ? extractDomSkeleton(validRawChapters.first.html, maxChars: 2400)
         : '';
 
     const systemPrompt =
@@ -440,24 +1050,29 @@ class AiAutoParser {
       final introSel = (parsedMap['intro_selector'] ?? '').toString().trim();
       final tocSel = (parsedMap['toc_item_selector'] ?? '').toString().trim();
       final contentSel = (parsedMap['content_selector'] ?? '').toString().trim();
+      final effectiveContentSel = contentSel.isNotEmpty ? contentSel : '#content';
+      final removeSel = chapterDocs.isNotEmpty
+          ? detectChapterNoiseSelectorsAcrossChapters(
+              chapterDocs,
+              effectiveContentSel,
+            )
+          : _defaultNoiseSelectors;
 
       final check = _verifySelectors(
         detailDoc: detailDoc,
         detailUri: detailUri,
-        chapterDoc: chapterDoc,
-        chapterHtml: chapterHtml,
-        chapterUri: chapterUri,
+        sampleChapters: validRawChapters,
         titleSelector: titleSel,
         authorSelector: authorSel,
         introSelector: introSel,
         tocSelector: tocSel,
-        contentSelector: contentSel.isNotEmpty ? contentSel : '#content',
+        contentSelector: effectiveContentSel,
+        removeSelectors: removeSel,
+        searchUrlTemplate: detectedSearch?.urlTemplate ?? '',
       );
 
       if (check.isValid) {
-        final built = _buildSourceAndRuleJson(
-          detailUri: detailUri,
-          sourceNameOverride: sourceNameOverride,
+        final draft = fallbackDraft.copyWith(
           lang: detectLanguage(
             '${check.preview!.bookTitle} ${check.preview!.introSnippet} ${check.preview!.chapterSample}',
           ),
@@ -465,7 +1080,12 @@ class AiAutoParser {
           authorSelector: authorSel,
           introSelector: introSel,
           tocSelector: tocSel,
-          contentSelector: contentSel.isNotEmpty ? contentSel : '#content',
+          contentSelector: effectiveContentSel,
+          removeSelectors: removeSel,
+        );
+        final built = _buildSourceAndRuleJson(
+          detailUri: detailUri,
+          selectors: draft,
         );
         return AutoParseResult(
           method: AutoParseMethod.aiAssisted,
@@ -475,6 +1095,8 @@ class AiAutoParser {
           sourceJson: built.sourceJson,
           ruleJson: built.ruleJson,
           preview: check.preview,
+          draftSelectors: draft,
+          detectedSourceId: built.sourceId,
           aiRoundsUsed: round,
           tokensIn: totalIn,
           tokensOut: totalOut,
@@ -489,6 +1111,8 @@ class AiAutoParser {
       method: AutoParseMethod.failed,
       message:
           'Không tạo được selector hợp lệ sau $maxAiRepairRounds vòng AI tự sửa: ${lastErrors.join('; ')}',
+      preview: heuristicValidation.preview,
+      draftSelectors: fallbackDraft,
       aiRoundsUsed: maxAiRepairRounds,
       tokensIn: totalIn,
       tokensOut: totalOut,
@@ -589,6 +1213,23 @@ class AiAutoParser {
     return '';
   }
 
+  static String _pickCoverSelector(Document doc) {
+    for (final sel in _coverCandidates) {
+      try {
+        final el = doc.querySelector(sel);
+        if (el != null) {
+          final src = (el.attributes['data-src'] ??
+                  el.attributes['data-original'] ??
+                  el.attributes['src'] ??
+                  '')
+              .trim();
+          if (src.isNotEmpty) return sel;
+        }
+      } catch (_) {}
+    }
+    return '';
+  }
+
   static String _pickTocSelector(Document doc) {
     for (final sel in _tocCandidates) {
       try {
@@ -635,6 +1276,56 @@ class AiAutoParser {
     return bestSel;
   }
 
+  /// Chọn selector nội dung ổn định nhất trên nhiều chương mẫu (ưu tiên khớp nhiều chương nhất).
+  static String _pickStableChapterContentSelector(List<Document> chapterDocs) {
+    if (chapterDocs.isEmpty) return '';
+    if (chapterDocs.length == 1) {
+      return _pickChapterContentSelector(chapterDocs.first);
+    }
+
+    final candidatePool = <String>{..._contentCandidates};
+    for (final doc in chapterDocs) {
+      final picked = _pickChapterContentSelector(doc);
+      if (picked.isNotEmpty) candidatePool.add(picked);
+    }
+
+    var bestSel = '';
+    var bestMatchCount = 0;
+    var bestAvgScore = -1.0;
+
+    for (final sel in candidatePool) {
+      var matchCount = 0;
+      var totalScore = 0.0;
+      for (final doc in chapterDocs) {
+        try {
+          final el = doc.querySelector(sel);
+          if (el == null) continue;
+          final textLen = el.text.trim().length;
+          if (textLen < 80) continue;
+          final linkTextLen = el
+              .querySelectorAll('a')
+              .fold<int>(0, (sum, a) => sum + a.text.trim().length);
+          final linkRatio = linkTextLen / textLen;
+          if (linkRatio > 0.35) continue;
+          matchCount++;
+          totalScore += textLen * (1.0 - linkRatio);
+        } catch (_) {}
+      }
+      if (matchCount == 0) continue;
+      final avgScore = totalScore / matchCount;
+      if (matchCount > bestMatchCount ||
+          (matchCount == bestMatchCount && avgScore > bestAvgScore)) {
+        bestMatchCount = matchCount;
+        bestAvgScore = avgScore;
+        bestSel = sel;
+      }
+    }
+
+    return bestSel.isNotEmpty
+        ? bestSel
+        : _pickChapterContentSelector(chapterDocs.first);
+  }
+
   static String _pickChapterContentSelector(Document doc) {
     for (final sel in _contentCandidates) {
       try {
@@ -675,14 +1366,14 @@ class AiAutoParser {
       _verifySelectors({
     required Document detailDoc,
     required Uri detailUri,
-    required Document? chapterDoc,
-    required String? chapterHtml,
-    required Uri? chapterUri,
+    required List<SampleChapterPage> sampleChapters,
     required String titleSelector,
     required String authorSelector,
     required String introSelector,
     required String tocSelector,
     required String contentSelector,
+    List<String> removeSelectors = const [],
+    String searchUrlTemplate = '',
   }) {
     final errors = <String>[];
     String title = '';
@@ -718,39 +1409,74 @@ class AiAutoParser {
       }
     }
 
-    var chapterSample = '';
-    if (chapterDoc != null && chapterHtml != null) {
+    var firstValidSample = '';
+    final chapterPreviews = <SampleChapterPreview>[];
+    if (sampleChapters.isNotEmpty) {
       if (contentSelector.isEmpty) {
         errors.add('Thiếu content_selector cho trang chương');
       } else {
-        try {
-          final parsed = HtmlRuleParser.parseChapterPage(
-            chapterHtml,
-            SourceRuleConfig(
-              charset: 'auto',
-              titleSelector: titleSelector.isNotEmpty ? titleSelector : 'h1',
-              authorSelector: authorSelector,
-              statusSelector: '',
-              introSelector: introSelector,
-              tocItemSelector: tocSelector.isNotEmpty ? tocSelector : 'a',
-              contentSelector: contentSelector,
-            ),
-            baseUri: chapterUri ?? detailUri,
-          );
-          chapterSample = parsed.rawText.trim();
-          if (chapterSample.length < 30) {
-            errors.add(
-              'content_selector "$contentSelector" chỉ tách được ${chapterSample.length} ký tự (< 30)',
+        for (var i = 0; i < sampleChapters.length; i++) {
+          final chap = sampleChapters[i];
+          final label = chap.title.trim().isNotEmpty
+              ? chap.title.trim()
+              : 'Chương mẫu ${i + 1}';
+          try {
+            final parsed = HtmlRuleParser.parseChapterPage(
+              chap.html,
+              SourceRuleConfig(
+                charset: 'auto',
+                titleSelector: titleSelector.isNotEmpty ? titleSelector : 'h1',
+                authorSelector: authorSelector,
+                statusSelector: '',
+                introSelector: introSelector,
+                tocItemSelector: tocSelector.isNotEmpty ? tocSelector : 'a',
+                contentSelector: contentSelector,
+                removeSelectors: removeSelectors,
+              ),
+              baseUri: chap.uri,
+            );
+            final raw = parsed.rawText.trim();
+            final ok = raw.length >= 30;
+            if (ok && firstValidSample.isEmpty) {
+              firstValidSample = raw;
+            }
+            final snippet = raw.length > 500 ? '${raw.substring(0, 500)}…' : raw;
+            chapterPreviews.add(
+              SampleChapterPreview(
+                index: i + 1,
+                uri: chap.uri,
+                title: label,
+                sampleText: snippet,
+                charCount: raw.length,
+                isValid: ok,
+                error: ok
+                    ? null
+                    : 'Chỉ tách được ${raw.length} ký tự (< 30)',
+              ),
+            );
+          } catch (e) {
+            chapterPreviews.add(
+              SampleChapterPreview(
+                index: i + 1,
+                uri: chap.uri,
+                title: label,
+                sampleText: '',
+                charCount: 0,
+                isValid: false,
+                error: 'Lỗi parse: $e',
+              ),
             );
           }
-        } catch (e) {
-          errors.add('content_selector "$contentSelector" lỗi khi chạy thử: $e');
+        }
+
+        final validCount = chapterPreviews.where((c) => c.isValid).length;
+        final requiredStable = sampleChapters.length >= 2 ? 2 : 1;
+        if (validCount < requiredStable) {
+          errors.add(
+            'content_selector "$contentSelector" chưa ổn định ($validCount/${sampleChapters.length} chương mẫu đạt >= 30 ký tự)',
+          );
         }
       }
-    }
-
-    if (errors.isNotEmpty) {
-      return (isValid: false, preview: null, errors: errors);
     }
 
     final author = authorSelector.isNotEmpty
@@ -772,19 +1498,27 @@ class AiAutoParser {
       } catch (_) {}
     }
     final shortIntro = intro.length > 140 ? '${intro.substring(0, 140)}…' : intro;
-    final shortChap = chapterSample.length > 160
-        ? '${chapterSample.substring(0, 160)}…'
-        : chapterSample;
+    final shortChap = firstValidSample.length > 160
+        ? '${firstValidSample.substring(0, 160)}…'
+        : firstValidSample;
+
+    final preview = AutoParsePreview(
+      bookTitle: title,
+      author: author,
+      introSnippet: shortIntro,
+      tocCount: tocCount,
+      chapterSample: shortChap,
+      searchSummary: searchUrlTemplate,
+      chapterPreviews: chapterPreviews,
+    );
+
+    if (errors.isNotEmpty) {
+      return (isValid: false, preview: preview, errors: errors);
+    }
 
     return (
       isValid: true,
-      preview: AutoParsePreview(
-        bookTitle: title,
-        author: author,
-        introSnippet: shortIntro,
-        tocCount: tocCount,
-        chapterSample: shortChap,
-      ),
+      preview: preview,
       errors: const [],
     );
   }
@@ -806,15 +1540,10 @@ class AiAutoParser {
     }
   }
 
-  static ({String sourceJson, String ruleJson}) _buildSourceAndRuleJson({
+  static ({String sourceId, String sourceJson, String ruleJson})
+      _buildSourceAndRuleJson({
     required Uri detailUri,
-    required String? sourceNameOverride,
-    required String lang,
-    required String titleSelector,
-    required String authorSelector,
-    required String introSelector,
-    required String tocSelector,
-    required String contentSelector,
+    required AutoParseDraftSelectors selectors,
   }) {
     final defaultPort = detailUri.scheme.toLowerCase() == 'https' ? 443 : 80;
     final portSuffix =
@@ -824,26 +1553,54 @@ class AiAutoParser {
     final baseUrl = '${detailUri.scheme}://${detailUri.host}$portSuffix';
     final safeId =
         'auto_${detailUri.host.replaceAll(RegExp(r'[^a-zA-Z0-9]+'), '_').toLowerCase()}';
-    final name = (sourceNameOverride != null && sourceNameOverride.trim().isNotEmpty)
-        ? sourceNameOverride.trim()
+    final name = selectors.sourceName.trim().isNotEmpty
+        ? selectors.sourceName.trim()
         : detailUri.host;
+
+    final detailMap = <String, Object?>{
+      'title_selector': selectors.titleSelector.trim(),
+      'author_selector': selectors.authorSelector.trim(),
+      'intro_selector': selectors.introSelector.trim(),
+      if (selectors.coverSelector.trim().isNotEmpty)
+        'cover_selector': selectors.coverSelector.trim(),
+    };
+
+    final chapterMap = <String, Object?>{
+      'content_selector': selectors.contentSelector.trim(),
+      'max_pages': 3,
+      if (selectors.removeSelectors.isNotEmpty)
+        'remove_selectors': selectors.removeSelectors,
+    };
 
     final ruleMap = <String, Object?>{
       'schema_version': 1,
-      'detail': {
-        'title_selector': titleSelector,
-        'author_selector': authorSelector,
-        'intro_selector': introSelector,
-      },
+      'detail': detailMap,
       'toc': {
-        'item_selector': tocSelector,
+        'item_selector': selectors.tocSelector.trim(),
         'max_pages': 5,
       },
-      'chapter': {
-        'content_selector': contentSelector,
-        'max_pages': 3,
-      },
+      'chapter': chapterMap,
     };
+
+    final searchUrl = selectors.searchUrlTemplate.trim();
+    final searchItem = selectors.searchItemSelector.trim();
+    final searchTitle = selectors.searchTitleSelector.trim();
+    if (searchUrl.contains('{query}') &&
+        searchItem.isNotEmpty &&
+        searchTitle.isNotEmpty) {
+      ruleMap['search'] = {
+        'url_template': searchUrl,
+        'method': 'GET',
+        'query_encoding': selectors.searchQueryEncoding.trim().isNotEmpty
+            ? selectors.searchQueryEncoding.trim()
+            : 'utf-8',
+        'item_selector': searchItem,
+        'title_selector': searchTitle,
+        if (selectors.searchAuthorSelector.trim().isNotEmpty)
+          'author_selector': selectors.searchAuthorSelector.trim(),
+      };
+    }
+
     final ruleJsonStr = const JsonEncoder.withIndent('  ').convert(ruleMap);
     // Đảm bảo đầu ra luôn qua SourceRuleValidator chuẩn của app.
     final validation = SourceRuleValidator.validateJsonString(ruleJsonStr);
@@ -857,11 +1614,12 @@ class AiAutoParser {
       'id': safeId,
       'name': name,
       'base_url': baseUrl,
-      'lang': lang,
+      'lang': selectors.lang.trim().isNotEmpty ? selectors.lang.trim() : 'zh',
       'charset': 'auto',
       'rule': ruleMap,
     };
     return (
+      sourceId: safeId,
       sourceJson: const JsonEncoder.withIndent('  ').convert(sourceObj),
       ruleJson: ruleJsonStr,
     );

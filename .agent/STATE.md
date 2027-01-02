@@ -1,18 +1,19 @@
 # STATE — Trạng thái dự án Dai-MTC
 
-> Cập nhật: `2027-01-01` · Single source of truth ngắn gọn cho mọi phiên mới.
+> Cập nhật: `2027-01-02` · Single source of truth ngắn gọn cho mọi phiên mới.
 
 ## [Đã xong]
-- **GĐ 0 → GĐ 16 (`v0.1.0-beta`, `v0.2.0`, RC `0.4.0+5`):** Hoàn tất trọn bộ tính năng cốt lõi (Tủ truyện, Khám phá, Xếp hạng, Tìm kiếm đa nguồn, Trình đọc Cuộn/Lật trang/Song ngữ/Auto-scroll, AI Dịch 3 tầng + SSE + Batch -50% + Glossary khóa đại từ + Dịch lại đoạn, VietPhrase Offline, EPUB 3.0, AI Auto-Parser, Backup/Restore có WAL checkpoint, Windows WebView2 & Android CF WebView).
-- **QA Hardening (PR #1 — 32/32 mã P0–P3):** Đã merge vào `main` (`10ead16`), CI xanh 100%.
-- **PERF Batch 1 (`perf/batch-1` — 6 mục: `PERF-12`, `PERF-08` index/N+1 nâng `schemaVersion = 3`, `PERF-02` `ValueNotifier`/SSE throttle, `PERF-14` EPUB Isolate, `PERF-06` 14 controllers + shared `Dio`, `PERF-04`/`05`):** Đã merge `--no-ff` vào `main` tại **`a5a66c3`** (CI `53019330721` 413/413 PASS).
-- **PERF Batch 2 (`perf/batch-2` — 9 mục: `PERF-09`, `PERF-16`, `PERF-10`, `PERF-03`, `PERF-01`, `PERF-08` keyset, `PERF-15`, `PERF-13`, `PERF-07` nhẹ + tách luồng CI nhanh/full):** HEAD `5334a6f` (17 commit trên `main`), CI full build [`53138918624`](https://github.com/Dai-pq/Dai-MTC/actions/runs/53138918624) XANH 100% (`547/547` tests, Windows E2E + EXE ✓, Android Release APK ✓); đã cài đè `adb install -r` kiểm chứng trên `YPQS6PI7JBCY4LHE` (cold start `1347 ms`, `TOTAL PSS 142.9 MB`, 0 crash/`wakelock_plus`).
-- **Rà soát tồn đọng & nút thắt CI/Workflow:** Ghi chi tiết kèm giải pháp tại [docs/ISSUES_AND_WORKFLOW_OPTIMIZATION.md](../docs/ISSUES_AND_WORKFLOW_OPTIMIZATION.md).
+- **GĐ 0 → GĐ 16 + QA Hardening (PR #1) + PERF Đợt 1 (`a5a66c3`) + PERF Đợt 2 (`9b6f1b4`) + CI Tối ưu (`7abbf49`):** Toàn bộ đã ở trên `main`.
+- **Bộ lọc dịch Offline chuẩn QuickTranslator & Tự lấy nguồn 0-API (`feat/offline-filter-and-auto-source`, đã merge vào `main`):**
+  - `SimpleZipReader` thuần Dart (STORED/DEFLATE, chống ZIP bomb & path traversal), `VietPhraseDictionaryStore` cache RAM theo `(mtime, size)` (`PERF-06`) + nhập 1 chạm từ `.zip`/`.txt`/URL.
+  - `VietPhraseEngine` nâng cấp toàn diện: **Luật Nhân (`LuatNhan.txt` `{0}/{1}/{2}`)** chống ReDoS, chuẩn hóa số Hán tiêu đề (`第 005 章`/`第　三　章`/`番外`/`序章`/`大结局`), xóa đủ 5 ký tự ẩn (`BOM/ZWSP/ZWNJ/NBSP/U+3000`), bảng quy đổi **Phồn thể → Giản thể**, lọc dòng quảng cáo/watermark web, tách bẫy lượng từ `把` (`那把`/`一把`), giữ nguyên khối token Hệ thống (`Lv.15`, `+2.5%`, `100%`, `1/2`), bảo toàn Hangul tiếng Hàn, phân tách xưng hô Đô thị/Cổ trang theo `styleLevel 1/2/3`, đảo ngữ sở hữu chuẩn ranh giới Unicode tiếng Việt.
+  - **Mặc định Bộ lọc dịch Offline (0 API Key)** qua `loadEffectiveConfig()` (giữ AI API ở mục Tùy chọn nâng cao), tự động lọc metadata 0 đồng (tên truyện, tác giả, văn án, mục lục).
+  - **Tự lấy nguồn 0-API nâng cấp:** dán 1 URL truyện → tự rút & tải tối đa **3 chương mẫu không trùng**, kiểm chứng độ ổn định selector, gộp lọc rác lặp lại giữa các chương, dò `<form>` tìm kiếm GET, `WebViewCaptureScreen` fallback cho JS/Cloudflare, và màn xem thử chuyển nhanh **`Ch. 1` / `Ch. 2` / `Ch. 3`** + chỉnh selector trực tiếp.
+  - **Kiểm chứng:** CI nhanh [`53294409476`](https://github.com/Dai-pq/Dai-MTC/actions/runs/53294409476) **XANH 100% (1m34s, 572/572 tests)**; chạy thật cả 2 Windows E2E (`app_e2e_test.dart` + `offline_filter_and_auto_source_e2e_test.dart`) PASS; stress test 30 nguồn / 20 mẫu Auto-Parser 3 chương / 60 truyện / 5.000 chương / dịch 200 chương (`3.30 ms/ch`) / hàng đợi 100 chương (`0 token`) PASS; bản Windows Release EXE build cục bộ hoạt động ổn định.
 
 ## [Đang làm]
-- Chờ chốt phương án ưu tiên từ người dùng giữa: (1) Merge `perf/batch-2` vào `main` + tối ưu tiếp CI (`dart_test.yaml` timeout 60s, Gradle cache, tách artifact `arm64`), (2) Thử mở khóa `dart.exe analyze` cục bộ, (3) Đóng kiểm chứng phần cứng còn thiếu & phát hành tag mới.
+- Chờ chốt kế hoạch giai đoạn tiếp theo từ người dùng (tải gói từ điển chuẩn thực tế, hoàn thiện kiểm thử Android/phát hành `v0.5.0`, và các hạng mục còn lại của `PERF_REVIEW` / UX).
 
 ## [Tiếp theo]
-1. Merge `perf/batch-2` vào `main` để kích hoạt `ci.yml` mới (`test_path`) trên nhánh mặc định.
-2. Áp dụng gói tối ưu tốc độ CI & cục bộ trong `docs/ISSUES_AND_WORKFLOW_OPTIMIZATION.md` (Phần 2–3).
-3. Triển khai các mục hiệu năng/sản phẩm còn lại (`PERF-06` VietPhrase cache, `PERF-08` EPUB bulk JOIN, `PERF-17`, dịch metadata cache DB) sau khi người dùng duyệt.
+1. Cài thử bản Android `arm64-v8a` mới nhất từ `main` CI lên điện thoại thật (`adb install -r`) để smoke test Bộ lọc Offline + Tự lấy nguồn 3 chương + WebView trên Android.
+2. Triển khai kế hoạch phát triển tiếp theo theo lựa chọn của người dùng (Gói từ điển/chọn file di động, vá nợ kỹ thuật nhỏ còn lại, phát hành công khai `v0.5.0`).

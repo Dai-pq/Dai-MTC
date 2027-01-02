@@ -87,9 +87,13 @@ void main() {
       await tester.enterText(ruleFields.at(0), 'tu 6');
       await tester.enterText(ruleFields.at(1), 'tu vi');
       await tester.tap(find.text('Lưu'));
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 50)),
-      );
+      for (var i = 0; i < 30; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pump();
+        if (find.text('"tu 6" → "tu vi"').evaluate().isNotEmpty) break;
+      }
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
       expect(find.text('"tu 6" → "tu vi"'), findsOneWidget);

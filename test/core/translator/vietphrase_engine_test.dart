@@ -1,10 +1,118 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:open_novel_ai/core/ai/translation_engine.dart';
+import 'package:open_novel_ai/core/translator/simple_zip_reader.dart';
 import 'package:open_novel_ai/core/translator/translation_pipeline.dart';
 import 'package:open_novel_ai/core/translator/vietphrase_dictionary_store.dart';
 import 'package:open_novel_ai/core/translator/vietphrase_engine.dart';
+
+/// Tạo gói ZIP hợp lệ trong bộ nhớ để test cả STORED (0) và DEFLATE (8).
+Uint8List _buildTestZip(
+  Map<String, List<int>> files, {
+  bool deflate = false,
+}) {
+  final localChunks = <int>[];
+  final centralChunks = <int>[];
+  var entryCount = 0;
+
+  void writeUint16(List<int> out, int v) {
+    out
+      ..add(v & 0xFF)
+      ..add((v >> 8) & 0xFF);
+  }
+
+  void writeUint32(List<int> out, int v) {
+    out
+      ..add(v & 0xFF)
+      ..add((v >> 8) & 0xFF)
+      ..add((v >> 16) & 0xFF)
+      ..add((v >> 24) & 0xFF);
+  }
+
+  for (final entry in files.entries) {
+    final nameBytes = utf8.encode(entry.key);
+    final raw = entry.value;
+    final payload = deflate ? ZLibCodec(raw: true).encode(raw) : raw;
+    final method = deflate ? 8 : 0;
+    final localOffset = localChunks.length;
+
+    // Local File Header
+    writeUint32(localChunks, 0x04034b50);
+    writeUint16(localChunks, 20);
+    writeUint16(localChunks, 0);
+    writeUint16(localChunks, method);
+    writeUint16(localChunks, 0);
+    writeUint16(localChunks, 0);
+    writeUint32(localChunks, 0);
+    writeUint32(localChunks, payload.length);
+    writeUint32(localChunks, raw.length);
+    writeUint16(localChunks, nameBytes.length);
+    writeUint16(localChunks, 0);
+    localChunks
+      ..addAll(nameBytes)
+      ..addAll(payload);
+
+    // Central Directory Header
+    writeUint32(centralChunks, 0x02014b50);
+    writeUint16(centralChunks, 20);
+    writeUint16(centralChunks, 20);
+    writeUint16(centralChunks, 0);
+    writeUint16(centralChunks, method);
+    writeUint16(centralChunks, 0);
+    writeUint16(centralChunks, 0);
+    writeUint32(centralChunks, 0);
+    writeUint32(centralChunks, payload.length);
+    writeUint32(centralChunks, raw.length);
+    writeUint16(centralChunks, nameBytes.length);
+    writeUint16(centralChunks, 0);
+    writeUint16(centralChunks, 0);
+    writeUint16(centralChunks, 0);
+    writeUint16(centralChunks, 0);
+    writeUint32(centralChunks, 0);
+    writeUint32(centralChunks, localOffset);
+    centralChunks.addAll(nameBytes);
+    entryCount++;
+  }
+
+  final cdOffset = localChunks.length;
+  final out = <int>[...localChunks, ...centralChunks];
+  // End of Central Directory
+  writeUint32(out, 0x06054b50);
+  writeUint16(out, 0);
+  writeUint16(out, 0);
+  writeUint16(out, entryCount);
+  writeUint16(out, entryCount);
+  writeUint32(out, centralChunks.length);
+  writeUint32(out, cdOffset);
+  writeUint16(out, 0);
+  return Uint8List.fromList(out);
+}
+
+class _FakeUrlAdapter implements HttpClientAdapter {
+  _FakeUrlAdapter(this._responses);
+
+  final Map<String, Uint8List> _responses;
+
+  @override
+  void close({bool force = false}) {}
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    final data = _responses[options.uri.toString()];
+    if (data == null) {
+      return ResponseBody.fromString('Not Found', 404);
+    }
+    return ResponseBody.fromBytes(data, 200);
+  }
+}
 
 void main() {
   group('VietPhraseEngine Offline (GĐ 16.2 / v0.5)', () {
@@ -87,6 +195,162 @@ void main() {
       await store.clearAll();
       final afterClear = await store.loadStats();
       expect(afterClear.total, 0);
+    });
+  });
+
+  group('QuickTranslator Offline Filter Upgrade (LuatNhan, Grammar, RAM Cache, ZIP/URL)', () {
+    test('converts Chinese numerals in chapter/volume headers cleanly', () {
+      expect(VietPhraseDictionary.parseChineseNumber('十二'), 12);
+      expect(VietPhraseDictionary.parseChineseNumber('一百零八'), 108);
+      expect(VietPhraseDictionary.parseChineseNumber('三千五百二十一'), 3521);
+
+      final dict = VietPhraseDictionary();
+      expect(dict.translateText('第十二章 秘境'), 'Chương 12 bí cảnh');
+      expect(dict.translateText('第一百零八回'), 'Hồi 108');
+      expect(dict.translateText('第三卷 筑基期'), 'Quyển 3 Trúc Cơ kỳ');
+    });
+
+    test('applies LuatNhan {0}/{1} rules with recursive Trie translation and respects punctuation boundary', () {
+      final dict = VietPhraseDictionary(
+        luatNhan: const {
+          '被{0}斩成两半': 'bị {0} chém làm hai nửa',
+        },
+        vietPhrase: const {
+          '玄铁剑': 'Huyền Thiết Kiếm',
+        },
+      );
+
+      expect(dict.translateText('最强大的'), 'Cường đại nhất');
+      expect(dict.translateText('越快越强'), 'Càng nhanh càng mạnh');
+      expect(dict.translateText('雷之力'), 'Chi lực lôi');
+      expect(
+        dict.translateText('被玄铁剑斩成两半'),
+        'Bị Huyền Thiết Kiếm chém làm hai nửa',
+      );
+      // Không cho phép biến {0} vượt qua dấu câu.
+      final bounded = dict.translateText('最，强大的');
+      expect(bounded, isNot('Cường đại nhất'));
+    });
+
+    test('reorders pronoun possessive and adjusts styleLevel & metadata helper', () {
+      final dict = VietPhraseDictionary();
+      expect(dict.translateText('他的长剑'), 'Trường kiếm của hắn');
+      expect(dict.translateText('我的丹田'), 'Đan điền của ta');
+      // Ranh giới từ Unicode tiếng Việt với từ có dấu ("đã", "đang", "ở", "là").
+      expect(
+        dict.translateText('他的长剑已经突破'),
+        'Trường kiếm của hắn đã đột phá',
+      );
+
+      // styleLevel 1 thuần Việt hơn ở các cụm Hán-Việt cơ bản.
+      expect(dict.translateText('雷之力', styleLevel: 1), 'Sức mạnh lôi');
+      expect(dict.translateText('雷之力', styleLevel: 2), 'Chi lực lôi');
+
+      // translateMetadata giữ nguyên văn bản tiếng Việt thuần không chứa CJK.
+      const vnTitle = 'Đấu Phá Thương Khung — Ngoại Truyện';
+      expect(dict.translateMetadata(vnTitle), vnTitle);
+      expect(dict.translateMetadata('沧澜宗秘境'), contains('bí cảnh'));
+    });
+
+    test('VietPhraseDictionaryStore caches Trie in RAM by (mtime, size) and invalidates on write', () async {
+      final tempDir = await Directory.systemTemp.createTemp('vp_cache_test_');
+      addTearDown(() async {
+        VietPhraseDictionaryStore.clearGlobalRamCache();
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      final store = VietPhraseDictionaryStore(customDirectory: tempDir);
+      await store.saveLayerText(VietPhraseLayer.names, '林远=Lâm Viễn\n');
+
+      final first = await store.loadDictionary();
+      final second = await store.loadDictionary();
+      expect(identical(first, second), isTrue);
+
+      await store.saveLayerText(
+        VietPhraseLayer.luatNhan,
+        '向{0}抱拳=ôm quyền hướng {0}\n',
+      );
+      final third = await store.loadDictionary();
+      expect(identical(first, third), isFalse);
+      expect(third.translateText('向林远抱拳'), 'Ôm quyền hướng Lâm Viễn');
+    });
+
+    test('SimpleZipReader extracts STORED and DEFLATE ZIPs and blocks path traversal', () {
+      final zipStored = _buildTestZip(
+        {
+          'dict/Names.txt': utf8.encode('林远=Lâm Viễn\n'),
+          'dict/LuatNhan.txt': utf8.encode('最{0}的={0} nhất\n'),
+        },
+        deflate: false,
+      );
+      expect(SimpleZipReader.isZipBytes(zipStored), isTrue);
+      final extractedStored = SimpleZipReader.extractFiles(zipStored);
+      expect(utf8.decode(extractedStored['dict/Names.txt']!), '林远=Lâm Viễn\n');
+
+      final zipDeflate = _buildTestZip(
+        {
+          'VietPhrase.txt': utf8.encode('测试词=từ kiểm thử\n' * 20),
+        },
+        deflate: true,
+      );
+      final extractedDeflate = SimpleZipReader.extractFiles(zipDeflate);
+      expect(
+        utf8.decode(extractedDeflate['VietPhrase.txt']!),
+        contains('测试词=từ kiểm thử'),
+      );
+
+      final maliciousZip = _buildTestZip({
+        '../evil.txt': utf8.encode('hack'),
+      });
+      expect(
+        () => SimpleZipReader.extractFiles(maliciousZip),
+        throwsA(isA<FormatException>()),
+      );
+    });
+
+    test('importFromUrl imports ZIP bundles and rejects non-HTTP(S) schemes', () async {
+      final tempDir = await Directory.systemTemp.createTemp('vp_url_test_');
+      addTearDown(() async {
+        VietPhraseDictionaryStore.clearGlobalRamCache();
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      final store = VietPhraseDictionaryStore(customDirectory: tempDir);
+      expect(
+        () => store.importFromUrl('file:///etc/passwd'),
+        throwsA(isA<FormatException>()),
+      );
+
+      final bundle = _buildTestZip(
+        {
+          'pack/Names.txt': utf8.encode('韩立=Hàn Lập\n'),
+          'pack/LuatNhan.txt': utf8.encode('以{0}御剑=lấy {0} ngự kiếm\n'),
+          'pack/VietPhrase.txt': utf8.encode('青竹蜂云剑=Thanh Trúc Phong Vân Kiếm\n'),
+          'pack/ChinesePhienAmWords.txt': utf8.encode('立=lập\n'),
+        },
+        deflate: true,
+      );
+      const url = 'https://dict-fixture.invalid/quicktranslator-pack.zip';
+      final dio = Dio()..httpClientAdapter = _FakeUrlAdapter({url: bundle});
+      addTearDown(dio.close);
+
+      final res = await store.importFromUrl(url, dio: dio);
+      expect(res.importedFiles.length, 4);
+      expect(res.totalEntries, 4);
+
+      final stats = await store.loadStats();
+      expect(stats.namesCount, 1);
+      expect(stats.luatNhanCount, 1);
+      expect(stats.vietPhraseCount, 1);
+      expect(stats.hanVietCount, 1);
+
+      final dict = await store.loadDictionary();
+      expect(dict.translateText('韩立'), 'Hàn Lập');
+      expect(dict.translateText('以灵力御剑'), 'Lấy linh lực ngự kiếm');
     });
   });
 }

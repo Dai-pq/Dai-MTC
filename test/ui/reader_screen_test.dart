@@ -360,6 +360,8 @@ void main() {
         rawText: '这是测试段落。',
         rawHash: 'hash_zh',
       );
+      // Chọn rõ Gemini (chưa gắn key) để kiểm chứng khóa double-tap CON-02 + thông báo thiếu API key.
+      await secretStore.write('open_novel_ai.active_provider', 'gemini');
     });
     await tester.pumpWidget(
       ProviderScope(

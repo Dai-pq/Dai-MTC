@@ -149,19 +149,20 @@ class _BookListTab extends ConsumerWidget {
                                 : Icons.looks_two_outlined,
                             color: hasAi ? Colors.green : Colors.blueAccent,
                           ),
-                          title: const Text('Bước 2: Gắn API Key AI (nguồn ngoại)'),
+                          title: const Text('Bước 2: Bộ lọc dịch Offline (0 phí API)'),
                           subtitle: Text(
                             hasAi
-                                ? 'Đã thiết lập • ${aiCfg.model}'
-                                : 'Chỉ cần khi dịch truyện Trung/ngoại ngữ (nguồn Việt 0 token)',
+                                ? (aiCfg.providerKind ==
+                                        AiProviderKind.vietphraseOffline
+                                    ? 'Đã sẵn sàng • Dịch miễn phí bằng VietPhrase / Luật Nhân'
+                                    : 'Đã thiết lập • ${aiCfg.model}')
+                                : 'Tùy chỉnh từ điển lọc offline hoặc gắn AI API tùy chọn',
                           ),
-                          trailing: hasAi
-                              ? null
-                              : OutlinedButton(
-                                  onPressed: () =>
-                                      context.push('/settings/ai-setup'),
-                                  child: const Text('Thiết lập AI'),
-                                ),
+                          trailing: OutlinedButton(
+                            onPressed: () =>
+                                context.push('/settings/ai-setup'),
+                            child: Text(hasAi ? 'Tùy chỉnh' : 'Thiết lập'),
+                          ),
                         ),
                       ],
                     ),
@@ -209,6 +210,12 @@ class _ShelfBookTile extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final autoConvert = ref.watch(autoConvertMetadataProvider);
+    final dict = autoConvert
+        ? ref.watch(vietPhraseDictionaryProvider).valueOrNull
+        : null;
+    final displayTitle =
+        dict != null ? dict.translateMetadata(book.title) : book.title;
     final progressLabel = book.totalChapters > 0
         ? 'Đã đọc ${book.lastReadChapterIdx}/${book.totalChapters} chương'
         : (book.lastReadChapterIdx > 0
@@ -225,7 +232,7 @@ class _ShelfBookTile extends ConsumerWidget {
         placeholderIcon: Icons.book,
       ),
       title: Text(
-        book.title,
+        displayTitle,
         maxLines: 2,
         overflow: TextOverflow.ellipsis,
         style: const TextStyle(fontWeight: FontWeight.w600),

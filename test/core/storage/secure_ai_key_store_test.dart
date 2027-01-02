@@ -82,4 +82,24 @@ void main() {
     expect(loaded.model, 'gemini-3.8-flash');
     expect(loaded.apiKey, 'fake-key');
   });
+
+  test('loadEffectiveConfig defaults to Offline Filter (0 API Key) and preserves saved AI providers', () async {
+    final secrets = InMemorySecretStore();
+    final store = SecureAiKeyStore(secrets);
+
+    final fresh = await store.loadEffectiveConfig();
+    expect(fresh.providerKind, AiProviderKind.vietphraseOffline);
+    expect(fresh.model, 'vietphrase-offline');
+    expect(fresh.hasApiKey, isFalse);
+
+    await store.saveConfig(
+      providerKind: AiProviderKind.gemini,
+      apiKey: 'fake-gemini-key',
+      model: 'gemini-3.5-flash-lite',
+      baseUrl: AiProviderPreset.onboardingPresets.first.defaultBaseUrl,
+    );
+    final savedAi = await store.loadEffectiveConfig();
+    expect(savedAi.providerKind, AiProviderKind.gemini);
+    expect(savedAi.apiKey, 'fake-gemini-key');
+  });
 }

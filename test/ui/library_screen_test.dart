@@ -44,10 +44,10 @@ void main() {
     );
     await _settleDb(tester);
 
-    // Empty state hiển thị Onboarding 2 bước và nút nhập nhanh Novel Fever
+    // Empty state hiển thị Onboarding 2 bước (Bộ lọc dịch Offline sẵn sàng 0 API Key) và nút nhập nhanh Novel Fever
     expect(find.text('Bắt đầu nhanh trong 2 bước'), findsOneWidget);
     expect(find.text('Thêm nguồn'), findsOneWidget);
-    expect(find.text('Thiết lập AI'), findsOneWidget);
+    expect(find.text('Bước 2: Bộ lọc dịch Offline (0 phí API)'), findsOneWidget);
     expect(find.text('Nhập nhanh kệ sách Novel Fever'), findsOneWidget);
 
     // Mở màn hình Nhập nhanh

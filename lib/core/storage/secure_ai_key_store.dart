@@ -76,6 +76,35 @@ class SecureAiKeyStore {
     }
   }
 
+  /// Nạp cấu hình đang dùng thực tế trong app:
+  /// - Mặc định cho người dùng mới (chưa từng lưu provider): **Bộ lọc dịch Offline (0 API Key)**.
+  /// - Giữ nguyên cấu hình AI (Gemini/DeepSeek/Ollama/...) nếu người dùng đã chủ động lưu trước đó.
+  Future<SavedAiConfig> loadEffectiveConfig() async {
+    final savedKindName = await _safeRead(_kActiveProvider);
+    final offlinePreset = AiProviderPreset.onboardingPresets.firstWhere(
+      (p) => p.kind == AiProviderKind.vietphraseOffline,
+      orElse: () => AiProviderPreset.onboardingPresets.first,
+    );
+    final preset = (savedKindName == null || savedKindName.trim().isEmpty)
+        ? offlinePreset
+        : AiProviderPreset.onboardingPresets.firstWhere(
+            (p) => p.kind.name == savedKindName,
+            orElse: () => offlinePreset,
+          );
+
+    final apiKey = (await _safeRead(_kApiKey(preset.kind))) ?? '';
+    final model = (await _safeRead(_kModel(preset.kind))) ?? preset.defaultModel;
+    final baseUrl =
+        (await _safeRead(_kBaseUrl(preset.kind))) ?? preset.defaultBaseUrl;
+
+    return SavedAiConfig(
+      providerKind: preset.kind,
+      model: model,
+      baseUrl: baseUrl,
+      apiKey: apiKey,
+    );
+  }
+
   Future<SavedAiConfig> loadActiveConfig() async {
     final savedKindName = await _safeRead(_kActiveProvider);
     final preset = AiProviderPreset.onboardingPresets.firstWhere(
