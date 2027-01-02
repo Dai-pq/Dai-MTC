@@ -133,6 +133,7 @@ class TranslationPipeline {
     TranslationRequest request, {
     void Function(String livePreviewText)? onStreamPreview,
     void Function(String statusMessage)? onStatusUpdate,
+    void Function()? onGlossaryMatcherRebuilt,
   }) async {
     final chunks = splitIntoChunks(request.paragraphs);
     if (chunks.isEmpty) {
@@ -162,12 +163,26 @@ class TranslationPipeline {
     var usedModel = engine.engineId;
     var globalParaOffset = 0;
 
+    // Cache Aho-Corasick Trie giữa các chunk & vòng retry, chỉ dựng lại khi
+    // `runningGlossary` có thêm thuật ngữ mới (PERF-11).
+    GlossaryAhoCorasickMatcher? cachedGlossaryMatcher;
+    var cachedGlossaryLen = -1;
+    List<TranslationTerm> matchRunningGlossary(String text) {
+      if (runningGlossary.isEmpty || text.isEmpty) return const [];
+      if (cachedGlossaryMatcher == null ||
+          cachedGlossaryLen != runningGlossary.length) {
+        cachedGlossaryMatcher = GlossaryAhoCorasickMatcher(runningGlossary);
+        cachedGlossaryLen = runningGlossary.length;
+        onGlossaryMatcherRebuilt?.call();
+      }
+      return cachedGlossaryMatcher!.findMatches(text);
+    }
+
     for (var i = 0; i < chunks.length; i++) {
       final chunkParagraphs = chunks[i];
       final joinedRaw =
           '${i == 0 ? request.rawTitle : ''}\n${chunkParagraphs.join('\n')}';
-      final matchedGlossary =
-          filterRelevantGlossary(joinedRaw, runningGlossary);
+      final matchedGlossary = matchRunningGlossary(joinedRaw);
 
       // Ghi nhận nhân vật xuất hiện trong chương và giữ xuyên suốt các chunk sau (Chặng C1)
       // để khi chunk 2 chỉ gọi tên tắt hoặc đại từ "他/她" AI vẫn khóa đúng giới tính.
@@ -311,8 +326,7 @@ class TranslationPipeline {
         try {
           final retryRawJoin =
               '${titleIssue.hasIssue ? request.rawTitle : ''}\n${retryRawParagraphs.join('\n')}';
-          final retryGlossary =
-              filterRelevantGlossary(retryRawJoin, runningGlossary);
+          final retryGlossary = matchRunningGlossary(retryRawJoin);
 
           final retryRes = await engine.translate(
             TranslationRequest(

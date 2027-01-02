@@ -1867,94 +1867,112 @@ class BookRepository {
     });
   }
 
-  /// Thống kê tổng token & phân bổ theo từng truyện / theo ngày từ bảng `translations` (GĐ 15.2).
+  /// Thống kê tổng token & phân bổ theo từng truyện / theo ngày từ bảng `translations`
+  /// bằng SQL `GROUP BY` trực tiếp (PERF-08 Q5: tránh kéo hàng chục nghìn dòng Map về Dart).
   Future<TokenUsageSummary> getTokenUsageSummary({int recentDays = 7}) async {
-    final rows = await db.rawQuery('''
-      SELECT t.tokens_in, t.tokens_out, t.model, t.created_at,
-             c.book_id, COALESCE(b.title, c.book_id) AS book_title
+    final safeRecentDays = recentDays.clamp(1, 365);
+
+    // 1) Tổng chương & tổng token theo model (chỉ trả ~1–5 dòng).
+    final modelRows = await db.rawQuery('''
+      SELECT COALESCE(NULLIF(TRIM(t.model), ''), 'unknown') AS model_key,
+             COUNT(*) AS ch_cnt,
+             COALESCE(SUM(t.tokens_in), 0) AS sum_in,
+             COALESCE(SUM(t.tokens_out), 0) AS sum_out
+      FROM translations t
+      INNER JOIN chapters c ON c.id = t.chapter_id
+      GROUP BY model_key
+    ''');
+
+    var translatedChapters = 0;
+    var totalIn = 0;
+    var totalOut = 0;
+    final byModel = <String, ({int tokensIn, int tokensOut})>{};
+    for (final r in modelRows) {
+      final model = (r['model_key'] as String?) ?? 'unknown';
+      final cnt = (r['ch_cnt'] as int?) ?? 0;
+      final sIn = (r['sum_in'] as int?) ?? 0;
+      final sOut = (r['sum_out'] as int?) ?? 0;
+      translatedChapters += cnt;
+      totalIn += sIn;
+      totalOut += sOut;
+      byModel[model] = (tokensIn: sIn, tokensOut: sOut);
+    }
+
+    if (translatedChapters == 0) {
+      return const TokenUsageSummary(
+        translatedChapters: 0,
+        totalTokensIn: 0,
+        totalTokensOut: 0,
+        byModel: {},
+        byBook: [],
+        recentDays: [],
+      );
+    }
+
+    // 2) Phân bổ theo truyện (bare column `t.model` lấy đúng dòng đạt MAX(t.created_at) trong SQLite).
+    final bookRows = await db.rawQuery('''
+      SELECT c.book_id,
+             COALESCE(b.title, c.book_id) AS book_title,
+             COUNT(*) AS ch_cnt,
+             COALESCE(SUM(t.tokens_in), 0) AS sum_in,
+             COALESCE(SUM(t.tokens_out), 0) AS sum_out,
+             COALESCE(NULLIF(TRIM(t.model), ''), 'unknown') AS last_model,
+             MAX(t.created_at) AS latest_at
       FROM translations t
       INNER JOIN chapters c ON c.id = t.chapter_id
       LEFT JOIN books b ON b.id = c.book_id
-      ORDER BY t.created_at DESC
+      GROUP BY c.book_id
+      ORDER BY (COALESCE(SUM(t.tokens_in), 0) + COALESCE(SUM(t.tokens_out), 0)) DESC
     ''');
 
-    var totalIn = 0;
-    var totalOut = 0;
-    final byBook = <String, _MutableBookTokens>{};
-    final byDay = <String, _MutableDayTokens>{};
-    final byModel = <String, ({int tokensIn, int tokensOut})>{};
+    final bookList = <BookTokenUsage>[
+      for (final r in bookRows)
+        BookTokenUsage(
+          bookId: (r['book_id'] as String?) ?? 'unknown',
+          title: (r['book_title'] as String?) ??
+              ((r['book_id'] as String?) ?? 'unknown'),
+          translatedChapters: (r['ch_cnt'] as int?) ?? 0,
+          tokensIn: (r['sum_in'] as int?) ?? 0,
+          tokensOut: (r['sum_out'] as int?) ?? 0,
+          lastModel: (r['last_model'] as String?) ?? 'unknown',
+        ),
+    ];
 
-    for (final r in rows) {
-      final tIn = (r['tokens_in'] as int?) ?? 0;
-      final tOut = (r['tokens_out'] as int?) ?? 0;
-      final model = ((r['model'] as String?) ?? 'unknown').trim();
-      final createdAt = (r['created_at'] as int?) ?? 0;
-      final bookId = (r['book_id'] as String?) ?? 'unknown';
-      final bookTitle = (r['book_title'] as String?) ?? bookId;
+    // 3) Phân bổ theo ngày gần nhất (chỉ trả đúng `safeRecentDays` dòng).
+    final dayRows = await db.rawQuery(
+      '''
+      SELECT strftime('%Y-%m-%d', t.created_at / 1000, 'unixepoch', 'localtime') AS day_key,
+             COUNT(*) AS ch_cnt,
+             COALESCE(SUM(t.tokens_in), 0) AS sum_in,
+             COALESCE(SUM(t.tokens_out), 0) AS sum_out
+      FROM translations t
+      INNER JOIN chapters c ON c.id = t.chapter_id
+      WHERE t.created_at > 0
+      GROUP BY day_key
+      ORDER BY day_key DESC
+      LIMIT ?
+      ''',
+      [safeRecentDays],
+    );
 
-      totalIn += tIn;
-      totalOut += tOut;
-
-      final prevModel = byModel[model] ?? (tokensIn: 0, tokensOut: 0);
-      byModel[model] = (
-        tokensIn: prevModel.tokensIn + tIn,
-        tokensOut: prevModel.tokensOut + tOut,
-      );
-
-      final bookAcc = byBook.putIfAbsent(
-        bookId,
-        () => _MutableBookTokens(bookId: bookId, title: bookTitle),
-      );
-      bookAcc.chapters++;
-      bookAcc.tokensIn += tIn;
-      bookAcc.tokensOut += tOut;
-      bookAcc.lastModel = model;
-
-      if (createdAt > 0) {
-        final dt = DateTime.fromMillisecondsSinceEpoch(createdAt);
-        final dayKey =
-            '${dt.year.toString().padLeft(4, '0')}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
-        final dayAcc =
-            byDay.putIfAbsent(dayKey, () => _MutableDayTokens(dayKey));
-        dayAcc.chapters++;
-        dayAcc.tokensIn += tIn;
-        dayAcc.tokensOut += tOut;
-      }
-    }
-
-    final bookList = byBook.values
-        .map(
-          (b) => BookTokenUsage(
-            bookId: b.bookId,
-            title: b.title,
-            translatedChapters: b.chapters,
-            tokensIn: b.tokensIn,
-            tokensOut: b.tokensOut,
-            lastModel: b.lastModel,
+    final dayList = <DailyTokenUsage>[
+      for (final r in dayRows)
+        if ((r['day_key'] as String?) != null)
+          DailyTokenUsage(
+            dateKey: r['day_key']! as String,
+            translatedChapters: (r['ch_cnt'] as int?) ?? 0,
+            tokensIn: (r['sum_in'] as int?) ?? 0,
+            tokensOut: (r['sum_out'] as int?) ?? 0,
           ),
-        )
-        .toList()
-      ..sort((a, b) => b.totalTokens.compareTo(a.totalTokens));
-
-    final dayList = byDay.values
-        .map(
-          (d) => DailyTokenUsage(
-            dateKey: d.dateKey,
-            translatedChapters: d.chapters,
-            tokensIn: d.tokensIn,
-            tokensOut: d.tokensOut,
-          ),
-        )
-        .toList()
-      ..sort((a, b) => b.dateKey.compareTo(a.dateKey));
+    ];
 
     return TokenUsageSummary(
-      translatedChapters: rows.length,
+      translatedChapters: translatedChapters,
       totalTokensIn: totalIn,
       totalTokensOut: totalOut,
       byModel: byModel,
       byBook: bookList,
-      recentDays: dayList.take(recentDays).toList(),
+      recentDays: dayList,
     );
   }
 }
@@ -2035,24 +2053,6 @@ class QueueSessionOverview {
 
   bool get hasActiveOrPending => pendingCount > 0 || runningCount > 0;
   bool get hasPausedOrFailed => pausedCount > 0 || failedCount > 0;
-}
-
-class _MutableBookTokens {
-  _MutableBookTokens({required this.bookId, required this.title});
-  final String bookId;
-  final String title;
-  int chapters = 0;
-  int tokensIn = 0;
-  int tokensOut = 0;
-  String lastModel = '';
-}
-
-class _MutableDayTokens {
-  _MutableDayTokens(this.dateKey);
-  final String dateKey;
-  int chapters = 0;
-  int tokensIn = 0;
-  int tokensOut = 0;
 }
 
 class BookTokenUsage {
